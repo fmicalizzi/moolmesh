@@ -16,6 +16,7 @@ from pathlib import Path
 from hub.log import get
 from hub.tmux.model import (AgentLink, HostStatus, PaneRaw, PaneView, Phrase,
                             Signals)
+from hub.tmux.redact import redact
 
 log = get("tmux.store")
 
@@ -140,14 +141,14 @@ def _reasons_from_json(raw: str | None) -> list[str]:
 
 def _phrase_from_row(row) -> Phrase:
     phrase = Phrase(
-        text=row["text"],
+        text=redact(row["text"]),
         light=row["light"],
-        reason=row["reason"],
-        detail=row["detail"],
+        reason=redact(row["reason"]),
+        detail=redact(row["detail"]),
         generated_at=float(row["generated_at"]),
         server=row["server"],
         content_hash=row["content_hash"],
-        error=row["error"],
+        error=redact(row["error"]),
     )
     phrase.llm_category = row["llm_category"]
     phrase.llm_category_cmd = row["llm_category_cmd"]
@@ -293,10 +294,11 @@ class TmuxStore:
                        error = excluded.error,
                        llm_category = excluded.llm_category,
                        llm_category_cmd = excluded.llm_category_cmd""",
-                (key, phrase.text, phrase.light, phrase.reason, phrase.detail,
+                (key, redact(phrase.text), phrase.light,
+                 redact(phrase.reason), redact(phrase.detail),
                  float(phrase.generated_at), phrase.server,
-                 phrase.content_hash, phrase.error, str(llm_category or ""),
-                 str(llm_category_cmd or "")))
+                 phrase.content_hash, redact(phrase.error),
+                 str(llm_category or ""), str(llm_category_cmd or "")))
             self._conn.commit()
 
     def clear_llm_category(self, key: str) -> None:
@@ -317,8 +319,8 @@ class TmuxStore:
                        text = excluded.text,
                        generated_at = excluded.generated_at,
                        server = excluded.server, error = excluded.error""",
-                (key, phrase.text, float(phrase.generated_at), phrase.server,
-                 phrase.error))
+                (key, redact(phrase.text), float(phrase.generated_at),
+                 phrase.server, redact(phrase.error)))
             self._conn.commit()
 
     def load_phrases(self) -> dict[str, Phrase]:

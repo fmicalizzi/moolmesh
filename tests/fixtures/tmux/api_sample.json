@@ -10,13 +10,13 @@
  "llm": {
   "servers": [
    {
-    "name": "mac",
+    "name": "srv-a",
     "ok": true,
     "inflight": 1,
     "last_error": ""
    },
    {
-    "name": "xeon32",
+    "name": "srv-b",
     "ok": true,
     "inflight": 0,
     "last_error": ""

@@ -22,6 +22,13 @@ _ENV_LINE_RE = re.compile(
     r"[A-Za-z_][A-Za-z0-9_.-]*)"
     r"([ \t]*[=:][ \t]*)(.*)$"
 )
+_ENV_ASSIGN_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_.-])"
+    r"((?:export[ \t]+)?"
+    r"(?=[A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS)\b)"
+    r"[A-Za-z_][A-Za-z0-9_.-]*)"
+    r"([ \t]*[=:][ \t]*)([^\s,;]+)"
+)
 _LONG_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9+/=_-])([A-Za-z0-9+/=_-]{32,})(?![A-Za-z0-9+/=_-])"
 )
@@ -45,5 +52,6 @@ def redact(text: str) -> str:
     out = _PROVIDER_KEY_RE.sub(REDACTED, out)
     out = _BEARER_RE.sub(lambda m: m.group(1) + REDACTED, out)
     out = _ENV_LINE_RE.sub(lambda m: m.group(1) + m.group(2) + REDACTED, out)
+    out = _ENV_ASSIGN_RE.sub(lambda m: m.group(1) + m.group(2) + REDACTED, out)
     out = _LONG_TOKEN_RE.sub(_redact_long_token, out)
     return out

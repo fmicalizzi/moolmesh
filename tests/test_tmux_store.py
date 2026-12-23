@@ -47,10 +47,10 @@ def test_save_load_views_hosts_agent_and_phrase(tmp_path):
         now=1000.0)
     store.save_phrase("devbox/%1", Phrase(
         text="revisando", light=LIGHT_AMBER, reason="duda", generated_at=1010.0,
-        server="mac", content_hash="h", error="", detail="87 % CPU, 2 tests"),
+        server="srv-a", content_hash="h", error="", detail="87 % CPU, 2 tests"),
         llm_category="agente", llm_category_cmd="claude")
     store.save_summary("devbox/lab/@1", Phrase(
-        text="resumen", generated_at=1011.0, server="mac", error="boom"))
+        text="resumen", generated_at=1011.0, server="srv-a", error="boom"))
     store.close()
 
     store = TmuxStore(db)
@@ -271,7 +271,7 @@ def test_old_database_gains_new_columns_and_keeps_rows(tmp_path):
     conn.execute(
         """INSERT INTO phrases (key, text, light, reason, generated_at,
                server, content_hash, error)
-           VALUES ('devbox/%1', 'vieja frase', 'ambar', 'ok', 1010.0, 'mac',
+           VALUES ('devbox/%1', 'vieja frase', 'ambar', 'ok', 1010.0, 'srv-a',
                    'h', '')""")
     conn.commit()
     conn.close()

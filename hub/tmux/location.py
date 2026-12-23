@@ -73,6 +73,8 @@ def describe(path: str, *, local: bool, home: str,
             relative = norm[len(home_norm):].lstrip("/")
             levels = [part for part in relative.split("/") if part]
             if 1 <= len(levels) <= 2:
+                if hide_project_names:
+                    levels = [masked_label(part, True) for part in levels]
                 return "~/" + "/".join(levels)
             return f"carpeta {masked_label(levels[-1], hide_project_names)}"
         if _is_tmp(norm):

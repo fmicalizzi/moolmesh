@@ -398,7 +398,7 @@ def summary_for_window(client: QwenClient, window_name: str,
         return Phrase(text="", error="sin frases de pane")
     user = f"Ventana: {window_name}\n" + "\n".join(f"- {p}" for p in lines)
     raw, server = client.complete(SYSTEM_SUMMARY, user)
-    text = _one_line(raw)
+    text = redact(_one_line(raw))
     if not text:
         return Phrase(text="", error="respuesta inválida del LLM")
     return Phrase(text=text, light=None, reason="",

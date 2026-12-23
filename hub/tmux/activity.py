@@ -10,6 +10,7 @@ from typing import Any
 
 from hub.tmux.model import (STATE_ACTIVE, STATE_DEAD, STATE_ERROR,
                             STATE_IDLE, STATE_STUCK, STATE_WAITING, PaneView)
+from hub.tmux.redact import redact
 
 NOW_ACTIVE_S = 60
 NOW_MAX = 12
@@ -46,7 +47,7 @@ def _view_label(view: PaneView) -> str:
     if sig.private:
         return PRIVATE_LABEL
     phrase = view.phrase
-    text = phrase.text if phrase is not None and phrase.text else ""
+    text = redact(phrase.text) if phrase is not None and phrase.text else ""
     words = str(text).split()
     if words:
         return " ".join(words[:LABEL_WORDS])

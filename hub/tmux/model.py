@@ -19,8 +19,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from hub.tmux.redact import redact
+
 # Traffic lights, most severe first. The UI and the API use these exact words.
-LIGHT_RED = "rojo"      # needs Franco: permission/question, (y/n), error at the bottom, dead, stuck
+LIGHT_RED = "rojo"      # needs the user: permission/question, (y/n), error at the bottom, dead, stuck
 LIGHT_AMBER = "ambar"   # finished and waiting for the next instruction, long silence, LLM says "revisar"
 LIGHT_GREEN = "verde"   # working normally
 LIGHT_GREY = "gris"     # idle, nothing to do
@@ -83,7 +85,7 @@ class PaneRaw:
     ``content`` is the raw capture (``capture-pane -p -J``); it never leaves
     the process unredacted and is never stored in tmux.db.
     """
-    host: str                 # "i12-ddr5" for the local machine, the ssh alias otherwise
+    host: str                 # "devbox" for the local machine, the ssh alias otherwise
     session: str
     window_index: int
     window_name: str
@@ -143,7 +145,7 @@ class Phrase:
     light: str | None = None  # the LLM's light, merged with merge_light()
     reason: str = ""          # the LLM's "motivo"
     generated_at: float = 0.0
-    server: str = ""          # "mac" / "xeon32" / "" when built without an LLM
+    server: str = ""          # "srv-a" / "srv-b" / "" when built without an LLM
     content_hash: str = ""    # the pane content hash the phrase was made from
     error: str = ""           # last error while refreshing it (the old text is kept)
     detail: str = ""          # concrete data behind the phrase, at most ~300 characters (popover)
@@ -238,12 +240,12 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
             "top": raw.pane_top, "left": raw.pane_left,
             "command": raw.command, "category": sig.category,
             "project": sig.project, "location": sig.location,
-            "detail": ph.detail if ph else "", "state": sig.state,
-            "light": light, "reasons": list(sig.reasons),
+            "detail": redact(ph.detail) if ph else "", "state": sig.state,
+            "light": light, "reasons": [redact(r) for r in sig.reasons],
             "changed_ago_s": _age(now, sig.changed_at),
-            "phrase": ph.text if ph else "",
+            "phrase": redact(ph.text) if ph else "",
             "phrase_age_s": _age(now, ph.generated_at) if ph else None,
-            "phrase_error": ph.error if ph else "",
+            "phrase_error": redact(ph.error) if ph else "",
             "private": sig.private, "agent": agent})
     out_hosts = []
     for hs in hosts:
@@ -261,7 +263,7 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                                           "phrase": last["phrase"]}
                 summ = summaries.get(f"{hs.host}/{sname}/{w['id']}")
                 if summ:
-                    w["summary"] = summ.text
+                    w["summary"] = redact(summ.text)
                     w["summary_age_s"] = _age(now, summ.generated_at)
             sessions_out.append({"name": sname, "windows": wins})
         out_hosts.append({"host": hs.host, "local": hs.local, "status": hs.status,

@@ -122,3 +122,17 @@ def test_tracker_fills_location_and_blanks_it_when_private(tmp_path):
                             denylist=["acme"])
     sig = tracker.update([_raw(str(repo), host="local")])["local/%1"]
     assert sig.private is True and sig.location == ""
+
+
+def test_hide_project_names_masks_relative_home_segments(tmp_path):
+    home = _home(tmp_path)
+    one = tmp_path / "home" / "solo"
+    two = tmp_path / "home" / "notes" / "deep"
+    one.mkdir()
+    two.mkdir(parents=True)
+    assert describe(str(one), local=True, home=home,
+                    hide_project_names=True) == (
+        "~/" + masked_label("solo", True))
+    assert describe(str(two), local=True, home=home,
+                    hide_project_names=True) == (
+        "~/" + masked_label("notes", True) + "/" + masked_label("deep", True))

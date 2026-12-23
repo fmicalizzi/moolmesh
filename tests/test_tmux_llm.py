@@ -188,11 +188,11 @@ class _FakeLLM:
 
 def test_phrase_for_pane_parses_json_and_fenced_json():
     raw = '```json\n{"frase": "Claude corre tests", "semaforo": "verde", "motivo": "activo"}\n```'
-    fake = _FakeLLM([(raw, "mac")])
+    fake = _FakeLLM([(raw, "srv-a")])
     ph = phrase_for_pane(fake, "pantalla", "ACTIVO")
     assert ph.text == "Claude corre tests"
     assert ph.light == "verde" and ph.reason == "activo"
-    assert ph.server == "mac" and ph.generated_at > 0
+    assert ph.server == "srv-a" and ph.generated_at > 0
     system, user, _ = fake.calls[0]
     assert "JSON" in system and "semaforo" in system
     assert "pantalla" in user and "ACTIVO" in user

@@ -46,14 +46,14 @@ dashboard_url = "http://localhost:5200"
 ssh_options = ["-p", "2222"]
 
 [[tmux.llm_servers]]
-name = "mac"
+name = "srv-a"
 url = "http://localhost:11434/v1"
 model = "model-a"
-key_file = "~/.moolmesh/key-mac"
-key_var = "MAC_KEY"
+key_file = "~/.moolmesh/key-a"
+key_var = "SRV_A_KEY"
 
 [[tmux.llm_servers]]
-name = "xeon32"
+name = "srv-b"
 url = "http://localhost:11434/v1"
 model = "model-b"
 key_file = ""
@@ -72,9 +72,9 @@ key_var = ""
     assert config.tmux_denylist_file == "~/.moolmesh/deny.txt"
     assert config.tmux_dashboard_url == "http://localhost:5200"
     assert config.tmux_ssh_options == ["-p", "2222"]
-    assert [s["name"] for s in config.tmux_llm_servers] == ["mac", "xeon32"]
-    assert config.tmux_llm_servers[0]["key_file"] == "~/.moolmesh/key-mac"
-    assert config.tmux_llm_servers[0]["key_var"] == "MAC_KEY"
+    assert [s["name"] for s in config.tmux_llm_servers] == ["srv-a", "srv-b"]
+    assert config.tmux_llm_servers[0]["key_file"] == "~/.moolmesh/key-a"
+    assert config.tmux_llm_servers[0]["key_var"] == "SRV_A_KEY"
 
     save_config(config)
     text = path.read_text(encoding="utf-8")

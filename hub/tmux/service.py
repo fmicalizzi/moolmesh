@@ -14,6 +14,7 @@ from hub.tmux.category import categorize
 from hub.tmux.model import (CAT_OTHER, CAT_SHELL_IDLE, CATEGORIES, LIGHT_RED,
                             STATE_ACTIVE, PaneRaw, PaneView, Phrase, Signals,
                             api_document)
+from hub.tmux.redact import redact
 from hub.tmux.signals import SignalTracker, load_denylist
 
 log = get("tmux.service")
@@ -358,6 +359,10 @@ class TmuxService:
                     detail=prev.detail, generated_at=prev.generated_at,
                     server=prev.server, content_hash=prev.content_hash,
                     error=phrase.error)
+            saved.text = redact(saved.text)
+            saved.reason = redact(saved.reason)
+            saved.detail = redact(saved.detail)
+            saved.error = redact(saved.error)
             llm_category, llm_cmd, final_category = self._resolve_category(
                 key, raw, phrase)
             saved.llm_category = llm_category
@@ -386,6 +391,8 @@ class TmuxService:
             pane_phrases = [current[k] for k in pane_keys if k in current]
             summary = self._summarize(window_name, pane_keys, signals,
                                       pane_phrases, now)
+            summary.text = redact(summary.text)
+            summary.error = redact(summary.error)
             self.store.save_summary(win_key, summary)
             with self._lock:
                 self._summaries[win_key] = summary

@@ -926,3 +926,47 @@ def test_event_times_cached_for_fifteen_seconds(tmp_path, monkeypatch):
         assert len(reads) == 2
     finally:
         store.close()
+
+
+def test_default_config_runs_programmatically_without_network(tmp_path,
+                                                              monkeypatch):
+    import json
+    import socket
+
+    from hub.config import HubConfig
+
+    config = HubConfig()
+    assert config.tmux_enabled is False
+    assert config.tmux_hosts == []
+    assert config.tmux_llm_servers == []
+    assert config.tmux_dashboard_url == ""
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("network attempted without configured servers")
+
+    def no_llm(*args, **kwargs):
+        raise AssertionError("LLM module loaded without configured servers")
+
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    monkeypatch.setattr(service_module, "_llm_module", no_llm)
+    monkeypatch.setattr(service_module, "load_claude_sessions", lambda d: {})
+    monkeypatch.setattr(service_module, "_events_db_path",
+                        lambda: tmp_path / "absent.db")
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        collector = FakeCollector(local=[
+            _raw("%1", command="claude", path="/tmp/globex/widget-services",
+                 content="API_KEY=supersecret")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, clock=Clock(5000.0))
+        service.sweep_local()
+        service.refresh_phrases()
+        doc = service.document()
+        assert service.llm_client is None
+        assert doc["llm"] == {"servers": [], "queue": 0,
+                              "requests_per_min": 0}
+        pane = doc["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert pane["phrase"] == "" and pane["detail"] == ""
+        assert "supersecret" not in json.dumps(doc)
+    finally:
+        store.close()

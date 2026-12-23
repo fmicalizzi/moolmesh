@@ -2431,8 +2431,8 @@ def main() -> None:
         help="Print the /api/tmux document as JSON")
     tmux_serve = tmux_sub.add_parser(
         "serve", help="Serve the tmux-only web view and API")
-    tmux_serve.add_argument("--host", default="localhost",
-                            help="Server host (default: localhost)")
+    tmux_serve.add_argument("--host", default="127.0.0.1",
+                            help="Server host (default: 127.0.0.1)")
     tmux_serve.add_argument("--port", type=int, default=5201,
                             help="Server port (default: 5201)")
 

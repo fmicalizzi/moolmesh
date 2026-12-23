@@ -134,3 +134,15 @@ def test_tmux_status_without_tmux_exits_zero(tmp_path, monkeypatch, capsys):
     assert "sin tmux" in out
     assert "rojo: 0  ambar: 0  verde: 0  gris: 0" in out
     assert not db.exists()
+
+
+def test_tmux_serve_defaults_to_loopback_host(monkeypatch):
+    import hub.tmux.http as http_module
+
+    captured = {}
+    monkeypatch.setattr(http_module, "serve",
+                        lambda host, port, config: captured.update(
+                            host=host, port=port))
+    monkeypatch.setattr(sys, "argv", ["mool", "tmux", "serve"])
+    cli.main()
+    assert captured == {"host": "127.0.0.1", "port": 5201}

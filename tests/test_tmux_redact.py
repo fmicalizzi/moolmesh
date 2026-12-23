@@ -73,3 +73,10 @@ def test_normal_text_is_unchanged():
             "2026-12-23 08:30:15 ERROR error en línea 12\n"
             "Claude corre la suite de tests de moolmesh")
     assert redact(text) == text
+
+
+def test_env_secret_assignment_mid_line_is_redacted():
+    secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+    out = redact(f"usa AWS_SECRET_ACCESS_KEY={secret} ahora")
+    assert secret not in out and REDACTED in out
+    assert out.startswith("usa AWS_SECRET_ACCESS_KEY=")
