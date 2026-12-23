@@ -60,6 +60,13 @@ def test_tmux_page_has_pane_categories_and_confidence():
     assert ".sort(" not in raw
 
 
+def test_tmux_page_has_live_activity_panel():
+    raw = _html()
+    for needle in ("/api/tmux/activity", "position: fixed", "En vivo",
+                   "Ahora", "Actividad", "scrollIntoView"):
+        assert needle in raw, f"missing {needle!r}"
+
+
 def test_tmux_page_never_assigns_html_with_api_data():
     raw = _html()
     # Only an empty-string reset (innerHTML = '') is allowed.

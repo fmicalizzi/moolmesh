@@ -82,7 +82,44 @@
   .filter input { accent-color: var(--accent); cursor: pointer; }
   .server-error { background: rgba(229,72,77,.12); border-bottom: 1px solid rgba(229,72,77,.45); color: var(--red); padding: 8px 20px; font-size: 12px; }
 
-  main { padding: 16px 16px 32px; width: 100%; }
+  main { padding: 16px 16px 32px; width: auto; margin-right: 320px; transition: margin-right .15s ease; }
+  body.side-collapsed main { margin-right: 28px; }
+  .side-panel {
+    position: fixed; right: 0; top: 0; bottom: 0; width: 320px; z-index: 90;
+    display: flex; flex-direction: column; overflow: hidden;
+    background: var(--bg2); border-left: 1px solid var(--border);
+  }
+  .side-panel.collapsed { width: 28px; }
+  .side-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 10px 8px 12px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+  .side-panel.collapsed .side-panel-head { justify-content: center; padding: 8px 0; }
+  .side-panel-title { font-size: 12px; color: var(--accent); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .side-panel.collapsed .side-panel-title, .side-panel.collapsed .side-panel-body { display: none; }
+  .side-toggle { background: transparent; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); font: inherit; font-size: 12px; line-height: 1; padding: 2px 6px; cursor: pointer; flex: 0 0 auto; }
+  .side-toggle:hover { color: var(--text); border-color: var(--accent); }
+  .side-panel-body { flex: 1 1 auto; overflow-y: auto; padding: 10px 10px 18px; }
+  .side-section { margin-bottom: 14px; }
+  .side-section-title { font-size: 10px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); margin: 0 0 6px 2px; }
+  .side-list { display: flex; flex-direction: column; gap: 2px; }
+  .side-empty { color: var(--muted); font-size: 11px; padding: 2px 4px; font-style: italic; }
+  .side-entry { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 4px; padding: 4px; font: inherit; font-size: 10px; color: var(--text); cursor: pointer; overflow-wrap: anywhere; }
+  .side-entry:hover { background: var(--bg3); }
+  .side-entry:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+  .side-entry .dot { width: 7px; height: 7px; align-self: center; }
+  .side-entry-when { color: var(--muted); flex: 0 0 auto; }
+  .side-entry-sep { color: var(--muted); flex: 0 0 auto; }
+  .side-entry-where { color: var(--muted); overflow-wrap: anywhere; }
+  .side-entry-label { color: var(--text); overflow-wrap: anywhere; }
+  .side-open {
+    display: none; position: fixed; right: 12px; bottom: 14px; z-index: 95;
+    background: var(--bg2); border: 1px solid var(--accent); border-radius: 14px;
+    color: var(--accent); font: inherit; font-size: 11px; padding: 5px 10px; cursor: pointer;
+  }
+  .side-open:hover { background: var(--bg3); color: var(--text); }
+  @keyframes pane-flash-fade {
+    0% { box-shadow: 0 0 0 2px var(--accent), 0 0 14px rgba(200,184,138,.55); background: rgba(200,184,138,.14); }
+    100% { box-shadow: 0 0 0 2px transparent; background: transparent; }
+  }
+  .pane.pane-flash { animation: pane-flash-fade 2s ease-out; }
   .empty { color: var(--muted); padding: 24px 4px; text-align: center; font-size: 12px; }
   .host { margin-bottom: 24px; }
   .host-head {
@@ -226,13 +263,24 @@
   .dialog-btn:hover { border-color: var(--accent); }
   .dialog-missing { color: var(--muted); font-style: italic; padding: 8px 0; }
 
+  @media (max-width: 899px) {
+    main { margin-right: 0; }
+    .side-panel { width: min(320px, 86vw); transform: translateX(100%); transition: transform .18s ease; box-shadow: -10px 0 30px rgba(0,0,0,.45); }
+    .side-panel.open { transform: translateX(0); }
+    .side-panel.collapsed { width: min(320px, 86vw); }
+    .side-panel.collapsed .side-panel-head { justify-content: space-between; padding: 10px 10px 8px 12px; }
+    .side-panel.collapsed .side-panel-title, .side-panel.collapsed .side-panel-body { display: block; }
+    .side-panel.collapsed .side-panel-body { display: block; }
+    .side-open:not([hidden]) { display: inline-block; }
+  }
+
   @media (max-width: 600px) {
     nav { padding: 8px 12px; gap: 10px 14px; }
     header { padding: 12px; }
     .toolbar { padding: 10px 12px; gap: 10px 14px; }
     .filter { margin-left: 0; }
     .server-error { padding: 8px 12px; }
-    main { padding: 16px 16px 28px; }
+    main { padding: 16px 16px 28px; margin-right: 0; }
     .windows { grid-template-columns: 1fr; }
     .dialog-backdrop { padding: 10px; }
     .signal-label { flex-basis: 76px; }
@@ -280,6 +328,24 @@
 
 <main id="hosts"></main>
 
+<aside class="side-panel" id="side-panel" aria-label="En vivo">
+  <div class="side-panel-head">
+    <span class="side-panel-title">En vivo</span>
+    <button type="button" class="side-toggle" id="side-toggle" aria-label="Colapsar panel" aria-expanded="true">‹</button>
+  </div>
+  <div class="side-panel-body" id="side-panel-body">
+    <section class="side-section">
+      <h2 class="side-section-title">Ahora</h2>
+      <div class="side-list" id="live-now"></div>
+    </section>
+    <section class="side-section">
+      <h2 class="side-section-title">Actividad</h2>
+      <div class="side-list" id="live-feed"></div>
+    </section>
+  </div>
+</aside>
+<button type="button" class="side-open" id="side-open" hidden>En vivo</button>
+
 <div class="dialog-backdrop" id="dialog-backdrop" hidden>
   <div class="dialog" id="pane-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1">
     <div class="dialog-head">
@@ -298,6 +364,7 @@
   'use strict';
 
   var ONLY_ATTN_KEY = 'tmux-only-attention';
+  var SIDE_COLLAPSED_KEY = 'tmux:live-collapsed';
   var POLL_MS = 5000;
   var LIGHT_LABELS = { rojo: 'rojo', ambar: 'ámbar', verde: 'verde', gris: 'gris' };
 
@@ -308,6 +375,13 @@
   var dialogState = null;
   var dialogReturnKey = '';
   var polling = false;
+  var sideCollapsed = false;
+  var drawerOpen = false;
+  var activityFeed = [];
+  var activityLastTs = null;
+  var activityPolling = false;
+  var flashKey = '';
+  var flashTimer = null;
 
   function el(tag, cls, text) {
     var node = document.createElement(tag);
@@ -601,6 +675,7 @@
     row.dataset.key = key;
     row.dataset.private = priv ? '1' : '0';
     row.dataset.category = cat;
+    if (flashKey && key === flashKey) row.classList.add('pane-flash');
     row.setAttribute('role', 'button');
     row.setAttribute('tabindex', '0');
 
@@ -1053,15 +1128,201 @@
     if (dialogEl) dialogEl.focus();
   }
 
-  function focusPaneByKey(key) {
-    if (!key) return;
+  function paneElementByKey(key) {
+    if (!key) return null;
     var nodes = document.querySelectorAll('.pane');
     for (var i = 0; i < nodes.length; i++) {
-      if (nodes[i].dataset.key === key) {
-        nodes[i].focus();
-        return;
+      if (nodes[i].dataset.key === String(key)) return nodes[i];
+    }
+    return null;
+  }
+
+  function focusPaneByKey(key) {
+    var pane = paneElementByKey(key);
+    if (pane) pane.focus();
+  }
+
+  function isNarrowScreen() {
+    try {
+      return window.matchMedia('(max-width: 899px)').matches;
+    } catch (e) {
+      return window.innerWidth < 900;
+    }
+  }
+
+  function applySidePanel() {
+    var panel = document.getElementById('side-panel');
+    var openBtn = document.getElementById('side-open');
+    var toggle = document.getElementById('side-toggle');
+    if (!panel) return;
+    var narrow = isNarrowScreen();
+    if (narrow) {
+      panel.classList.remove('collapsed');
+      panel.classList.toggle('open', drawerOpen);
+      document.body.classList.remove('side-collapsed');
+      if (openBtn) openBtn.hidden = drawerOpen;
+      if (toggle) {
+        toggle.textContent = '×';
+        toggle.setAttribute('aria-label', 'Cerrar panel');
+        toggle.setAttribute('aria-expanded', drawerOpen ? 'true' : 'false');
+      }
+      return;
+    }
+    panel.classList.remove('open');
+    panel.classList.toggle('collapsed', sideCollapsed);
+    document.body.classList.toggle('side-collapsed', sideCollapsed);
+    if (openBtn) openBtn.hidden = true;
+    if (toggle) {
+      toggle.textContent = sideCollapsed ? '‹' : '›';
+      toggle.setAttribute('aria-label', sideCollapsed ? 'Abrir panel' : 'Colapsar panel');
+      toggle.setAttribute('aria-expanded', sideCollapsed ? 'false' : 'true');
+    }
+  }
+
+  function renderSideEntry(entry) {
+    var btn = el('button', 'side-entry');
+    btn.type = 'button';
+    btn.dataset.key = entry && entry.key ? String(entry.key) : '';
+    var ago = entry && entry.ago_s !== undefined ? entry.ago_s : (entry ? entry.changed_ago_s : null);
+    btn.appendChild(el('span', 'side-entry-when', 'hace ' + fmtAge(ago)));
+    btn.appendChild(el('span', 'side-entry-sep', '·'));
+    btn.appendChild(dot(entry ? entry.light : 'gris'));
+    btn.appendChild(el('span', 'side-entry-sep', '·'));
+    var host = entry && entry.host ? String(entry.host) : '';
+    var tmuxId = entry && entry.tmux_id !== undefined && entry.tmux_id !== null ? String(entry.tmux_id) : '';
+    var win = entry && entry.window ? String(entry.window) : '';
+    btn.appendChild(el('span', 'side-entry-where', host + ' · ' + tmuxId + ' · ' + win));
+    btn.appendChild(el('span', 'side-entry-sep', '·'));
+    btn.appendChild(el('span', 'side-entry-label', entry && entry.label ? String(entry.label) : ''));
+    return btn;
+  }
+
+  function renderSideList(id, entries, emptyText) {
+    var box = document.getElementById(id);
+    if (!box) return;
+    box.textContent = '';
+    var list = Array.isArray(entries) ? entries : [];
+    if (!list.length) {
+      box.appendChild(el('div', 'side-empty', emptyText));
+      return;
+    }
+    list.forEach(function (entry) {
+      box.appendChild(renderSideEntry(entry));
+    });
+  }
+
+  function mergeActivityFeed(incoming) {
+    if (!Array.isArray(incoming) || !incoming.length) return;
+    var seen = {};
+    var deduped = [];
+    activityFeed.concat(incoming).forEach(function (entry) {
+      if (!entry) return;
+      var id = String(entry.ts) + '\u0000' + String(entry.key);
+      if (Object.prototype.hasOwnProperty.call(seen, id)) return;
+      seen[id] = true;
+      deduped.push(entry);
+    });
+    var sorted = [];
+    deduped.forEach(function (entry) {
+      var ts = Number(entry.ts);
+      var pos = sorted.length;
+      for (var i = 0; i < sorted.length; i++) {
+        if (ts > Number(sorted[i].ts)) {
+          pos = i;
+          break;
+        }
+      }
+      sorted.splice(pos, 0, entry);
+    });
+    activityFeed = sorted.slice(0, 60);
+    var newest = null;
+    activityFeed.forEach(function (entry) {
+      var ts = Number(entry.ts);
+      if (!isNaN(ts) && (newest === null || ts > newest)) newest = ts;
+    });
+    if (newest !== null) activityLastTs = newest;
+  }
+
+  function renderActivityLists(nowEntries) {
+    renderSideList('live-now', nowEntries, 'sin datos');
+    renderSideList('live-feed', activityFeed, 'sin actividad');
+  }
+
+  function pollActivity() {
+    if (activityPolling) return;
+    activityPolling = true;
+    var url = '/api/tmux/activity';
+    if (activityLastTs !== null && activityLastTs !== undefined) {
+      url += '?since=' + encodeURIComponent(String(activityLastTs));
+    }
+    fetch(url, { cache: 'no-store' })
+      .then(function (resp) {
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.json();
+      })
+      .then(function (doc) {
+        mergeActivityFeed(doc && Array.isArray(doc.feed) ? doc.feed : []);
+        renderActivityLists(doc && Array.isArray(doc.now) ? doc.now : []);
+      })
+      .catch(function () {
+        /* el panel mantiene lo último que tenía */
+      })
+      .then(function () {
+        activityPolling = false;
+        setTimeout(pollActivity, POLL_MS);
+      });
+  }
+
+  function onActivityClick(ev) {
+    var target = ev.target;
+    if (!target || !target.closest) return;
+    var entry = target.closest('.side-entry');
+    if (!entry) return;
+    focusPaneFromActivity(entry.dataset.key);
+  }
+
+  function focusPaneFromActivity(key) {
+    if (!key) return;
+    var pane = paneElementByKey(key);
+    if (!pane) return;
+    var changed = false;
+    var host = pane.closest('.host');
+    if (host) {
+      var hostBtn = host.querySelector('.host-head');
+      var hostKey = hostBtn ? hostBtn.dataset.accordionKey : '';
+      if (hostKey && isCollapsed(hostKey)) {
+        setCollapsed(hostKey, false);
+        changed = true;
       }
     }
+    var session = pane.closest('.session');
+    if (session) {
+      var sessBtn = session.querySelector('.session-name');
+      var sessKey = sessBtn ? sessBtn.dataset.accordionKey : '';
+      if (sessKey && isCollapsed(sessKey)) {
+        setCollapsed(sessKey, false);
+        changed = true;
+      }
+    }
+    if (changed) rerender();
+    pane = paneElementByKey(key);
+    if (!pane) return;
+    try {
+      pane.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch (e) {
+      pane.scrollIntoView();
+    }
+    flashKey = String(key);
+    if (flashTimer) clearTimeout(flashTimer);
+    pane.classList.remove('pane-flash');
+    void pane.offsetWidth;
+    pane.classList.add('pane-flash');
+    flashTimer = setTimeout(function () {
+      flashKey = '';
+      flashTimer = null;
+      var current = paneElementByKey(key);
+      if (current) current.classList.remove('pane-flash');
+    }, 2100);
   }
 
   function closeDialog() {
@@ -1185,6 +1446,42 @@
     }
     var closeBtn = document.getElementById('dialog-close');
     if (closeBtn) closeBtn.addEventListener('click', closeDialog);
+    var sidePanel = document.getElementById('side-panel');
+    if (sidePanel) sidePanel.addEventListener('click', onActivityClick);
+    var sideToggle = document.getElementById('side-toggle');
+    if (sideToggle) {
+      sideToggle.addEventListener('click', function () {
+        if (isNarrowScreen()) {
+          drawerOpen = !drawerOpen;
+          applySidePanel();
+          return;
+        }
+        sideCollapsed = !sideCollapsed;
+        try {
+          localStorage.setItem(SIDE_COLLAPSED_KEY, sideCollapsed ? '1' : '0');
+        } catch (e) {
+          /* almacenamiento no disponible */
+        }
+        applySidePanel();
+      });
+    }
+    var sideOpen = document.getElementById('side-open');
+    if (sideOpen) {
+      sideOpen.addEventListener('click', function () {
+        drawerOpen = true;
+        applySidePanel();
+      });
+    }
+    try {
+      sideCollapsed = localStorage.getItem(SIDE_COLLAPSED_KEY) === '1';
+    } catch (e) {
+      sideCollapsed = false;
+    }
+    applySidePanel();
+    window.addEventListener('resize', applySidePanel);
+    renderSideList('live-now', [], 'sin datos');
+    renderSideList('live-feed', [], 'sin actividad');
+    pollActivity();
     var backdrop = document.getElementById('dialog-backdrop');
     if (backdrop) {
       backdrop.addEventListener('click', function (ev) {

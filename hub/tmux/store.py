@@ -384,3 +384,17 @@ class TmuxStore:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    def load_history(self, since: float) -> list[tuple[float, str, str, str]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT ts, key, state, light
+                   FROM history
+                   WHERE ts > ?
+                   ORDER BY ts""",
+                (float(since),),
+            ).fetchall()
+        return [
+            (float(row["ts"]), row["key"], row["state"], row["light"])
+            for row in rows
+        ]
