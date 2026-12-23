@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS panes (
     window_id TEXT NOT NULL,
     pane_id TEXT NOT NULL,
     pane_index INTEGER NOT NULL,
+    pane_top INTEGER NOT NULL DEFAULT 0,
+    pane_left INTEGER NOT NULL DEFAULT 0,
     pid INTEGER NOT NULL,
     command TEXT NOT NULL,
     path TEXT NOT NULL,
@@ -83,6 +85,15 @@ CREATE TABLE IF NOT EXISTS history (
 );
 CREATE INDEX IF NOT EXISTS idx_history_ts ON history(ts);
 """
+
+
+def _ensure_columns(conn: sqlite3.Connection, table: str,
+                    columns: dict[str, str]) -> None:
+    """Add the columns missing from ``table`` (idempotent; keeps rows)."""
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for name, ddl in columns.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
 
 def default_db_path() -> Path:
@@ -136,6 +147,10 @@ class TmuxStore:
         with self._lock:
             self._conn.executescript(_SCHEMA)
             self._migrate_columns()
+            _ensure_columns(self._conn, "panes", {
+                "pane_top": "INTEGER NOT NULL DEFAULT 0",
+                "pane_left": "INTEGER NOT NULL DEFAULT 0",
+            })
             self._conn.commit()
         # The LLM phrases describe what is on people's screens: owner-only.
         try:
@@ -184,12 +199,13 @@ class TmuxStore:
                 self._conn.execute(
                     """INSERT INTO panes (
                            key, host, session, window_index, window_name,
-                           window_id, pane_id, pane_index, pid, command, path,
-                           title, active, dead, window_activity, width, height,
-                           state, light, reasons_json, content_hash, changed_at,
-                           project, location, private, agent_json, updated_at)
+                           window_id, pane_id, pane_index, pane_top, pane_left,
+                           pid, command, path, title, active, dead,
+                           window_activity, width, height, state, light,
+                           reasons_json, content_hash, changed_at, project,
+                           location, private, agent_json, updated_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(key) DO UPDATE SET
                            host = excluded.host, session = excluded.session,
                            window_index = excluded.window_index,
@@ -197,6 +213,8 @@ class TmuxStore:
                            window_id = excluded.window_id,
                            pane_id = excluded.pane_id,
                            pane_index = excluded.pane_index,
+                           pane_top = excluded.pane_top,
+                           pane_left = excluded.pane_left,
                            pid = excluded.pid, command = excluded.command,
                            path = excluded.path, title = excluded.title,
                            active = excluded.active, dead = excluded.dead,
@@ -213,7 +231,8 @@ class TmuxStore:
                            updated_at = excluded.updated_at""",
                     (raw.key, raw.host, raw.session, int(raw.window_index),
                      raw.window_name, raw.window_id, raw.pane_id,
-                     int(raw.pane_index), int(raw.pid), raw.command, raw.path,
+                     int(raw.pane_index), int(raw.pane_top), int(raw.pane_left),
+                     int(raw.pid), raw.command, raw.path,
                      raw.title, int(bool(raw.active)), int(bool(raw.dead)),
                      int(raw.window_activity), int(raw.width), int(raw.height),
                      sig.state, sig.light, reasons_json, sig.content_hash,
@@ -326,6 +345,8 @@ class TmuxStore:
                 window_id=row["window_id"],
                 pane_id=row["pane_id"],
                 pane_index=int(row["pane_index"]),
+                pane_top=int(row["pane_top"]),
+                pane_left=int(row["pane_left"]),
                 pid=int(row["pid"]),
                 command=row["command"],
                 path=row["path"],

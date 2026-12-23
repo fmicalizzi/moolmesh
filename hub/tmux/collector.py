@@ -18,9 +18,9 @@ log = get("tmux.collector")
 
 LIST_FORMAT = "\t".join("#{%s}" % name for name in [
     "session_name", "window_index", "window_name", "window_id", "pane_id",
-    "pane_index", "pane_pid", "pane_current_command", "pane_current_path",
-    "pane_active", "pane_dead", "window_activity", "pane_width", "pane_height",
-    "pane_title",
+    "pane_index", "pane_top", "pane_left", "pane_pid", "pane_current_command",
+    "pane_current_path", "pane_active", "pane_dead", "window_activity",
+    "pane_width", "pane_height", "pane_title",
 ])
 
 _CAPTURES_MARKER = "@@MOOL-CAPTURES@@"
@@ -40,24 +40,38 @@ def _first_line(text: str, limit: int = 120) -> str:
     return line[0].strip()[:limit] if line else ""
 
 
+def _int_or_zero(value: str) -> int:
+    try:
+        return int((value or "").strip())
+    except (TypeError, ValueError):
+        return 0
+
+
 def parse_list_panes(text: str, host: str) -> list[PaneRaw]:
     """Parse ``tmux list-panes -a -F LIST_FORMAT`` output into raw rows.
 
     A malformed line is skipped with a warning; the remaining rows survive.
-    The title is the last field and split with ``maxsplit=14`` because it may
-    contain tabs.
+    The title is the last field and split with ``maxsplit=16`` because it may
+    contain tabs.  Rows in the older 15-field format (without ``pane_top`` and
+    ``pane_left``) are accepted with both positions set to 0.
     """
     panes: list[PaneRaw] = []
     for line in (text or "").splitlines():
         if not line.strip():
             continue
-        parts = line.split("\t", 14)
-        if len(parts) != 15:
+        parts = line.split("\t", 16)
+        if len(parts) == 17:
+            (session, window_index, window_name, window_id, pane_id,
+             pane_index, pane_top, pane_left, pane_pid, command, path,
+             active, dead, activity, width, height, title) = parts
+        elif len(parts) == 15:
+            (session, window_index, window_name, window_id, pane_id,
+             pane_index, pane_pid, command, path, active, dead, activity,
+             width, height, title) = parts
+            pane_top = pane_left = "0"
+        else:
             log.warning("list-panes: línea con %d campos, se salta", len(parts))
             continue
-        (session, window_index, window_name, window_id, pane_id, pane_index,
-         pane_pid, command, path, active, dead, activity, width, height,
-         title) = parts
         try:
             panes.append(PaneRaw(
                 host=host,
@@ -67,6 +81,8 @@ def parse_list_panes(text: str, host: str) -> list[PaneRaw]:
                 window_id=window_id,
                 pane_id=pane_id,
                 pane_index=int(pane_index),
+                pane_top=_int_or_zero(pane_top),
+                pane_left=_int_or_zero(pane_left),
                 pid=int(pane_pid),
                 command=command,
                 path=path,
