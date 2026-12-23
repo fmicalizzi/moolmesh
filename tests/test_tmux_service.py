@@ -93,7 +93,7 @@ def _scheduler_module(planned_fn=None):
 
         def run(self, jobs):
             self.run_calls.append(dict(jobs))
-            return {key: fn() for key, fn in jobs.items()}
+            return {key: fn() for key, fn in jobs}
 
     return SimpleNamespace(Scheduler=Scheduler), state
 

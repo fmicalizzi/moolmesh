@@ -173,7 +173,7 @@ class TmuxService:
 
         if not jobs:
             return
-        results = self._scheduler.run(jobs)
+        results = self._scheduler.run(list(jobs.items()))
 
         touched_windows: dict[str, tuple[str, list[str]]] = {}
         for key, phrase in results.items():
