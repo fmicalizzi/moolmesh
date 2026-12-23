@@ -52,6 +52,7 @@ Todo corre en tu máquina; nada se envía a ningún lado.
 | Qué | Qué ves | Dónde mirarlo |
 |-----|---------|---------------|
 | **Dashboard** | Las cuatro vistas de arriba, en vivo (Server-Sent Events) | `mool daemon start`, después <http://localhost:5200> ([Iniciar](#iniciar)) |
+| **Tmux** | Cada pane de tmux, local o en tus hosts SSH, con semáforo, una frase corta del LLM, las señales programáticas y su cola redactada al hacer clic | La vista `/tmux` (`[tmux] enabled = true`) o `mool tmux serve` ([Observador de tmux](#observador-de-tmux)) |
 | **Portfolio** | Cada workspace que tocaron tus agentes, el sistema de archivos o git, los más activos primero, con candidatos a entrega (un candidato, nunca un hecho) | La vista `/portfolio` del dashboard, o `mool workspace portfolio` ([Workspace](#workspace-observar-el-trabajo-no-sólo-las-sesiones)) |
 | **CLI `mool`** | Sesiones, transcripciones, repos, snapshots y JSON para scripts y agentes | `mool --help`, `mool <comando> --help` ([Referencia del CLI](#referencia-del-cli)) |
 | **MCP** | Los mismos datos como herramientas para otros agentes (solo lectura) | `mool mcp setup claude-code` (u otro destino) ([Servidor MCP](#servidor-mcp-api-inter-agentes)) |
@@ -540,6 +541,52 @@ Encendido, `get_portfolio_production` (MCP) y `/api/workspace/portfolio/producti
 
 ---
 
+## Observador de tmux
+
+Una vista nueva, **Tmux** (`/tmux`), y el comando `mool tmux` observan las sesiones tmux de esta máquina y de hosts remotos por SSH. Todo es **de sólo lectura** — sólo `list-panes` y `capture-pane`, nunca una escritura a un pane — y los hosts remotos se leen con `BatchMode`, en un solo comando `ssh` por host y barrido. La vista muestra máquina → sesión → ventana → pane, con:
+
+- un **semáforo por pane** — 🔴 requiere atención (pide permiso, `(y/n)`, un error al final de la pantalla, un proceso muerto o un pane trabado 10 min); 🟡 terminó y espera instrucción, o lleva un rato sin salida; 🟢 trabajando; ⚪ inactivo — y cada ventana lleva el peor semáforo de sus panes;
+- una **frase corta en español por pane** y un resumen por ventana, generados por un LLM OpenAI-compatible que configurás (por ejemplo un Qwen local en tu red), con failover entre servidores, como mucho 2 pedidos simultáneos por servidor, y sólo para panes cuyo contenido cambió;
+- las **señales programáticas** — comando, estado, "cambió hace X", proyecto, la sesión de agente mapeada con su enlace — y la antigüedad de cada frase; un clic en un pane muestra su **cola redactada**.
+
+**Privacidad.** Antes de mandar nada al LLM se redactan secretos: tokens (`sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`), `Bearer`, JWT, claves privadas, líneas `KEY=` / `TOKEN=` / `SECRET=` / `PASSWORD=` y cadenas largas hex/base64. Un pane cuyo directorio coincide con el `privacy-denylist` no manda contenido y muestra "oculto por privacidad"; se respeta `hide_project_names`. La API key nunca va al config: se lee al ejecutar de un archivo (`key_file`) y una variable (`key_var`).
+
+**Estado.** Un SQLite nuevo y separado — `~/.moolmesh/tmux.db` — guarda la foto actual más el historial con retención. `events.db`, `workspace.db` y `github.db` no se tocan, y el texto de las pantallas nunca se guarda.
+
+**Apagado por defecto.** `[tmux] enabled = true` enciende el observador dentro del daemon/dashboard. Los comandos:
+
+```bash
+mool tmux status [--json]              # una línea por pane, o el documento JSON de /api/tmux
+mool tmux serve [--host H] [--port P]  # servidor sólo-tmux: /tmux, /api/tmux, /api/tmux/pane, /health
+```
+
+`mool tmux serve` corre sin los watchers del daemon, así se puede probar la vista junto a un daemon ya corriendo. Toda la config es opcional:
+
+```toml
+[tmux]
+enabled = true
+hosts = ["buildhost"]            # alias de ~/.ssh/config
+local_interval = 5               # segundos entre barridos locales
+remote_interval = 15             # segundos entre barridos de cada host remoto
+capture_lines = 300              # capture-pane -J -S -300
+max_chars = 6000                 # tope de caracteres que van al LLM por pane (la cola)
+agent_max_chars = 3000           # últimos mensajes de la sesión del agente, si el pane está mapeado
+max_per_server = 2
+history_days = 7
+denylist_file = "~/.moolmesh/privacy-denylist.txt"
+dashboard_url = ""               # base del enlace a la sesión del agente
+ssh_options = []
+
+[[tmux.llm_servers]]
+name = "primary"
+url = "https://llm.devbox.example/v1"
+model = "qwen-worker"
+key_file = "~/.config/llm/.env"
+key_var = "PRIMARY_KEY"
+```
+
+---
+
 ## Servidor MCP (API inter-agentes)
 
 MoolMesh expone un servidor MCP de solo lectura vía stdio, permitiendo que cualquier agente compatible con MCP consulte los datos de sesión.
@@ -721,6 +768,9 @@ Comandos:
   effort export          Esfuerzo por dispositivo (repos listados, días locales) en JSON
   workspace ...          Eje Workspace: backfill, list, session, sessions, touches,
                          rollup, classify, portfolio, delivery, root add|list|remove
+  tmux status [--json]   Una línea por pane, o el documento JSON de /api/tmux con --json
+  tmux serve [--host H] [--port P]
+                         Servidor sólo-tmux: /tmux, /api/tmux, /api/tmux/pane, /health
   mcp setup [TARGET]     Configurar servidor MCP (claude-code|claude-desktop|cursor|codex|qwen|opencode|antigravity|json)
   query events           Eventos recientes como JSON
   query sessions         Sesiones activas como JSON

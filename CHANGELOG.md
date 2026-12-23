@@ -6,6 +6,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ---
 
+## [Unreleased]
+
+### Upgrade notes
+- **Off by default.** To use it, set `[tmux] enabled = true` and at least one `[[tmux.llm_servers]]`; without an LLM the view shows only the programmatic signals.
+
+### Added
+- **Tmux observer** — a new `/tmux` view and `mool tmux` command read the tmux panes of this machine and of remote hosts over SSH (read-only: `list-panes` and `capture-pane`, never a write; `BatchMode`, one `ssh` command per host and sweep). Each pane gets a traffic light (red/amber/green/grey), a short Spanish phrase from a user-configured OpenAI-compatible LLM with failover (at most 2 concurrent requests per server, only when content changed) and a window summary; the page shows the programmatic signals, the age of each phrase and the redacted pane tail on click. Secrets are redacted before any LLM request, a pane in the `privacy-denylist` sends no content ("oculto por privacidad"), `hide_project_names` is respected, and the API key is read at run time from a file and a variable, never stored in config.
+- **`mool tmux status [--json]`** prints one line per pane (or the `/api/tmux` JSON document), and **`mool tmux serve [--host H] [--port P]`** starts a standalone tmux-only server (`/tmux`, `/api/tmux`, `/api/tmux/pane`, `/health`) without the daemon's watchers.
+- **`~/.moolmesh/tmux.db`** — a new, separate SQLite database for the current snapshot and history with retention; `events.db`, `workspace.db` and `github.db` are untouched, and screen text is never stored.
+- **Config** — optional `[tmux]` section (`enabled`, `hosts`, `local_interval`, `remote_interval`, `capture_lines`, `max_chars`, `agent_max_chars`, `max_per_server`, `history_days`, `denylist_file`, `dashboard_url`, `ssh_options`) and `[[tmux.llm_servers]]` entries (`name`, `url`, `model`, `key_file`, `key_var`).
+
+---
+
 ## [1.36.7] — 2026-11-06
 
 Documentation pass, and a clearer log line. No new dependencies, no migrations, no behavior change.
