@@ -58,6 +58,7 @@
          "top": 0,
          "left": 0,
          "command": "claude",
+         "category": "agente",
          "project": "acme",
          "location": "proyecto acme",
          "detail": "git push origin main pendiente de aprobación; 3 commits locales sin subir",
@@ -76,6 +77,8 @@
           "session_id": "sess-acme-1",
           "name": "acme tests",
           "status": "busy",
+          "confidence": "exacto",
+          "last_event_ago_s": 30,
           "url": "/?session=sess-acme-1"
          }
         },
@@ -87,6 +90,7 @@
          "top": 0,
          "left": 0,
          "command": "bash",
+         "category": "shell_inactiva",
          "project": "acme",
          "location": "proyecto acme",
          "detail": "",
@@ -117,29 +121,6 @@
        },
        "panes": [
         {
-         "key": "devbox/%4",
-         "pane_id": "%4",
-         "index": 1,
-         "tmux_id": "2.1",
-         "top": 0,
-         "left": 0,
-         "command": "bash",
-         "project": "globex",
-         "location": "proyecto globex",
-         "detail": "ImportError: cannot import name 'Client' from 'globex.api'",
-         "state": "ERROR",
-         "light": "rojo",
-         "reasons": [
-          "error al final"
-         ],
-         "changed_ago_s": 60,
-         "phrase": "El build de globex terminó con un error de importación",
-         "phrase_age_s": 50,
-         "phrase_error": "timeout del servidor; se conserva la frase anterior",
-         "private": false,
-         "agent": null
-        },
-        {
          "key": "devbox/%3",
          "pane_id": "%3",
          "index": 0,
@@ -147,6 +128,7 @@
          "top": 20,
          "left": 0,
          "command": "opencode",
+         "category": "agente",
          "project": "globex",
          "location": "proyecto globex",
          "detail": "pytest: 412 pasaron, 0 fallaron, 3 omitidos hasta ahora; corriendo tests/test_api.py",
@@ -159,6 +141,38 @@
          "phrase": "OpenCode corre la suite de tests de globex",
          "phrase_age_s": 40,
          "phrase_error": "",
+         "private": false,
+         "agent": {
+          "provider": "opencode",
+          "session_id": "ses-globex-7",
+          "name": "globex tests",
+          "status": "",
+          "confidence": "probable",
+          "last_event_ago_s": 12,
+          "url": "/?session=ses-globex-7"
+         }
+        },
+        {
+         "key": "devbox/%4",
+         "pane_id": "%4",
+         "index": 1,
+         "tmux_id": "2.1",
+         "top": 0,
+         "left": 0,
+         "command": "bash",
+         "category": "shell_ejecutando",
+         "project": "globex",
+         "location": "proyecto globex",
+         "detail": "ImportError: cannot import name 'Client' from 'globex.api'",
+         "state": "ERROR",
+         "light": "rojo",
+         "reasons": [
+          "error al final"
+         ],
+         "changed_ago_s": 60,
+         "phrase": "El build de globex terminó con un error de importación",
+         "phrase_age_s": 50,
+         "phrase_error": "timeout del servidor; se conserva la frase anterior",
          "private": false,
          "agent": null
         }
@@ -186,6 +200,7 @@
          "top": 0,
          "left": 0,
          "command": "tail",
+         "category": "servidor",
          "project": "widget-services",
          "location": "proyecto widget-services",
          "detail": "",
@@ -209,6 +224,7 @@
          "top": 0,
          "left": 40,
          "command": "bash",
+         "category": "shell_inactiva",
          "project": "",
          "location": "",
          "detail": "",

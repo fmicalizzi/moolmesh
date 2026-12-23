@@ -52,7 +52,7 @@ def test_api_document_shape_counts_and_window_light():
     assert "secret screen" not in json.dumps(doc)
 
 
-def test_api_document_orders_panes_visually_and_labels_tmux_id():
+def test_api_document_orders_panes_by_tmux_index_and_labels_tmux_id():
     views = [
         PaneView(_raw("%1", widx=1, wid="@1", top=0, left=0, pidx=0), Signals("QUIETO", LIGHT_GREY)),
         PaneView(_raw("%2", widx=1, wid="@1", top=20, left=0, pidx=1), Signals("QUIETO", LIGHT_GREY)),
@@ -60,10 +60,10 @@ def test_api_document_orders_panes_visually_and_labels_tmux_id():
     ]
     doc = api_document([HostStatus("devbox", True)], views, {}, {}, 100.0)
     panes = doc["hosts"][0]["sessions"][0]["windows"][0]["panes"]
-    assert [p["pane_id"] for p in panes] == ["%1", "%3", "%2"]
-    assert [p["tmux_id"] for p in panes] == ["1.0", "1.2", "1.1"]
-    assert [(p["top"], p["left"]) for p in panes] == [(0, 0), (0, 80), (20, 0)]
-    assert [p["index"] for p in panes] == [0, 2, 1]
+    assert [p["pane_id"] for p in panes] == ["%1", "%2", "%3"]
+    assert [p["tmux_id"] for p in panes] == ["1.0", "1.1", "1.2"]
+    assert [(p["top"], p["left"]) for p in panes] == [(0, 0), (20, 0), (0, 80)]
+    assert [p["index"] for p in panes] == [0, 1, 2]
 
 
 def test_api_sample_fixture_is_current():

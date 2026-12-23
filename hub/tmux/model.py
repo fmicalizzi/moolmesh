@@ -61,6 +61,21 @@ def merge_light(programmatic: str, llm: str | None) -> str:
     return programmatic if programmatic in LIGHTS else LIGHT_GREY
 
 
+# Pane categories: each one has its own shape in the page (most to least
+# prominent). The programmatic guess comes first; the LLM may correct it.
+CAT_AGENT = "agente"
+CAT_SYSTEM_MONITOR = "monitor_sistema"
+CAT_FLOW_MONITOR = "monitor_flujo"
+CAT_SERVER = "servidor"
+CAT_SHELL_RUNNING = "shell_ejecutando"
+CAT_SHELL_IDLE = "shell_inactiva"
+CAT_EDITOR = "editor"
+CAT_SSH = "ssh"
+CAT_OTHER = "otro"
+CATEGORIES = (CAT_AGENT, CAT_SYSTEM_MONITOR, CAT_FLOW_MONITOR, CAT_SERVER,
+              CAT_SHELL_RUNNING, CAT_SHELL_IDLE, CAT_EDITOR, CAT_SSH, CAT_OTHER)
+
+
 @dataclass
 class PaneRaw:
     """One pane as tmux reports it, plus its captured screen.
@@ -97,10 +112,12 @@ class PaneRaw:
 @dataclass
 class AgentLink:
     """The agent session running in a pane, when it can be mapped."""
-    provider: str             # "claude" (the only one mapped today)
+    provider: str             # "claude", "opencode", "codex", "qwen", "pi", "cursor", "antigravity", …
     session_id: str
     name: str = ""            # the session's display name, if any
     status: str = ""          # the agent's own status word ("busy", "idle", …)
+    confidence: str = "exacto"  # "exacto" (Claude's own registry) | "probable" (provider + folder + timing)
+    last_event_at: float | None = None  # epoch of the session's newest event in events.db (read-only)
 
 
 @dataclass
@@ -113,6 +130,7 @@ class Signals:
     changed_at: float = 0.0   # epoch seconds of the last screen change
     project: str = ""         # folder name of the pane's path (masked under hide_project_names)
     location: str = ""        # readable place the pane stands in: "raíz del sistema", "home", "proyecto acme", "/tmp"
+    category: str = "otro"    # one of CATEGORIES (programmatic; the LLM may correct it)
     private: bool = False     # path falls in a privacy-denylisted project: no content goes anywhere
     agent: AgentLink | None = None
 
@@ -178,22 +196,23 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                         "summary_age_s", "last_activity": null | {"key",
                         "command", "changed_ago_s", "phrase"}, "panes": [{
                             "key", "pane_id", "index", "tmux_id", "top",
-                            "left", "command", "project",
+                            "left", "command", "category", "project",
                             "location", "detail",
                             "state", "light", "reasons", "changed_ago_s",
                             "phrase", "phrase_age_s", "phrase_error",
                             "private", "agent": null | {"provider",
-                            "session_id", "name", "status", "url"}}]}]}]}]}
+                            "session_id", "name", "status", "confidence",
+                            "last_event_ago_s", "url"}}]}]}]}]}
 
     ``tmux_id`` is ``"<window_index>.<pane_index>"``; ``index`` stays the
-    pane's tmux number.  Panes of a window are ordered visually by
-    ``(top, left, index)``; windows stay ordered by their index.
+    pane's tmux number.  Panes of a window are ordered by their tmux index
+    (0, 1, 2…); windows by their index.  ``top``/``left`` are the pane's
+    position, for a layout sketch.
     """
     counts = {light: 0 for light in LIGHTS}
     tree: dict[str, dict[str, dict[str, Any]]] = {}
     for view in sorted(panes, key=lambda v: (v.raw.host, v.raw.session,
                                              v.raw.window_index,
-                                             v.raw.pane_top, v.raw.pane_left,
                                              v.raw.pane_index)):
         raw, sig, ph = view.raw, view.signals, view.phrase
         light = view.light
@@ -202,6 +221,9 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
         if sig.agent:
             agent = {"provider": sig.agent.provider, "session_id": sig.agent.session_id,
                      "name": sig.agent.name, "status": sig.agent.status,
+                     "confidence": sig.agent.confidence,
+                     "last_event_ago_s": _age(now, sig.agent.last_event_at)
+                     if sig.agent.last_event_at else None,
                      "url": f"{agent_url}/?session={sig.agent.session_id}"}
         sessions = tree.setdefault(raw.host, {})
         windows = sessions.setdefault(raw.session, {})
@@ -213,7 +235,8 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
             "key": raw.key, "pane_id": raw.pane_id, "index": raw.pane_index,
             "tmux_id": f"{raw.window_index}.{raw.pane_index}",
             "top": raw.pane_top, "left": raw.pane_left,
-            "command": raw.command, "project": sig.project, "location": sig.location,
+            "command": raw.command, "category": sig.category,
+            "project": sig.project, "location": sig.location,
             "detail": ph.detail if ph else "", "state": sig.state,
             "light": light, "reasons": list(sig.reasons),
             "changed_ago_s": _age(now, sig.changed_at),

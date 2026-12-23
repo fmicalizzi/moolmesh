@@ -49,6 +49,12 @@ views = [
              Signals("QUIETO", "gris", ["oculto por privacidad"], "h6", NOW - 300, "", private=True),
              Phrase("oculto por privacidad", None, "", NOW - 300, "", "h6")),
 ]
+for view, cat in zip(views, ["agente", "shell_inactiva", "agente", "shell_ejecutando",
+                             "servidor", "shell_inactiva"]):
+    view.signals.category = cat
+views[2].signals.agent = AgentLink("opencode", "ses-globex-7", "globex tests", "",
+                                   confidence="probable", last_event_at=NOW - 12)
+views[0].signals.agent.last_event_at = NOW - 30
 for view, loc in zip(views, ["proyecto acme", "proyecto acme", "proyecto globex",
                               "proyecto globex", "proyecto widget-services", ""]):
     view.signals.location = loc
