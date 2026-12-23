@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS panes (
     changed_at REAL NOT NULL,
     project TEXT NOT NULL,
     location TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'otro',
     private INTEGER NOT NULL,
     agent_json TEXT,
     updated_at REAL NOT NULL
@@ -67,7 +68,9 @@ CREATE TABLE IF NOT EXISTS phrases (
     generated_at REAL NOT NULL,
     server TEXT NOT NULL,
     content_hash TEXT NOT NULL,
-    error TEXT NOT NULL
+    error TEXT NOT NULL,
+    llm_category TEXT NOT NULL DEFAULT '',
+    llm_category_cmd TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS summaries (
     key TEXT PRIMARY KEY,
@@ -135,6 +138,22 @@ def _reasons_from_json(raw: str | None) -> list[str]:
     return [str(item) for item in data]
 
 
+def _phrase_from_row(row) -> Phrase:
+    phrase = Phrase(
+        text=row["text"],
+        light=row["light"],
+        reason=row["reason"],
+        detail=row["detail"],
+        generated_at=float(row["generated_at"]),
+        server=row["server"],
+        content_hash=row["content_hash"],
+        error=row["error"],
+    )
+    phrase.llm_category = row["llm_category"]
+    phrase.llm_category_cmd = row["llm_category_cmd"]
+    return phrase
+
+
 class TmuxStore:
     """Thread-safe persistence of the tmux observer's snapshot and history."""
 
@@ -160,7 +179,11 @@ class TmuxStore:
 
     def _migrate_columns(self) -> None:
         self._add_column("panes", "location", "TEXT NOT NULL DEFAULT ''")
+        self._add_column("panes", "category", "TEXT NOT NULL DEFAULT 'otro'")
         self._add_column("phrases", "detail", "TEXT NOT NULL DEFAULT ''")
+        self._add_column("phrases", "llm_category", "TEXT NOT NULL DEFAULT ''")
+        self._add_column("phrases", "llm_category_cmd",
+                         "TEXT NOT NULL DEFAULT ''")
 
     def _add_column(self, table: str, column: str, definition: str) -> None:
         columns = {row[1] for row in
@@ -203,9 +226,9 @@ class TmuxStore:
                            pid, command, path, title, active, dead,
                            window_activity, width, height, state, light,
                            reasons_json, content_hash, changed_at, project,
-                           location, private, agent_json, updated_at)
+                           location, category, private, agent_json, updated_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(key) DO UPDATE SET
                            host = excluded.host, session = excluded.session,
                            window_index = excluded.window_index,
@@ -226,6 +249,7 @@ class TmuxStore:
                            changed_at = excluded.changed_at,
                            project = excluded.project,
                            location = excluded.location,
+                           category = excluded.category,
                            private = excluded.private,
                            agent_json = excluded.agent_json,
                            updated_at = excluded.updated_at""",
@@ -237,8 +261,8 @@ class TmuxStore:
                      int(raw.window_activity), int(raw.width), int(raw.height),
                      sig.state, sig.light, reasons_json, sig.content_hash,
                      float(sig.changed_at), sig.project, sig.location,
-                     int(bool(sig.private)), _agent_to_json(sig.agent),
-                     float(now)))
+                     sig.category, int(bool(sig.private)),
+                     _agent_to_json(sig.agent), float(now)))
                 before = prev.get(raw.key)
                 if before is None or before != (sig.state, sig.light):
                     self._conn.execute(
@@ -247,23 +271,41 @@ class TmuxStore:
                         (float(now), raw.key, sig.state, sig.light))
             self._conn.commit()
 
-    def save_phrase(self, key: str, phrase: Phrase) -> None:
+    def save_phrase(self, key: str, phrase: Phrase,
+                    llm_category: str | None = None,
+                    llm_category_cmd: str | None = None) -> None:
+        if llm_category is None:
+            llm_category = getattr(phrase, "llm_category", "")
+        if llm_category_cmd is None:
+            llm_category_cmd = getattr(phrase, "llm_category_cmd", "")
         with self._lock:
             self._conn.execute(
                 """INSERT INTO phrases (
                        key, text, light, reason, detail, generated_at, server,
-                       content_hash, error)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       content_hash, error, llm_category, llm_category_cmd)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(key) DO UPDATE SET
                        text = excluded.text, light = excluded.light,
                        reason = excluded.reason, detail = excluded.detail,
                        generated_at = excluded.generated_at,
                        server = excluded.server,
                        content_hash = excluded.content_hash,
-                       error = excluded.error""",
+                       error = excluded.error,
+                       llm_category = excluded.llm_category,
+                       llm_category_cmd = excluded.llm_category_cmd""",
                 (key, phrase.text, phrase.light, phrase.reason, phrase.detail,
                  float(phrase.generated_at), phrase.server,
-                 phrase.content_hash, phrase.error))
+                 phrase.content_hash, phrase.error, str(llm_category or ""),
+                 str(llm_category_cmd or "")))
+            self._conn.commit()
+
+    def clear_llm_category(self, key: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                """UPDATE phrases
+                   SET llm_category = '', llm_category_cmd = ''
+                   WHERE key = ?""",
+                (key,))
             self._conn.commit()
 
     def save_summary(self, key: str, phrase: Phrase) -> None:
@@ -282,19 +324,7 @@ class TmuxStore:
     def load_phrases(self) -> dict[str, Phrase]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM phrases").fetchall()
-        return {
-            row["key"]: Phrase(
-                text=row["text"],
-                light=row["light"],
-                reason=row["reason"],
-                detail=row["detail"],
-                generated_at=float(row["generated_at"]),
-                server=row["server"],
-                content_hash=row["content_hash"],
-                error=row["error"],
-            )
-            for row in rows
-        }
+        return {row["key"]: _phrase_from_row(row) for row in rows}
 
     def load_summaries(self) -> dict[str, Phrase]:
         with self._lock:
@@ -327,14 +357,7 @@ class TmuxStore:
             )
             for row in host_rows
         ]
-        phrases = {
-            row["key"]: Phrase(
-                text=row["text"], light=row["light"], reason=row["reason"],
-                detail=row["detail"],
-                generated_at=float(row["generated_at"]), server=row["server"],
-                content_hash=row["content_hash"], error=row["error"])
-            for row in phrase_rows
-        }
+        phrases = {row["key"]: _phrase_from_row(row) for row in phrase_rows}
         views: list[PaneView] = []
         for row in pane_rows:
             raw = PaneRaw(
@@ -366,6 +389,7 @@ class TmuxStore:
                 changed_at=float(row["changed_at"]),
                 project=row["project"],
                 location=row["location"],
+                category=row["category"],
                 private=bool(row["private"]),
                 agent=_agent_from_json(row["agent_json"]),
             )

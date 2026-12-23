@@ -7,9 +7,8 @@ from types import SimpleNamespace
 import hub.tmux.service as service_module
 from hub.cache.event_store import EventStore
 from hub.config import HubConfig
-from hub.tmux.llm import pane_kind
-from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_RED,
-                            STATE_ACTIVE, STATE_IDLE, STATE_WAITING,
+from hub.tmux.model import (CAT_AGENT, CAT_SERVER, LIGHT_AMBER, LIGHT_GREEN,
+                            LIGHT_RED, STATE_ACTIVE, STATE_IDLE, STATE_WAITING,
                             AgentLink, HostStatus, PaneRaw, Phrase, Signals)
 from hub.tmux.service import TmuxService
 from hub.tmux.store import TmuxStore
@@ -17,12 +16,15 @@ from hub.tmux.store import TmuxStore
 
 def _raw(pid="%1", host="devbox", session="lab", widx=0, wname="w",
          pidx=0, command="claude",
-         path="/tmp/globex/widget-services", content="screen content"):
-    return PaneRaw(host=host, session=session, window_index=widx,
-                   window_name=wname, window_id="@1", pane_id=pid,
-                   pane_index=pidx, pid=100, command=command, path=path,
-                   title="", active=True, dead=False, window_activity=1000,
-                   width=80, height=24, content=content)
+         path="/tmp/globex/widget-services", content="screen content",
+         title="", procs=None):
+    raw = PaneRaw(host=host, session=session, window_index=widx,
+                  window_name=wname, window_id="@1", pane_id=pid,
+                  pane_index=pidx, pid=100, command=command, path=path,
+                  title=title, active=True, dead=False, window_activity=1000,
+                  width=80, height=24, content=content)
+    raw.procs = list(procs or [])
+    return raw
 
 
 class Clock:
@@ -61,12 +63,12 @@ class FakeLLM:
         self.fallback_text = fallback_text
 
     def phrase_for_pane(self, client, context_text, signals_summary,
-                        kind="otro"):
-        self.phrase_calls.append((client, context_text, signals_summary, kind))
+                        category="otro", kind=None):
+        if kind is not None:
+            category = kind
+        self.phrase_calls.append((client, context_text, signals_summary,
+                                  category))
         return self.phrase_fn(client, context_text, signals_summary)
-
-    def pane_kind(self, command, title):
-        return pane_kind(command, title)
 
     def summary_for_window(self, client, window_name, pane_phrases):
         self.summary_calls.append((client, window_name, pane_phrases))
@@ -315,9 +317,9 @@ def test_context_agent_text_and_signals_summary(tmp_path, monkeypatch):
         summaries = [call[2] for call in fake_llm.phrase_calls]
         assert all("comando=" in s and "estado=" in s and "luz=" in s
                    and "motivos=" in s for s in summaries)
-        assert all("ubicación=" in s and "kind=" in s for s in summaries)
-        kinds = {call[3] for call in fake_llm.phrase_calls}
-        assert "agente" in kinds
+        assert all("ubicación=" in s and "categoría=" in s for s in summaries)
+        categories = {call[3] for call in fake_llm.phrase_calls}
+        assert "agente" in categories
     finally:
         store.close()
 
@@ -581,10 +583,152 @@ def test_signals_summary_includes_kind_and_location(tmp_path, monkeypatch):
                               clock=Clock(5000.0))
         service.sweep_local()
         service.refresh_phrases()
-        _client, _ctx, summary, kind = fake_llm.phrase_calls[0]
-        assert kind == "monitor"
-        assert "kind=monitor" in summary
+        _client, _ctx, summary, category = fake_llm.phrase_calls[0]
+        assert category == "monitor_sistema"
+        assert "categoría=monitor_sistema" in summary
         assert "ubicación=proyecto acme" in summary
+    finally:
+        store.close()
+
+
+def test_shell_inactiva_phrase_is_programmatic(tmp_path, monkeypatch):
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        fake_context = FakeContext()
+        fake_llm = FakeLLM()
+        _patch_modules(monkeypatch, fake_context, fake_llm,
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        collector = FakeCollector(local=[
+            _raw("%1", command="bash",
+                 path="/tmp/globex/widget-services", content="user@host:~$ "),
+            _raw("%2", pidx=1, command="zsh", path="", content="prompt $ "),
+        ])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock(9000.0))
+        service.sweep_local()
+        service.refresh_phrases()
+
+        assert fake_llm.phrase_calls == []
+        assert fake_context.build_calls == []
+        phrases = store.load_phrases()
+        first = phrases["devbox/%1"]
+        assert first.text == "shell · /tmp"
+        assert first.light is None and first.generated_at == 9000.0
+        assert first.content_hash == hashlib.sha1(
+            b"user@host:~$ ").hexdigest()
+        assert phrases["devbox/%2"].text == "shell"
+        _, views = store.load_views()
+        assert {v.signals.category for v in views} == {"shell_inactiva"}
+    finally:
+        store.close()
+
+
+def test_llm_category_correction_cached_and_discarded(tmp_path, monkeypatch):
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        fake_context = FakeContext()
+        state = {"category": "agente"}
+
+        def phrase_fn(client, ctx, summary):
+            phrase = Phrase(f"frase {state['category']}", light=LIGHT_GREEN,
+                            generated_at=5000.0)
+            phrase.llm_category = state["category"]
+            return phrase
+
+        fake_llm = FakeLLM(phrase_fn=phrase_fn)
+        _patch_modules(monkeypatch, fake_context, fake_llm,
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        monkeypatch.setattr(service_module, "_events_db_path",
+                            lambda: tmp_path / "absent.db")
+        collector = FakeCollector(local=[
+            _raw("%1", command="bash", procs=["bash", "sleep"],
+                 content="trabajando")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock(1000.0))
+        service.sweep_local()
+        service.refresh_phrases()
+        pane = service.document()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert pane["category"] == "agente"
+        saved = store.load_phrases()["devbox/%1"]
+        assert saved.llm_category == "agente"
+        assert saved.llm_category_cmd == "bash|bash,sleep"
+
+        state["category"] = ""
+        service.refresh_phrases()
+        saved = store.load_phrases()["devbox/%1"]
+        assert saved.llm_category == "agente"
+        assert saved.llm_category_cmd == "bash|bash,sleep"
+        pane = service.document()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert pane["category"] == "agente"
+
+        collector.local = [
+            _raw("%1", command="bash", procs=["bash", "tail"],
+                 content="trabajando")]
+        service.sweep_local()
+        pane = service.document()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert pane["category"] == "servidor"
+        service.refresh_phrases()
+        saved = store.load_phrases()["devbox/%1"]
+        assert saved.llm_category == "" and saved.llm_category_cmd == ""
+        _, views = store.load_views()
+        assert views[0].signals.category == CAT_SERVER
+
+        state["category"] = "agente"
+        collector.local = [
+            _raw("%1", command="bash", procs=["bash", "sleep"],
+                 content="trabajando")]
+        service.sweep_local()
+        service.refresh_phrases()
+        pane = service.document()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert pane["category"] == "agente"
+        collector.local = [
+            _raw("%1", command="htop", procs=[], content="trabajando")]
+        service.sweep_local()
+        pane = service.document()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert pane["category"] == "monitor_sistema"
+    finally:
+        store.close()
+
+
+def test_llm_category_correction_survives_restart(tmp_path, monkeypatch):
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        def phrase_fn(client, ctx, summary):
+            phrase = Phrase("corregida", light=LIGHT_GREEN, generated_at=1.0)
+            phrase.llm_category = "agente"
+            return phrase
+
+        _patch_modules(monkeypatch, FakeContext(),
+                       FakeLLM(phrase_fn=phrase_fn), _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        monkeypatch.setattr(service_module, "_events_db_path",
+                            lambda: tmp_path / "absent.db")
+        raw = _raw("%1", command="bash", procs=["bash", "sleep"],
+                   content="trabajando")
+        collector = FakeCollector(local=[raw])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock(1000.0))
+        service.sweep_local()
+        service.refresh_phrases()
+        assert store.load_phrases()["devbox/%1"].llm_category == "agente"
+
+        restarted = TmuxService(config, store=store, local_host="devbox",
+                                collector=collector, llm_client=FakeClient(),
+                                clock=Clock(2000.0))
+        restarted.sweep_local()
+        pane = restarted.document()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert pane["category"] == CAT_AGENT
     finally:
         store.close()
 

@@ -8,8 +8,10 @@ from pathlib import Path
 
 from hub.log import get
 from hub.tmux.agents import last_messages, load_claude_sessions, session_counts
-from hub.tmux.model import (LIGHT_RED, STATE_ACTIVE, PaneRaw, PaneView,
-                            Phrase, Signals, api_document)
+from hub.tmux.category import categorize
+from hub.tmux.model import (CAT_OTHER, CAT_SHELL_IDLE, CATEGORIES, LIGHT_RED,
+                            STATE_ACTIVE, PaneRaw, PaneView, Phrase, Signals,
+                            api_document)
 from hub.tmux.signals import SignalTracker, load_denylist
 
 log = get("tmux.service")
@@ -54,6 +56,21 @@ def _events_db_path() -> Path:
 
 def _minutes(seconds: float) -> int:
     return max(1, int(max(0.0, seconds) // 60))
+
+
+def _category_signature(raw: PaneRaw) -> str:
+    command = (raw.command or "").strip()
+    raw_procs = getattr(raw, "procs", []) or []
+    if isinstance(raw_procs, str):
+        raw_procs = [raw_procs]
+    procs = [str(p).strip() for p in raw_procs if str(p).strip()]
+    if not procs:
+        return command
+    return command + "|" + ",".join(sorted(set(procs)))
+
+
+def _programmatic_category(raw: PaneRaw) -> str:
+    return categorize(raw.command, getattr(raw, "procs", []), raw.title)
 
 
 def _span_parts(span) -> tuple[float | None, float | None]:
@@ -134,6 +151,12 @@ class TmuxService:
         self._hosts: dict[str, object] = {}
         self._agents: dict = {}
         self._phrases: dict[str, Phrase] = self.store.load_phrases()
+        self._llm_categories: dict[str, tuple[str, str]] = {}
+        for key, phrase in self._phrases.items():
+            category = getattr(phrase, "llm_category", "")
+            signature = getattr(phrase, "llm_category_cmd", "")
+            if category in CATEGORIES and signature:
+                self._llm_categories[key] = (category, signature)
         self._summaries: dict[str, Phrase] = self.store.load_summaries()
         self._queue = 0
         self._scheduler = None
@@ -168,12 +191,35 @@ class TmuxService:
             for raw in remaining.values():
                 if raw.host != self.local_host and raw.key in signals:
                     signals[raw.key].agent = None
+            self._apply_categories(remaining, signals)
             self._signals = signals
             self._track_active(signals, now)
             self._hosts[host] = status
             host_panes = [(pane, signals[pane.key]) for pane in panes
                           if pane.key in signals]
         self.store.save_sweep([status], host_panes, now)
+
+    def _apply_categories(self, raws: dict[str, PaneRaw],
+                          signals: dict[str, Signals]) -> None:
+        for key, sig in signals.items():
+            raw = raws.get(key)
+            if raw is None:
+                continue
+            sig.category = _programmatic_category(raw)
+            cached = self._llm_categories.get(key)
+            if cached is None:
+                continue
+            category, signature = cached
+            if category in CATEGORIES and signature == _category_signature(raw):
+                sig.category = category
+            else:
+                self._llm_categories.pop(key, None)
+                self._clear_stored_category(key)
+
+    def _clear_stored_category(self, key: str) -> None:
+        clear = getattr(self.store, "clear_llm_category", None)
+        if clear is not None:
+            clear(key)
 
     def _track_active(self, signals: dict[str, Signals], now: float) -> None:
         for key, sig in signals.items():
@@ -237,6 +283,14 @@ class TmuxService:
                         text=txt, light=None, generated_at=t,
                         content_hash=h))
                 continue
+            if sig.category == CAT_SHELL_IDLE:
+                location = (sig.location or "").strip()
+                text = f"shell · {location}" if location else "shell"
+                jobs[key] = (
+                    lambda t=now, txt=text, h=sig.content_hash: Phrase(
+                        text=txt, light=None, generated_at=t,
+                        content_hash=h))
+                continue
             agent_text = ""
             if sig.agent is not None and raw.host == self_host:
                 agent_text = last_messages(
@@ -250,6 +304,7 @@ class TmuxService:
 
         touched_windows: dict[str, tuple[str, list[str]]] = {}
         for key, phrase in results.items():
+            raw = raws.get(key)
             prev = phrases.get(key)
             saved = phrase
             if phrase.error and not phrase.text:
@@ -259,12 +314,20 @@ class TmuxService:
             if phrase.error and not phrase.text and prev is not None:
                 saved = Phrase(
                     text=prev.text, light=prev.light, reason=prev.reason,
-                    generated_at=prev.generated_at, server=prev.server,
-                    content_hash=prev.content_hash, error=phrase.error)
-            self.store.save_phrase(key, saved)
+                    detail=prev.detail, generated_at=prev.generated_at,
+                    server=prev.server, content_hash=prev.content_hash,
+                    error=phrase.error)
+            llm_category, llm_cmd, final_category = self._resolve_category(
+                key, raw, phrase)
+            saved.llm_category = llm_category
+            saved.llm_category_cmd = llm_cmd
+            self.store.save_phrase(key, saved, llm_category=llm_category,
+                                   llm_category_cmd=llm_cmd)
             with self._lock:
                 self._phrases[key] = saved
-            raw = raws.get(key)
+                current_sig = self._signals.get(key)
+                if current_sig is not None and raw is not None:
+                    current_sig.category = final_category or _programmatic_category(raw)
             if raw is None:
                 continue
             win_key = f"{raw.host}/{raw.session}/{raw.window_id}"
@@ -286,6 +349,34 @@ class TmuxService:
             with self._lock:
                 self._summaries[win_key] = summary
 
+    def _resolve_category(self, key: str, raw: PaneRaw | None,
+                          phrase: Phrase) -> tuple[str, str, str]:
+        programmatic = _programmatic_category(raw) if raw is not None else ""
+        signature = _category_signature(raw) if raw is not None else ""
+        clear = False
+        with self._lock:
+            cached = self._llm_categories.get(key)
+            if cached is not None and raw is not None and cached[1] != signature:
+                self._llm_categories.pop(key, None)
+                cached = None
+                clear = True
+            llm_category = getattr(phrase, "llm_category", "")
+            if llm_category not in CATEGORIES:
+                llm_category = ""
+            if llm_category and raw is not None:
+                if llm_category != programmatic:
+                    cached = (llm_category, signature)
+                    self._llm_categories[key] = cached
+                else:
+                    self._llm_categories.pop(key, None)
+                    cached = None
+                    clear = True
+        if clear:
+            self._clear_stored_category(key)
+        if cached is not None:
+            return cached[0], cached[1], cached[0]
+        return "", "", programmatic
+
     def _llm_job(self, raw: PaneRaw, sig: Signals, agent_text: str):
         def job() -> Phrase:
             ctx_mod = _context_module()
@@ -294,12 +385,13 @@ class TmuxService:
                 raw.content or "", agent_text=agent_text,
                 max_chars=self.config.tmux_max_chars,
                 agent_max_chars=self.config.tmux_agent_max_chars)
-            kind = llm_mod.pane_kind(raw.command, raw.title)
-            summary = (f"kind={kind} comando={raw.command} estado={sig.state} "
-                       f"luz={sig.light} motivos={', '.join(sig.reasons)} "
+            category = sig.category if sig.category in CATEGORIES else CAT_OTHER
+            summary = (f"categoría={category} comando={raw.command} "
+                       f"estado={sig.state} luz={sig.light} "
+                       f"motivos={', '.join(sig.reasons)} "
                        f"ubicación={sig.location}")
             phrase = llm_mod.phrase_for_pane(self.llm_client, ctx, summary,
-                                             kind=kind)
+                                             category=category)
             # The hash of the screen the phrase was made from: an unchanged
             # pane is not asked again.
             phrase.content_hash = sig.content_hash
