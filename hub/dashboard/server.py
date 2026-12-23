@@ -272,6 +272,10 @@ class DashboardServer:
         self.ollama_client: Any | None = None
         from hub.config import load_config
         config = load_config()
+        self.tmux_service: Any | None = None
+        if config.tmux_enabled:
+            from hub.tmux.service import TmuxService
+            self.tmux_service = TmuxService(config)
         if config.repos:
             from hub.cache.git_store import GitStore
             self.git_store = GitStore()
@@ -450,6 +454,9 @@ class DashboardServer:
                 f"(first pass in {int(self.workspace_attributor._initial_delay)}s)"
             )
 
+        if self.tmux_service:
+            self.tmux_service.start()
+
         # Start SSE broadcaster (reads from sse_buffer, pushes to clients)
         threading.Thread(target=self._broadcast_sse, daemon=True).start()
 
@@ -612,6 +619,8 @@ class DashboardServer:
                 _log.warning(
                     "workspace threads did not stop in time; "
                     "leaving workspace_store open")
+        if getattr(self, "tmux_service", None):
+            self.tmux_service.stop()
         if self.git_store:
             self.git_store.close()
         self.event_store.close()
@@ -722,6 +731,25 @@ class DashboardServer:
                         self._serve_generate_reports()
                     case "/api/report-status":
                         self._serve_json(getattr(server_ref, '_last_report', {"status": "idle"}))
+                    # --- tmux observer (only when [tmux] enabled) ---
+                    case "/tmux":
+                        if server_ref.tmux_service is None:
+                            self.send_error(404)
+                        else:
+                            self._serve_file(static_dir / "tmux.html", "text/html")
+                    case "/api/tmux":
+                        if server_ref.tmux_service is None:
+                            self.send_error(404)
+                        else:
+                            self._serve_json(server_ref.tmux_service.document())
+                    case _ if self.path.startswith("/api/tmux/pane"):
+                        if server_ref.tmux_service is None:
+                            self.send_error(404)
+                        else:
+                            from urllib.parse import parse_qs, urlparse
+                            qs = parse_qs(urlparse(self.path).query)
+                            key = qs.get("key", [""])[0]
+                            self._serve_json(server_ref.tmux_service.pane_tail(key))
                     # --- Pantallas nuevas ---
                     case "/projects":
                         self._serve_file(static_dir / "projects.html", "text/html")

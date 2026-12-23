@@ -953,6 +953,13 @@ def cmd_tmux_status(args: argparse.Namespace) -> None:
     print("  ".join(f"{light}: {counts[light]}" for light in LIGHTS))
 
 
+def cmd_tmux_serve(args: argparse.Namespace) -> None:
+    """``mool tmux serve``: tmux-only HTTP view of the observer."""
+    from hub.config import load_config
+    from hub.tmux.http import serve
+    serve(args.host, args.port, load_config())
+
+
 def cmd_report(args: argparse.Namespace) -> None:
     from datetime import date
     from pathlib import Path
@@ -2422,6 +2429,12 @@ def main() -> None:
     tmux_status.add_argument(
         "--json", action="store_true", dest="json_output",
         help="Print the /api/tmux document as JSON")
+    tmux_serve = tmux_sub.add_parser(
+        "serve", help="Serve the tmux-only web view and API")
+    tmux_serve.add_argument("--host", default="localhost",
+                            help="Server host (default: localhost)")
+    tmux_serve.add_argument("--port", type=int, default=5201,
+                            help="Server port (default: 5201)")
 
     # doctor
     subparsers.add_parser("doctor", help="Run system diagnostics")
@@ -2487,6 +2500,8 @@ def main() -> None:
         case "tmux":
             if getattr(args, "tmux_command", None) == "status":
                 cmd_tmux_status(args)
+            elif getattr(args, "tmux_command", None) == "serve":
+                cmd_tmux_serve(args)
             else:
                 tmux_parser.print_help()
         case "doctor":

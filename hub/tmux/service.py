@@ -1,0 +1,333 @@
+"""Tmux observer service: sweeps, signals, LLM phrases and the API document."""
+from __future__ import annotations
+
+import socket
+import threading
+import time
+from pathlib import Path
+
+from hub.log import get
+from hub.tmux.agents import last_messages, load_claude_sessions
+from hub.tmux.model import (LIGHT_RED, PaneRaw, PaneView, Phrase, Signals,
+                            api_document)
+from hub.tmux.signals import SignalTracker, load_denylist
+
+log = get("tmux.service")
+
+# Seconds before a pane whose phrase request failed is asked again.
+RETRY_AFTER = 60.0
+
+# Lazy modules (the LLM layer may not exist in every build); tests can inject
+# fakes by assigning these module attributes.
+context = None
+llm = None
+scheduler = None
+
+
+def _context_module():
+    global context
+    if context is None:
+        from hub.tmux import context as _context
+        context = _context
+    return context
+
+
+def _llm_module():
+    global llm
+    if llm is None:
+        from hub.tmux import llm as _llm
+        llm = _llm
+    return llm
+
+
+def _scheduler_module():
+    global scheduler
+    if scheduler is None:
+        from hub.tmux import scheduler as _scheduler
+        scheduler = _scheduler
+    return scheduler
+
+
+def _events_db_path() -> Path:
+    return Path.home() / ".moolmesh" / "events.db"
+
+
+class TmuxService:
+    """In-memory tmux observer backed by a :class:`TmuxStore`."""
+
+    def __init__(self, config, store=None, *, local_host=None, collector=None,
+                 llm_client=None, clock=time.time):
+        from hub.tmux import collector as collector_module
+        from hub.tmux.store import TmuxStore
+
+        self.config = config
+        self._clock = clock
+        self.local_host = local_host or socket.gethostname()
+        self.store = store if store is not None else TmuxStore()
+        self.collector = collector if collector is not None else collector_module
+        if llm_client is not None:
+            self.llm_client = llm_client
+        elif getattr(config, "tmux_llm_servers", None):
+            llm_mod = _llm_module()
+            servers = [llm_mod.LLMServer(**server)
+                       for server in config.tmux_llm_servers]
+            self.llm_client = llm_mod.QwenClient(
+                servers, max_per_server=getattr(config, "tmux_max_per_server", 2))
+        else:
+            self.llm_client = None
+        denial_path = getattr(config, "tmux_denylist_file", "")
+        terms = load_denylist(Path(denial_path).expanduser()) if denial_path else []
+        self.tracker = SignalTracker(
+            hide_project_names=config.hide_project_names, denylist=terms,
+            clock=clock)
+        self._lock = threading.Lock()
+        self._raws: dict[str, PaneRaw] = {}
+        self._signals: dict[str, Signals] = {}
+        self._hosts: dict[str, object] = {}
+        self._agents: dict = {}
+        self._phrases: dict[str, Phrase] = self.store.load_phrases()
+        self._summaries: dict[str, Phrase] = self.store.load_summaries()
+        self._queue = 0
+        self._scheduler = None
+        self._retry_after: dict[str, float] = {}
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._last_prune = 0.0
+
+    def sweep_local(self) -> None:
+        status, panes = self.collector.collect_local(
+            self.local_host, self.config.tmux_capture_lines)
+        agents = load_claude_sessions(Path.home() / ".claude" / "sessions")
+        self._apply_sweep(self.local_host, status, panes, agents)
+
+    def sweep_remote(self, host: str) -> None:
+        status, panes = self.collector.collect_remote(
+            host, self.config.tmux_capture_lines, self.config.tmux_ssh_options)
+        self._apply_sweep(host, status, panes, None)
+
+    def _apply_sweep(self, host, status, panes, agents) -> None:
+        now = self._clock()
+        with self._lock:
+            if agents is not None:
+                self._agents = dict(agents)
+            remaining = {k: r for k, r in self._raws.items() if r.host != host}
+            for pane in panes:
+                remaining[pane.key] = pane
+            self._raws = remaining
+            signals = self.tracker.update(list(remaining.values()), self._agents)
+            for raw in remaining.values():
+                if raw.host != self.local_host and raw.key in signals:
+                    signals[raw.key].agent = None
+            self._signals = signals
+            self._hosts[host] = status
+            host_panes = [(pane, signals[pane.key]) for pane in panes
+                          if pane.key in signals]
+        self.store.save_sweep([status], host_panes, now)
+
+    def refresh_phrases(self) -> None:
+        if self.llm_client is None:
+            return
+        now = self._clock()
+        with self._lock:
+            raws = dict(self._raws)
+            signals = dict(self._signals)
+            phrases = dict(self._phrases)
+            self_host = self.local_host
+        items = []
+        for key, sig in signals.items():
+            if key not in raws:
+                continue
+            prev = phrases.get(key)
+            is_new_red = (sig.light == LIGHT_RED
+                          and (prev is None or prev.light != LIGHT_RED))
+            items.append((key, sig.light, sig.content_hash, prev, is_new_red))
+        if self._scheduler is None:
+            sched = _scheduler_module()
+            self._scheduler = sched.Scheduler(
+                self.llm_client,
+                max_per_server=getattr(self.config, "tmux_max_per_server", 2),
+                jitter=2.0)
+        # Back off a pane whose last request failed, so a down LLM is not
+        # asked again on every 5-second pass.
+        planned = [k for k in self._scheduler.plan(items)
+                   if self._retry_after.get(k, 0.0) <= now]
+        self._queue = len(planned)
+
+        jobs = {}
+        for key in planned:
+            raw = raws.get(key)
+            sig = signals.get(key)
+            if raw is None or sig is None:
+                continue
+            if sig.private:
+                jobs[key] = (lambda k=key, s=sig, t=now: Phrase(
+                    text="oculto por privacidad", generated_at=t,
+                    content_hash=s.content_hash))
+                continue
+            agent_text = ""
+            if sig.agent is not None and raw.host == self_host:
+                agent_text = last_messages(
+                    sig.agent.session_id, _events_db_path(),
+                    max_chars=self.config.tmux_agent_max_chars)
+            jobs[key] = self._llm_job(raw, sig, agent_text)
+
+        if not jobs:
+            return
+        results = self._scheduler.run(jobs)
+
+        touched_windows: dict[str, tuple[str, list[str]]] = {}
+        for key, phrase in results.items():
+            prev = phrases.get(key)
+            saved = phrase
+            if phrase.error and not phrase.text:
+                self._retry_after[key] = now + RETRY_AFTER
+            else:
+                self._retry_after.pop(key, None)
+            if phrase.error and not phrase.text and prev is not None:
+                saved = Phrase(
+                    text=prev.text, light=prev.light, reason=prev.reason,
+                    generated_at=prev.generated_at, server=prev.server,
+                    content_hash=prev.content_hash, error=phrase.error)
+            self.store.save_phrase(key, saved)
+            with self._lock:
+                self._phrases[key] = saved
+            raw = raws.get(key)
+            if raw is None:
+                continue
+            win_key = f"{raw.host}/{raw.session}/{raw.window_id}"
+            if win_key not in touched_windows:
+                pane_keys = sorted(
+                    (k for k, r in raws.items()
+                     if r.host == raw.host and r.session == raw.session
+                     and r.window_id == raw.window_id),
+                    key=lambda k: raws[k].pane_index)
+                touched_windows[win_key] = (raw.window_name, pane_keys)
+
+        for win_key, (window_name, pane_keys) in touched_windows.items():
+            with self._lock:
+                current = dict(self._phrases)
+            pane_phrases = [current[k] for k in pane_keys if k in current]
+            summary = self._summarize(window_name, pane_keys, signals,
+                                      pane_phrases, now)
+            self.store.save_summary(win_key, summary)
+            with self._lock:
+                self._summaries[win_key] = summary
+
+    def _llm_job(self, raw: PaneRaw, sig: Signals, agent_text: str):
+        def job() -> Phrase:
+            ctx_mod = _context_module()
+            llm_mod = _llm_module()
+            ctx = ctx_mod.build(
+                raw.content or "", agent_text=agent_text,
+                max_chars=self.config.tmux_max_chars,
+                agent_max_chars=self.config.tmux_agent_max_chars)
+            summary = (f"comando={raw.command} estado={sig.state} "
+                       f"luz={sig.light} motivos={', '.join(sig.reasons)}")
+            phrase = llm_mod.phrase_for_pane(self.llm_client, ctx, summary)
+            # The hash of the screen the phrase was made from: an unchanged
+            # pane is not asked again.
+            phrase.content_hash = sig.content_hash
+            return phrase
+        return job
+
+    def _summarize(self, window_name: str, pane_keys: list[str],
+                   signals: dict[str, Signals],
+                   pane_phrases: list[Phrase], now: float) -> Phrase:
+        llm_mod = _llm_module()
+        texts = [p.text for p in pane_phrases if p.text]
+        try:
+            summary = llm_mod.summary_for_window(self.llm_client, window_name, texts)
+            if summary.text:
+                return summary
+        except llm_mod.LLMUnavailable as exc:
+            log.warning("resumen LLM falló para %s: %s", window_name, exc)
+        # LLM down or an empty answer: a summary from the signals.
+        states = [(signals[k].state, signals[k].light)
+                  for k in pane_keys if k in signals]
+        return Phrase(text=llm_mod.fallback_summary(states), generated_at=now)
+
+    def document(self) -> dict:
+        now = self._clock()
+        with self._lock:
+            hosts = list(self._hosts.values())
+            raws = dict(self._raws)
+            signals = dict(self._signals)
+            phrases = dict(self._phrases)
+            summaries = dict(self._summaries)
+            queue = self._queue
+        views = [
+            PaneView(raw=raw, signals=signals[raw.key],
+                     phrase=phrases.get(raw.key))
+            for raw in raws.values() if raw.key in signals
+        ]
+        if self.llm_client is not None:
+            try:
+                llm_status = dict(self.llm_client.status())
+            except Exception as exc:
+                log.warning("status del cliente LLM falló: %s", exc)
+                llm_status = {"servers": [], "requests_per_min": 0}
+            llm_status["queue"] = queue
+        else:
+            llm_status = {"servers": [], "queue": 0, "requests_per_min": 0}
+        return api_document(
+            hosts, views, summaries, llm_status, now,
+            agent_url=getattr(self.config, "tmux_dashboard_url", ""))
+
+    def pane_tail(self, key: str) -> dict:
+        with self._lock:
+            raw = self._raws.get(key)
+            sig = self._signals.get(key)
+        if raw is None:
+            return {"key": key, "error": "pane desconocido"}
+        if sig is not None and sig.private:
+            return {"key": key, "private": True}
+        lines = _context_module().tail_lines(raw.content or "", 40)
+        return {"key": key, "lines": lines}
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._threads = []
+        self._start_thread("tmux-local",
+                           lambda: self._loop(self.sweep_local,
+                                              self.config.tmux_local_interval))
+        for host in self.config.tmux_hosts:
+            self._start_thread(
+                f"tmux-remote-{host}",
+                lambda h=host: self._loop(
+                    lambda: self.sweep_remote(h),
+                    self.config.tmux_remote_interval))
+        self._start_thread("tmux-phrases", self._phrases_loop)
+
+    def _start_thread(self, name: str, target) -> None:
+        thread = threading.Thread(target=target, name=name, daemon=True)
+        thread.start()
+        self._threads.append(thread)
+
+    def _loop(self, fn, interval: float) -> None:
+        while not self._stop.is_set():
+            try:
+                fn()
+            except Exception:
+                log.warning("barrido tmux falló", exc_info=True)
+            self._stop.wait(interval)
+
+    def _phrases_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.refresh_phrases()
+            except Exception:
+                log.warning("refresco de frases tmux falló", exc_info=True)
+            try:
+                now = self._clock()
+                if now - self._last_prune >= 3600:
+                    self.store.prune(self.config.tmux_history_days, now)
+                    self._last_prune = now
+            except Exception:
+                log.warning("poda de historial tmux falló", exc_info=True)
+            self._stop.wait(5.0)
+
+    def stop(self) -> None:
+        self._stop.set()
+        for thread in self._threads:
+            thread.join(timeout=5)
+        self._threads = []

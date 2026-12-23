@@ -1,0 +1,480 @@
+"""TmuxService: sweeps, private phrases, errors, summaries and document."""
+import hashlib
+import threading
+import time
+from types import SimpleNamespace
+
+import hub.tmux.service as service_module
+from hub.config import HubConfig
+from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_RED,
+                            STATE_ACTIVE, STATE_IDLE, STATE_WAITING,
+                            AgentLink, HostStatus, PaneRaw, Phrase, Signals)
+from hub.tmux.service import TmuxService
+from hub.tmux.store import TmuxStore
+
+
+def _raw(pid="%1", host="devbox", session="lab", widx=0, wname="w",
+         pidx=0, command="claude",
+         path="/tmp/globex/widget-services", content="screen content"):
+    return PaneRaw(host=host, session=session, window_index=widx,
+                   window_name=wname, window_id="@1", pane_id=pid,
+                   pane_index=pidx, pid=100, command=command, path=path,
+                   title="", active=True, dead=False, window_activity=1000,
+                   width=80, height=24, content=content)
+
+
+class Clock:
+    def __init__(self, now=5000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+class FakeContext:
+    def __init__(self):
+        self.build_calls = []
+        self.tail_calls = []
+
+    def build(self, content, agent_text="", max_chars=6000,
+              agent_max_chars=3000):
+        self.build_calls.append({
+            "content": content, "agent_text": agent_text,
+            "max_chars": max_chars, "agent_max_chars": agent_max_chars})
+        return f"CTX|{content}|{agent_text}"
+
+    def tail_lines(self, content, n=40):
+        self.tail_calls.append((content, n))
+        return [line for line in content.splitlines() if line][-n:]
+
+
+class FakeLLM:
+    def __init__(self, phrase_fn=None, summary_fn=None, fallback_text="fallback"):
+        self.phrase_calls = []
+        self.summary_calls = []
+        self.fallback_calls = []
+        self.phrase_fn = phrase_fn or (
+            lambda client, ctx, summary: Phrase("frase", generated_at=5.0))
+        self.summary_fn = summary_fn
+        self.fallback_text = fallback_text
+
+    def phrase_for_pane(self, client, context_text, signals_summary):
+        self.phrase_calls.append((client, context_text, signals_summary))
+        return self.phrase_fn(client, context_text, signals_summary)
+
+    def summary_for_window(self, client, window_name, pane_phrases):
+        self.summary_calls.append((client, window_name, pane_phrases))
+        if self.summary_fn is not None:
+            return self.summary_fn(client, window_name, pane_phrases)
+        return Phrase("resumen", generated_at=6.0)
+
+    def fallback_summary(self, pane_states):
+        self.fallback_calls.append(pane_states)
+        return self.fallback_text
+
+
+def _scheduler_module(planned_fn=None):
+    state = {"instances": []}
+
+    class Scheduler:
+        def __init__(self, client, max_per_server=2, jitter=2.0):
+            self.client = client
+            self.max_per_server = max_per_server
+            self.jitter = jitter
+            self.plan_calls = []
+            self.run_calls = []
+            state["instances"].append(self)
+
+        def plan(self, items):
+            self.plan_calls.append(list(items))
+            if planned_fn is not None:
+                return planned_fn(items)
+            return [item[0] for item in items]
+
+        def run(self, jobs):
+            self.run_calls.append(dict(jobs))
+            return {key: fn() for key, fn in jobs.items()}
+
+    return SimpleNamespace(Scheduler=Scheduler), state
+
+
+class FakeClient:
+    def __init__(self):
+        self.status_calls = 0
+
+    def status(self):
+        self.status_calls += 1
+        return {"servers": [{"name": "fake"}], "requests_per_min": 7.5}
+
+
+class FakeCollector:
+    def __init__(self, local=(), remotes=None):
+        self.local = list(local)
+        self.remotes = remotes or {}
+        self.local_calls = []
+        self.remote_calls = []
+
+    def collect_local(self, host, lines):
+        self.local_calls.append((host, lines))
+        return HostStatus(host, True, "ok", "", scanned_at=10.0), list(self.local)
+
+    def collect_remote(self, host, lines, ssh_options):
+        self.remote_calls.append((host, lines, ssh_options))
+        if host in self.remotes:
+            return self.remotes[host]
+        return HostStatus(host, False, "sin conexión", "timeout",
+                          scanned_at=11.0), []
+
+
+def _patch_modules(monkeypatch, fake_context, fake_llm, fake_scheduler):
+    monkeypatch.setattr(service_module, "context", fake_context)
+    monkeypatch.setattr(service_module, "llm", fake_llm)
+    monkeypatch.setattr(service_module, "scheduler", fake_scheduler)
+
+
+def test_local_and_remote_sweeps_keep_hosts_separate(tmp_path, monkeypatch):
+    config = HubConfig(tmux_capture_lines=77, tmux_ssh_options=["-p", "2222"],
+                       tmux_dashboard_url="http://dash.example")
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        agent_map = {"%1": AgentLink("claude", "sess-1", "name", "busy")}
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: agent_map)
+        remote_ok = (
+            HostStatus("up", False, "ok", "", scanned_at=12.0),
+            [_raw("%1", host="up", session="far", command="bash",
+                  path="/tmp/initech/app")])
+        collector = FakeCollector(
+            local=[_raw("%1")],
+            remotes={"up": remote_ok})
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=None,
+                              clock=Clock())
+        service.sweep_local()
+        service.sweep_remote("down")
+        service.sweep_remote("up")
+
+        assert collector.local_calls == [("devbox", 77)]
+        assert collector.remote_calls == [
+            ("down", 77, ["-p", "2222"]), ("up", 77, ["-p", "2222"])]
+        doc = service.document()
+        hosts = {h["host"]: h for h in doc["hosts"]}
+        assert hosts["devbox"]["status"] == "ok"
+        assert hosts["down"]["status"] == "sin conexión"
+        assert hosts["down"]["error"] == "timeout"
+        assert hosts["up"]["status"] == "ok"
+        panes = {p["key"]: p for h in doc["hosts"]
+                 for s in h["sessions"] for w in s["windows"]
+                 for p in w["panes"]}
+        assert set(panes) == {"devbox/%1", "up/%1"}
+        assert panes["devbox/%1"]["agent"]["session_id"] == "sess-1"
+        assert panes["up/%1"]["agent"] is None
+        assert doc["llm"] == {"servers": [], "queue": 0,
+                              "requests_per_min": 0}
+
+        stored_hosts, stored_views = store.load_views()
+        assert {h.host for h in stored_hosts} == {"devbox", "down", "up"}
+        assert {v.raw.key for v in stored_views} == {"devbox/%1", "up/%1"}
+    finally:
+        store.close()
+
+
+def test_private_phrase_skips_llm(tmp_path, monkeypatch):
+    deny = tmp_path / "deny.txt"
+    deny.write_text("acme\n", encoding="utf-8")
+    config = HubConfig(tmux_denylist_file=str(deny))
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        fake_context = FakeContext()
+        fake_llm = FakeLLM()
+        fake_scheduler, _ = _scheduler_module()
+        _patch_modules(monkeypatch, fake_context, fake_llm, fake_scheduler)
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        collector = FakeCollector(local=[
+            _raw("%1", path="/home/u/acme/secret", content="PANTALLA-SECRETA")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock(9000.0))
+        service.sweep_local()
+        doc = service.document()
+        pane = doc["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert pane["private"] is True and pane["project"] == ""
+        service.refresh_phrases()
+
+        assert fake_llm.phrase_calls == []
+        assert fake_context.build_calls == []
+        saved = store.load_phrases()["devbox/%1"]
+        assert saved.text == "oculto por privacidad"
+        assert saved.generated_at == 9000.0
+        assert saved.content_hash == hashlib.sha1(
+            b"PANTALLA-SECRETA").hexdigest()
+        assert service.pane_tail("devbox/%1") == {
+            "key": "devbox/%1", "private": True}
+        # The summary still covers the window.
+        assert fake_llm.summary_calls
+        assert store.load_summaries()["devbox/lab/@1"].text == "resumen"
+    finally:
+        store.close()
+
+
+def test_error_with_empty_text_preserves_previous_phrase(tmp_path, monkeypatch):
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        fake_context = FakeContext()
+        state = {"fn": lambda c, ctx, s: Phrase(
+            "trabajando", light=LIGHT_GREEN, reason="ok", generated_at=44.0,
+            server="srv", content_hash="hash-x")}
+        fake_llm = FakeLLM(phrase_fn=lambda c, ctx, s: state["fn"](c, ctx, s))
+        fake_scheduler, _ = _scheduler_module()
+        _patch_modules(monkeypatch, fake_context, fake_llm, fake_scheduler)
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        collector = FakeCollector(local=[_raw("%1")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock())
+        service.sweep_local()
+        service.refresh_phrases()
+        first = store.load_phrases()["devbox/%1"]
+        assert first.text == "trabajando" and first.light == LIGHT_GREEN
+
+        state["fn"] = lambda c, ctx, s: Phrase(
+            text="", light=LIGHT_RED, error="timeout")
+        service.refresh_phrases()
+        second = store.load_phrases()["devbox/%1"]
+        assert second.text == "trabajando"
+        assert second.light == LIGHT_GREEN
+        assert second.reason == "ok"
+        assert second.generated_at == 44.0
+        assert second.server == "srv"
+        assert second.content_hash == first.content_hash  # the screen the kept phrase came from
+        assert second.error == "timeout"
+    finally:
+        store.close()
+
+
+def test_context_agent_text_and_signals_summary(tmp_path, monkeypatch):
+    config = HubConfig(tmux_max_chars=1234, tmux_agent_max_chars=567)
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        fake_context = FakeContext()
+        fake_llm = FakeLLM()
+        fake_scheduler, _ = _scheduler_module()
+        _patch_modules(monkeypatch, fake_context, fake_llm, fake_scheduler)
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {"%1": AgentLink(
+                                "claude", "sess-1", "name", "busy")})
+        last_calls = []
+
+        def fake_last_messages(session_id, db_path, max_chars=3000):
+            last_calls.append((session_id, db_path, max_chars))
+            return "AGENT-TEXT"
+
+        monkeypatch.setattr(service_module, "last_messages", fake_last_messages)
+        remote_ok = (
+            HostStatus("up", False, "ok", "", scanned_at=12.0),
+            [_raw("%1", host="up", session="far")])
+        collector = FakeCollector(local=[_raw("%1", command="claude")],
+                                  remotes={"up": remote_ok})
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock())
+        service.sweep_local()
+        service.sweep_remote("up")
+        service.refresh_phrases()
+
+        assert len(last_calls) == 1
+        assert last_calls[0][0] == "sess-1" and last_calls[0][2] == 567
+        assert fake_context.build_calls[0]["agent_text"] == "AGENT-TEXT"
+        assert fake_context.build_calls[0]["max_chars"] == 1234
+        assert fake_context.build_calls[0]["agent_max_chars"] == 567
+        remote_builds = [call for call in fake_context.build_calls
+                         if call["content"] == "screen content"]
+        assert any(call["agent_text"] == "" for call in remote_builds)
+        summaries = [call[2] for call in fake_llm.phrase_calls]
+        assert all("comando=" in s and "estado=" in s and "luz=" in s
+                   and "motivos=" in s for s in summaries)
+    finally:
+        store.close()
+
+
+def test_summary_fallback_when_llm_fails(tmp_path, monkeypatch):
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        fake_context = FakeContext()
+
+        def boom(client, window_name, pane_phrases):
+            raise RuntimeError("llm down")
+
+        fake_llm = FakeLLM(summary_fn=boom, fallback_text="resumen fallback")
+        fake_llm.LLMUnavailable = RuntimeError  # the real module raises LLMUnavailable
+        fake_scheduler, _ = _scheduler_module()
+        _patch_modules(monkeypatch, fake_context, fake_llm, fake_scheduler)
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        collector = FakeCollector(local=[_raw("%1")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock())
+        service.sweep_local()
+        service.refresh_phrases()
+        saved = store.load_summaries()["devbox/lab/@1"]
+        assert saved.text == "resumen fallback"
+        assert fake_llm.fallback_calls
+        assert fake_llm.fallback_calls[0] == [(STATE_IDLE, LIGHT_AMBER)]
+    finally:
+        store.close()
+
+
+def test_pane_tail_and_document_queue(tmp_path, monkeypatch):
+    config = HubConfig(tmux_dashboard_url="http://dash.example",
+                       tmux_max_per_server=3)
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        fake_context = FakeContext()
+        fake_llm = FakeLLM()
+        fake_scheduler, sched_state = _scheduler_module(
+            planned_fn=lambda items: [items[0][0]])
+        _patch_modules(monkeypatch, fake_context, fake_llm, fake_scheduler)
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        collector = FakeCollector(local=[
+            _raw("%1", content="line one\nline two\nline three"),
+            _raw("%2", pidx=1, content="other")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock(777.0))
+        service.sweep_local()
+        service.refresh_phrases()
+
+        scheduler = sched_state["instances"][0]
+        assert scheduler.max_per_server == 3 and scheduler.jitter == 2.0
+        doc = service.document()
+        assert doc["generated_at"] == 777.0
+        assert doc["llm"] == {"servers": [{"name": "fake"}],
+                              "queue": 1, "requests_per_min": 7.5}
+        pane = doc["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert "agent_url" not in pane  # the URL only appears when an agent exists
+
+        tail = service.pane_tail("devbox/%1")
+        assert tail["key"] == "devbox/%1"
+        assert tail["lines"] == ["line one", "line two", "line three"]
+        assert fake_context.tail_calls[-1] == (
+            "line one\nline two\nline three", 40)
+        assert service.pane_tail("nope/%9") == {
+            "key": "nope/%9", "error": "pane desconocido"}
+    finally:
+        store.close()
+
+
+def test_agent_url_uses_configured_base(tmp_path, monkeypatch):
+    config = HubConfig(tmux_dashboard_url="http://dash.example")
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {"%1": AgentLink(
+                                "claude", "sess-1", "name", "busy")})
+        collector = FakeCollector(local=[_raw("%1")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=None,
+                              clock=Clock())
+        service.sweep_local()
+        doc = service.document()
+        pane = doc["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert pane["agent"]["url"] == "http://dash.example/?session=sess-1"
+    finally:
+        store.close()
+
+
+def test_start_and_stop_threads(tmp_path, monkeypatch):
+    config = HubConfig(tmux_local_interval=0.01, tmux_remote_interval=0.01,
+                       tmux_hosts=["far"], tmux_history_days=7)
+    store = TmuxStore(tmp_path / "tmux.db")
+    local_seen = threading.Event()
+    remote_seen = threading.Event()
+
+    class Collector:
+        def collect_local(self, host, lines):
+            local_seen.set()
+            return HostStatus(host, True, "ok", "", scanned_at=1.0), []
+
+        def collect_remote(self, host, lines, ssh_options):
+            remote_seen.set()
+            return HostStatus(host, False, "ok", "", scanned_at=2.0), []
+
+    try:
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=Collector(), llm_client=None)
+        service.start()
+        assert local_seen.wait(2)
+        assert remote_seen.wait(2)
+        threads = list(service._threads)
+        assert all(t.daemon for t in threads)
+        service.stop()
+        assert all(not t.is_alive() for t in threads)
+        assert service._threads == []
+    finally:
+        store.close()
+
+
+def test_dashboard_without_tmux_enabled_does_not_create_service(monkeypatch):
+    import hub.config as config_module
+    import hub.dashboard.server as server_module
+
+    class FakeEventStore:
+        def __init__(self):
+            self.db_path = "fake.db"
+
+        def load_recent(self, limit=500):
+            return []
+
+        def close(self):
+            pass
+
+    cfg = config_module.HubConfig(
+        tmux_enabled=False, auto_attribution=False,
+        filesystem_monitoring=False)
+    monkeypatch.setattr(server_module, "EventStore", FakeEventStore)
+    monkeypatch.setattr(config_module, "load_config", lambda: cfg)
+    server = server_module.DashboardServer(providers=["pi"])
+    assert server.tmux_service is None
+
+
+def test_dashboard_with_tmux_enabled_creates_service(monkeypatch):
+    import hub.config as config_module
+    import hub.dashboard.server as server_module
+    import hub.tmux.service as tmux_service_module
+
+    class FakeEventStore:
+        def __init__(self):
+            self.db_path = "fake.db"
+
+        def load_recent(self, limit=500):
+            return []
+
+        def close(self):
+            pass
+
+    created = []
+
+    class FakeService:
+        def __init__(self, config):
+            self.config = config
+            created.append(self)
+
+    cfg = config_module.HubConfig(
+        tmux_enabled=True, auto_attribution=False,
+        filesystem_monitoring=False)
+    monkeypatch.setattr(server_module, "EventStore", FakeEventStore)
+    monkeypatch.setattr(config_module, "load_config", lambda: cfg)
+    monkeypatch.setattr(tmux_service_module, "TmuxService", FakeService)
+    server = server_module.DashboardServer(providers=["pi"])
+    assert isinstance(server.tmux_service, FakeService)
+    assert created == [server.tmux_service]
