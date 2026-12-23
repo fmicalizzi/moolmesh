@@ -3,17 +3,51 @@ from __future__ import annotations
 
 import http.server
 import json
+import math
 import signal
 import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from hub.log import get
+from hub.tmux.activity import activity_document
 from hub.tmux.service import TmuxService
 
 log = get("tmux.http")
 
 _STATIC_DIR = Path(__file__).parent.parent / "dashboard" / "static"
+
+
+def parse_since(query: str) -> float | None:
+    """Parse ``?since=<epoch>``; missing or invalid means no lower bound."""
+    raw = parse_qs(query or "").get("since", [""])[0]
+    if raw is None or raw == "":
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value
+
+
+def activity_payload(service, query: str = "", now: float | None = None) -> dict:
+    """Build the activity document from a service's store (read-only)."""
+    moment = time.time() if now is None else float(now)
+    store = getattr(service, "store", service)
+    if not hasattr(store, "load_views") or not hasattr(store, "load_history"):
+        rows: list[tuple[float, str, str, str]] = []
+        views = []
+    else:
+        _, views = store.load_views()
+        since = parse_since(query)
+        # Only the requested window, plus a margin to find each pane's previous
+        # state (the history table keeps days of transitions).
+        lower = (since if since is not None else moment - 1800.0) - 6 * 3600.0
+        rows = store.load_history(lower)
+    return activity_document(rows, views, moment, since=since)
 
 
 def _handler_for(service: TmuxService):
@@ -34,6 +68,10 @@ def _handler_for(service: TmuxService):
                 return
             if path == "/api/tmux":
                 self._serve_json(service.document())
+                return
+            if path == "/api/tmux/activity":
+                self._serve_json(activity_payload(
+                    service, urlparse(self.path).query))
                 return
             if path == "/api/tmux/pane":
                 key = parse_qs(urlparse(self.path).query).get("key", [""])[0]

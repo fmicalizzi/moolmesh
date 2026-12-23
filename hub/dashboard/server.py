@@ -742,6 +742,15 @@ class DashboardServer:
                             self.send_error(404)
                         else:
                             self._serve_json(server_ref.tmux_service.document())
+                    case _ if self.path.startswith("/api/tmux/activity"):
+                        if server_ref.tmux_service is None:
+                            self.send_error(404)
+                        else:
+                            from urllib.parse import urlparse
+                            from hub.tmux.http import activity_payload
+                            self._serve_json(activity_payload(
+                                server_ref.tmux_service,
+                                urlparse(self.path).query))
                     case _ if self.path.startswith("/api/tmux/pane"):
                         if server_ref.tmux_service is None:
                             self.send_error(404)
