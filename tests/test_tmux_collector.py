@@ -1,0 +1,153 @@
+"""hub.tmux.collector: list-panes parsing, local and remote collection."""
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from hub.tmux.collector import (LIST_FORMAT, capture_args, collect_local,
+                                collect_remote, parse_list_panes,
+                                parse_remote_output, remote_script)
+
+
+def _res(rc=0, out="", err=""):
+    return SimpleNamespace(returncode=rc, stdout=out, stderr=err)
+
+
+class FakeRunner:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def __call__(self, args, **kwargs):
+        self.calls.append((args, kwargs))
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _row(session="lab", widx=0, wname="work", wid="@1", pid="%1", pidx=0,
+         ppid=100, cmd="bash", path="/tmp/acme", active=1, dead=0,
+         activity=1000, width=80, height=24, title="title"):
+    return "\t".join(str(x) for x in (
+        session, widx, wname, wid, pid, pidx, ppid, cmd, path, active, dead,
+        activity, width, height, title))
+
+
+def test_list_format_order_and_title_last():
+    fields = LIST_FORMAT.split("\t")
+    assert fields[0] == "#{session_name}" and fields[-1] == "#{pane_title}"
+    assert fields[4] == "#{pane_id}" and len(fields) == 15
+    assert all(f.startswith("#{") and f.endswith("}") for f in fields)
+
+
+def test_parse_list_panes_keeps_tab_in_title_and_skips_broken_line():
+    good = _row(pid="%7", title="one\ttwo\tthree")
+    broken = "\t".join(["lab", "not-int", "w", "@1", "%8", "0", "1", "bash",
+                        "/tmp", "1", "0", "1", "80", "24", "t"])
+    panes = parse_list_panes("\n".join([good, "", broken]) + "\n", "devbox")
+    assert len(panes) == 1
+    raw = panes[0]
+    assert raw.host == "devbox"
+    assert raw.pane_id == "%7" and raw.title == "one\ttwo\tthree"
+    assert raw.active is True and raw.dead is False
+    assert raw.window_activity == 1000 and raw.content == ""
+
+
+def test_capture_args_exact():
+    assert capture_args("%3", 250) == [
+        "tmux", "capture-pane", "-p", "-J", "-t", "%3", "-S", "-250"]
+
+
+def test_collect_local_ok_and_failed_capture_keeps_going():
+    runner = FakeRunner([
+        _res(out=_row(pid="%1") + "\n" + _row(pid="%2") + "\n"),
+        _res(out="screen one"),
+        _res(rc=1, err="capture failed"),
+    ])
+    status, panes = collect_local("devbox", lines=50, runner=runner)
+    assert status.status == "ok" and status.local is True and status.scanned_at > 0
+    assert [p.content for p in panes] == ["screen one", ""]
+    assert runner.calls[1][0] == ["tmux", "capture-pane", "-p", "-J", "-t", "%1",
+                                  "-S", "-50"]
+    assert runner.calls[0][1] == {"capture_output": True, "text": True, "timeout": 10}
+
+
+def test_collect_local_without_tmux_and_without_sessions():
+    status, panes = collect_local("devbox", runner=FakeRunner([FileNotFoundError()]))
+    assert status.status == "sin tmux" and panes == []
+    for message in ("no server running on /tmp/tmux-501/default",
+                    "error connecting to /tmp/tmux-501/default"):
+        status, panes = collect_local(
+            "devbox", runner=FakeRunner([_res(rc=1, err=message)]))
+        assert status.status == "sin sesiones" and panes == []
+
+
+def test_remote_script_is_read_only_and_parses_back():
+    script = remote_script(120)
+    assert "/opt/homebrew/bin:/usr/local/bin" in script
+    assert "list-panes" in script and "capture-pane" in script
+    assert "@@MOOL-CAPTURES@@" in script and "@@MOOL-PANE" in script
+    assert " -S -120" in script
+    for forbidden in ("send-keys", "kill", "new-session", "new ", "set-option"):
+        assert forbidden not in script
+    output = "\n".join([_row(pid="%1", title="a\tb"), _row(pid="%2"),
+                        "@@MOOL-CAPTURES@@",
+                        "@@MOOL-PANE %1@@", "line1", "line2",
+                        "@@MOOL-PANE %2@@", "other"])
+    panes = parse_remote_output(output, "far")
+    assert [p.pane_id for p in panes] == ["%1", "%2"]
+    assert panes[0].content == "line1\nline2"
+    assert panes[1].content == "other"
+    assert panes[0].title == "a\tb"
+
+
+def test_collect_remote_success_and_command_shape():
+    output = "\n".join([_row(pid="%1"), "@@MOOL-CAPTURES@@",
+                        "@@MOOL-PANE %1@@", "agent working"])
+    runner = FakeRunner([_res(out=output)])
+    status, panes = collect_remote("far", lines=40, ssh_options=["-p", "2222"],
+                                   runner=runner)
+    argv = runner.calls[0][0]
+    assert argv[:8] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                        "-p", "2222", "far"]
+    assert argv[8].startswith("sh -c ")
+    assert "list-panes" in argv[8] and "capture-pane" in argv[8]
+    assert status.status == "ok" and status.local is False
+    assert panes[0].host == "far" and panes[0].content == "agent working"
+
+
+def test_collect_remote_host_statuses():
+    long_err = "ssh: " + "x" * 300 + "\nsecond line"
+    status, panes = collect_remote(
+        "far", runner=FakeRunner([_res(rc=255, err=long_err)]))
+    assert status.status == "sin conexión" and panes == []
+    assert len(status.error) <= 120 and "list-panes" not in status.error
+
+    status, _ = collect_remote(
+        "far", runner=FakeRunner([subprocess.TimeoutExpired("ssh", 20)]))
+    assert status.status == "sin conexión" and status.error == "timeout"
+
+    status, _ = collect_remote("far", runner=FakeRunner([OSError("boom")]))
+    assert status.status == "sin conexión"
+
+    status, panes = collect_remote(
+        "far", runner=FakeRunner([_res(rc=1, err="no server running on x")]))
+    assert status.status == "sin sesiones" and panes == []
+
+    status, _ = collect_remote(
+        "far", runner=FakeRunner([_res(rc=127, err="sh: tmux: not found")]))
+    assert status.status == "sin tmux"
+
+    status, panes = collect_remote(
+        "far", runner=FakeRunner([_res(out="")]))
+    assert status.status == "sin sesiones" and panes == []
+
+    status, _ = collect_remote(
+        "far", runner=FakeRunner([_res(rc=1, err="ssh: command not found")]))
+    assert status.status == "sin tmux"
+
+
+@pytest.mark.parametrize("field", ["send-keys", "kill", "new-session"])
+def test_remote_script_has_no_write_commands(field):
+    assert field not in remote_script(300)

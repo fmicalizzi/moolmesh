@@ -1,0 +1,180 @@
+"""hub.tmux.signals: detectors, lights, privacy and pane tracking."""
+import hashlib
+import time
+
+from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY, LIGHT_RED,
+                            STATE_ACTIVE, STATE_DEAD, STATE_ERROR, STATE_IDLE,
+                            STATE_STUCK, STATE_WAITING, AgentLink, PaneRaw)
+from hub.tmux.signals import (AGENT_COMMANDS, SHELLS, SignalTracker, bottom,
+                              is_private, load_denylist)
+
+
+class Clock:
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def _raw(pid="%1", command="bash", path="/tmp/acme/widget-services",
+         content="", dead=False, activity=0, host="devbox"):
+    return PaneRaw(host=host, session="lab", window_index=0, window_name="w",
+                   window_id="@1", pane_id=pid, pane_index=0, pid=1,
+                   command=command, path=path, title="", active=True, dead=dead,
+                   window_activity=activity, width=80, height=24, content=content)
+
+
+def test_bottom_takes_last_non_empty_lines():
+    text = "\n".join([f"line{i}" for i in range(20)] + ["", "   ", ""])
+    lines = bottom(text, 5)
+    assert lines == [f"line{i}" for i in range(15, 20)]
+    assert bottom("", 5) == []
+
+
+def test_agent_and_shell_sets():
+    assert {"claude", "opencode", "codex", "pi"} <= AGENT_COMMANDS
+    assert {"bash", "zsh", "sh"} <= SHELLS
+
+
+def test_dead_pane_is_red():
+    tracker = SignalTracker(clock=Clock(1000))
+    sig = tracker.update([_raw(dead=True)])["devbox/%1"]
+    assert sig.state == STATE_DEAD and sig.light == LIGHT_RED
+    assert "proceso terminado" in sig.reasons
+
+
+def test_waiting_beats_active():
+    tracker = SignalTracker(clock=Clock(1000))
+    content = "esc to interrupt\nDo you want to proceed?\nAllow once"
+    sig = tracker.update([_raw(content=content)])["devbox/%1"]
+    assert sig.state == STATE_WAITING and sig.light == LIGHT_RED
+    assert "pide permiso" in sig.reasons
+    for phrase in ("Permission required", "(y/n)", "[y/N]", "[Y/n]"):
+        sig = SignalTracker(clock=Clock(1000)).update(
+            [_raw(content=phrase)])["devbox/%1"]
+        assert sig.state == STATE_WAITING and sig.light == LIGHT_RED
+
+
+def test_active_and_stuck_after_600_seconds():
+    clock = Clock(1000)
+    tracker = SignalTracker(stuck_after=600, clock=clock)
+    content = "working...\nESC to interrupt"
+    first = tracker.update([_raw(content=content)])["devbox/%1"]
+    assert first.state == STATE_ACTIVE and first.light == LIGHT_GREEN
+    assert "trabajando" in first.reasons
+    assert first.changed_at == 1000
+
+    clock.now = 1599
+    still = tracker.update([_raw(content=content)])["devbox/%1"]
+    assert still.state == STATE_ACTIVE and still.light == LIGHT_GREEN
+
+    clock.now = 1600
+    stuck = tracker.update([_raw(content=content)])["devbox/%1"]
+    assert stuck.state == STATE_STUCK and stuck.light == LIGHT_RED
+    assert "sin cambios hace 10 min" in stuck.reasons
+
+
+def test_error_only_for_shell_and_last_six_lines():
+    tracker = SignalTracker(clock=Clock(1000))
+    content = "Traceback (most recent call last)\nValueError: bad"
+    sig = tracker.update([_raw(command="bash", content=content)])["devbox/%1"]
+    assert sig.state == STATE_ERROR and sig.light == LIGHT_RED
+    assert "error al final" in sig.reasons
+
+    sig = tracker.update([_raw(
+        command="claude", content="error: failed")])["devbox/%1"]
+    assert sig.state == STATE_IDLE and sig.light == LIGHT_AMBER
+
+    old_error = "\n".join(["command not found"] + [f"ok {i}" for i in range(6)])
+    sig = tracker.update([_raw(command="zsh", content=old_error)])["devbox/%1"]
+    assert sig.state == STATE_IDLE and sig.light == LIGHT_GREY
+    for line in ("  OSError: x", "error: nope", "FAILED tests", "Segmentation fault"):
+        sig = SignalTracker(clock=Clock(1000)).update(
+            [_raw(command="sh", content=line)])["devbox/%1"]
+        assert sig.state == STATE_ERROR, line
+
+
+def test_quiet_agent_amber_then_grey_after_idle_agent_after():
+    clock = Clock(1000)
+    tracker = SignalTracker(idle_agent_after=7200, clock=clock)
+    sig = tracker.update([_raw(command="claude", content="done")])["devbox/%1"]
+    assert sig.state == STATE_IDLE and sig.light == LIGHT_AMBER
+    assert "terminó, espera instrucción" in sig.reasons
+    clock.now = 8199
+    sig = tracker.update([_raw(command="claude", content="done")])["devbox/%1"]
+    assert sig.state == STATE_IDLE and sig.light == LIGHT_AMBER
+    clock.now = 8200
+    sig = tracker.update([_raw(command="claude", content="done")])["devbox/%1"]
+    assert sig.state == STATE_IDLE and sig.light == LIGHT_GREY
+
+
+def test_quiet_non_shell_command_green_then_amber_on_silence():
+    clock = Clock(1000)
+    tracker = SignalTracker(silent_after=600, clock=clock)
+    sig = tracker.update([_raw(command="python3", content="tick")])["devbox/%1"]
+    assert sig.state == STATE_IDLE and sig.light == LIGHT_GREEN
+    assert "trabajando" in sig.reasons
+    clock.now = 1600
+    sig = tracker.update([_raw(command="python3", content="tick")])["devbox/%1"]
+    assert sig.state == STATE_IDLE and sig.light == LIGHT_AMBER
+    assert "sin salida hace 10 min" in sig.reasons
+
+
+def test_quiet_shell_is_grey_and_initial_changed_at_uses_window_activity():
+    clock = Clock(2000)
+    tracker = SignalTracker(clock=clock)
+    sig = tracker.update([_raw(command="bash", content="$ ", activity=1500)])["devbox/%1"]
+    assert sig.state == STATE_IDLE and sig.light == LIGHT_GREY
+    assert sig.changed_at == 1500
+    assert sig.content_hash == hashlib.sha1(b"$ ").hexdigest()
+
+
+def test_hash_change_resets_changed_at_and_forgets_gone_panes():
+    clock = Clock(3000)
+    tracker = SignalTracker(stuck_after=600, clock=clock)
+    raw = _raw(content="a")
+    tracker.update([raw])
+    clock.now = 3300
+    changed = tracker.update([_raw(content="b")])["devbox/%1"]
+    assert changed.changed_at == 3300
+    clock.now = 3600
+    same = tracker.update([_raw(content="b")])["devbox/%1"]
+    assert same.changed_at == 3300
+    tracker.update([])
+    clock.now = 5000
+    back = tracker.update([_raw(content="b", activity=4000)])["devbox/%1"]
+    assert back.changed_at == 4000
+
+
+def test_project_name_privacy_and_masking():
+    tracker = SignalTracker(clock=Clock(1000), denylist=["acme"])
+    sig = tracker.update([_raw(path="/Users/u/work/acme/secret")])["devbox/%1"]
+    assert sig.private is True and sig.project == ""
+    assert "oculto por privacidad" in sig.reasons
+
+    tracker = SignalTracker(clock=Clock(1000), hide_project_names=True)
+    sig = tracker.update([_raw(path="/Users/u/work/widget-services")])["devbox/%1"]
+    assert sig.project.startswith("hidden:") and sig.private is False
+
+    tracker = SignalTracker(clock=Clock(1000))
+    sig = tracker.update([_raw(path="/Users/u/work/globex/")])["devbox/%1"]
+    assert sig.project == "globex"
+
+
+def test_is_private_and_load_denylist(tmp_path):
+    assert is_private("/home/u/ACME/app", ["acme"]) is True
+    assert is_private("/home/u/globex/app", ["acme", "initech"]) is False
+    assert is_private("/home/u/globex/app", []) is False
+    assert load_denylist(tmp_path / "missing.txt") == []
+    path = tmp_path / "deny.txt"
+    path.write_text("# comment\n  acme  \n\n globex\n# other\n", encoding="utf-8")
+    assert load_denylist(path) == ["acme", "globex"]
+
+
+def test_agents_are_attached_by_pane_id():
+    link = AgentLink(provider="claude", session_id="s1", name="n", status="busy")
+    tracker = SignalTracker(clock=Clock(1000))
+    out = tracker.update([_raw(pid="%5"), _raw(pid="%6")], {"%5": link})
+    assert out["devbox/%5"].agent == link
+    assert out["devbox/%6"].agent is None
