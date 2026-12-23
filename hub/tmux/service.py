@@ -7,7 +7,9 @@ import time
 from pathlib import Path
 
 from hub.log import get
-from hub.tmux.agents import last_messages, load_claude_sessions, session_counts
+from hub.tmux.agents import (last_messages, load_claude_sessions,
+                             map_other_agents, session_counts,
+                             session_last_event)
 from hub.tmux.model import (LIGHT_RED, STATE_ACTIVE, PaneRaw, PaneView,
                             Phrase, Signals, api_document)
 from hub.tmux.signals import SignalTracker, load_denylist
@@ -148,6 +150,9 @@ class TmuxService:
         status, panes = self.collector.collect_local(
             self.local_host, self.config.tmux_capture_lines)
         agents = load_claude_sessions(Path.home() / ".claude" / "sessions")
+        events_db = _events_db_path()
+        for link in agents.values():
+            link.last_event_at = session_last_event(link.session_id, events_db)
         self._apply_sweep(self.local_host, status, panes, agents)
 
     def sweep_remote(self, host: str) -> None:
@@ -165,6 +170,19 @@ class TmuxService:
                 remaining[pane.key] = pane
             self._raws = remaining
             signals = self.tracker.update(list(remaining.values()), self._agents)
+            if agents is not None and host == self.local_host:
+                changed = {
+                    pane.pane_id: signals[pane.key].changed_at
+                    for pane in panes if pane.key in signals}
+                extra = map_other_agents(
+                    [pane for pane in panes if pane.pane_id not in self._agents],
+                    _events_db_path(), now, changed)
+                if extra:
+                    self._agents = {**self._agents, **extra}
+                    for pane in panes:
+                        link = extra.get(pane.pane_id)
+                        if link is not None and pane.key in signals:
+                            signals[pane.key].agent = link
             for raw in remaining.values():
                 if raw.host != self.local_host and raw.key in signals:
                     signals[raw.key].agent = None

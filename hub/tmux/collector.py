@@ -5,6 +5,7 @@ in this module writes to a pane, starts a session or kills anything.
 """
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 import time
@@ -25,7 +26,12 @@ LIST_FORMAT = "\t".join("#{%s}" % name for name in [
 
 _CAPTURES_MARKER = "@@MOOL-CAPTURES@@"
 _PANE_MARKER_PREFIX = "@@MOOL-PANE "
+_PROCS_MARKER = "@@MOOL-PROCS@@"
+_PS_ARGS = ["ps", "-eo", "pid=,ppid=,comm=,args="]
 _ERROR_TAIL = ("no server running", "error connecting")
+
+_INTERPRETERS = {"bash", "sh", "zsh", "python", "python3", "node"}
+_MAX_PROCS = 20
 
 
 @dataclass
@@ -45,6 +51,106 @@ def _int_or_zero(value: str) -> int:
         return int((value or "").strip())
     except (TypeError, ValueError):
         return 0
+
+
+def parse_ps(text: str) -> list[tuple[int, int, str, str]]:
+    """Parse ``ps -eo pid=,ppid=,comm=,args=`` into ``(pid, ppid, comm, args)``."""
+    rows: list[tuple[int, int, str, str]] = []
+    for line in (text or "").splitlines():
+        parts = line.strip().split(None, 3)
+        if len(parts) < 3:
+            continue
+        try:
+            pid = int(parts[0])
+            ppid = int(parts[1])
+        except ValueError:
+            continue
+        comm = parts[2]
+        args = parts[3] if len(parts) > 3 else ""
+        rows.append((pid, ppid, comm, args))
+    return rows
+
+
+def _ps_row(row) -> tuple[int, int, str, str] | None:
+    if isinstance(row, str):
+        parsed = parse_ps(row)
+        return parsed[0] if parsed else None
+    if not isinstance(row, (tuple, list)) or len(row) < 3:
+        return None
+    try:
+        pid = int(row[0])
+        ppid = int(row[1])
+    except (TypeError, ValueError):
+        return None
+    comm = str(row[2])
+    args = str(row[3]) if len(row) > 3 else ""
+    return pid, ppid, comm, args
+
+
+def _script_basename(args: str, interpreter: str = "") -> str:
+    """Basename of the script an interpreter command runs, if any."""
+    try:
+        tokens = shlex.split(args)
+    except ValueError:
+        tokens = args.split()
+    if not tokens:
+        return ""
+    start = 1
+    if interpreter:
+        first = os.path.basename(tokens[0]).lower()
+        if not (first == interpreter
+                or os.path.splitext(first)[0] == interpreter
+                or first.startswith(interpreter)):
+            start = 0
+    for token in tokens[start:]:
+        if token in ("-c", "-m", "-e", "--eval"):
+            return ""
+        if token.startswith("-"):
+            continue
+        return os.path.basename(token)
+    return ""
+
+
+def descendant_procs(ps_rows, root_pid: int) -> list[str]:
+    """Names of the processes below ``root_pid``: basenames, unique, max 20.
+
+    For interpreters also the basename of the script they run is included;
+    complete arguments never are.
+    """
+    children: dict[int, list[tuple[int, str, str]]] = {}
+    for raw in ps_rows or ():
+        row = _ps_row(raw)
+        if row is None:
+            continue
+        pid, ppid, comm, args = row
+        children.setdefault(ppid, []).append((pid, comm, args))
+    names: list[str] = []
+    seen: set[str] = set()
+
+    def add(name: str) -> bool:
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+            return len(names) >= _MAX_PROCS
+        return False
+
+    queue = [int(root_pid)]
+    visited = {int(root_pid)}
+    while queue and len(names) < _MAX_PROCS:
+        parent = queue.pop(0)
+        for child_pid, comm, args in children.get(parent, []):
+            if child_pid in visited:
+                continue
+            visited.add(child_pid)
+            base = os.path.basename(comm.strip()) or comm.strip()
+            if add(base):
+                return names
+            if base.lower() in _INTERPRETERS:
+                script = _script_basename(args, base.lower())
+                if script and add(script):
+                    return names
+            queue.append(child_pid)
+    return names
 
 
 def parse_list_panes(text: str, host: str) -> list[PaneRaw]:
@@ -125,6 +231,11 @@ def collect_local(host: str, lines: int = 300,
         return HostStatus(host, True, "sin sesiones", error=_first_line(stderr),
                           scanned_at=now), []
     panes = parse_list_panes(result.stdout or "", host)
+    if panes:
+        rows = _local_ps(runner)
+        if rows:
+            for pane in panes:
+                pane.procs = descendant_procs(rows, pane.pid)
     for pane in panes:
         try:
             cap = runner(capture_args(pane.pane_id, lines), capture_output=True,
@@ -139,6 +250,18 @@ def collect_local(host: str, lines: int = 300,
     return HostStatus(host, True, "ok", scanned_at=now), panes
 
 
+def _local_ps(runner) -> list[tuple[int, int, str, str]]:
+    try:
+        result = runner(_PS_ARGS, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.warning("ps local falló: %s", exc)
+        return []
+    if result.returncode != 0:
+        log.warning("ps local falló (rc=%d)", result.returncode)
+        return []
+    return parse_ps(result.stdout or "")
+
+
 def remote_script(lines: int) -> str:
     """One POSIX ``sh`` script that lists panes and captures each one."""
     formatted = LIST_FORMAT.replace("'", "'\\''")
@@ -149,7 +272,9 @@ def remote_script(lines: int) -> str:
         "tmux list-panes -a -F '#{pane_id}' | while IFS= read -r pane; do "
         f"printf '@@MOOL-PANE %s@@\\n' \"$pane\"; "
         f"tmux capture-pane -p -J -e -t \"$pane\" -S -{int(lines)}; "
-        "done"
+        "done; "
+        f"printf '%s\\n' '{_PROCS_MARKER}'; "
+        "ps -eo pid=,ppid=,comm=,args="
     )
 
 
@@ -165,18 +290,29 @@ def parse_remote_output(text: str, host: str) -> list[PaneRaw]:
     panes = parse_list_panes("\n".join(header), host)
     idx += 1
     current: str | None = None
+    in_procs = False
+    procs_lines: list[str] = []
     while idx < len(lines):
         line = lines[idx]
-        if line.startswith(_PANE_MARKER_PREFIX) and line.endswith("@@"):
+        if line == _PROCS_MARKER:
+            in_procs = True
+            current = None
+        elif line.startswith(_PANE_MARKER_PREFIX) and line.endswith("@@"):
+            in_procs = False
             current = line[len(_PANE_MARKER_PREFIX):-2]
             captures.setdefault(current, [])
+        elif in_procs:
+            procs_lines.append(line)
         elif current is not None:
             captures[current].append(line)
         idx += 1
+    ps_rows = parse_ps("\n".join(procs_lines))
     for pane in panes:
         chunk = captures.get(pane.pane_id)
         if chunk is not None:
             pane.content = screen.normalize("\n".join(chunk))
+        if ps_rows:
+            pane.procs = descendant_procs(ps_rows, pane.pid)
     return panes
 
 
