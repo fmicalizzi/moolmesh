@@ -56,7 +56,7 @@ def test_parse_list_panes_keeps_tab_in_title_and_skips_broken_line():
 
 def test_capture_args_exact():
     assert capture_args("%3", 250) == [
-        "tmux", "capture-pane", "-p", "-J", "-t", "%3", "-S", "-250"]
+        "tmux", "capture-pane", "-p", "-J", "-e", "-t", "%3", "-S", "-250"]
 
 
 def test_collect_local_ok_and_failed_capture_keeps_going():
@@ -68,8 +68,8 @@ def test_collect_local_ok_and_failed_capture_keeps_going():
     status, panes = collect_local("devbox", lines=50, runner=runner)
     assert status.status == "ok" and status.local is True and status.scanned_at > 0
     assert [p.content for p in panes] == ["screen one", ""]
-    assert runner.calls[1][0] == ["tmux", "capture-pane", "-p", "-J", "-t", "%1",
-                                  "-S", "-50"]
+    assert runner.calls[1][0] == ["tmux", "capture-pane", "-p", "-J", "-e",
+                                  "-t", "%1", "-S", "-50"]
     assert runner.calls[0][1] == {"capture_output": True, "text": True, "timeout": 10}
 
 
@@ -89,6 +89,7 @@ def test_remote_script_is_read_only_and_parses_back():
     assert "list-panes" in script and "capture-pane" in script
     assert "@@MOOL-CAPTURES@@" in script and "@@MOOL-PANE" in script
     assert " -S -120" in script
+    assert "capture-pane -p -J -e" in script
     for forbidden in ("send-keys", "kill", "new-session", "new ", "set-option"):
         assert forbidden not in script
     output = "\n".join([_row(pid="%1", title="a\tb"), _row(pid="%2"),
@@ -102,6 +103,25 @@ def test_remote_script_is_read_only_and_parses_back():
     assert panes[0].title == "a\tb"
 
 
+def test_collect_local_normalizes_colours_and_grey_suggestion():
+    runner = FakeRunner([
+        _res(out=_row(pid="%1") + "\n"),
+        _res(out="\x1b[32m❯\x1b[0m \x1b[2msuggested\x1b[0m\n\x1b[1mready\x1b[0m"),
+    ])
+    status, panes = collect_local("devbox", runner=runner)
+    assert status.status == "ok"
+    assert panes[0].content == "❯\nready"
+
+
+def test_parse_remote_output_normalizes_capture():
+    output = "\n".join([_row(pid="%1"), "@@MOOL-CAPTURES@@",
+                        "@@MOOL-PANE %1@@",
+                        "\x1b[32m❯\x1b[0m \x1b[2msuggested\x1b[0m",
+                        "\x1b[33mwarn\x1b[0m"])
+    panes = parse_remote_output(output, "far")
+    assert panes[0].content == "❯\nwarn"
+
+
 def test_collect_remote_success_and_command_shape():
     output = "\n".join([_row(pid="%1"), "@@MOOL-CAPTURES@@",
                         "@@MOOL-PANE %1@@", "agent working"])
@@ -113,6 +133,7 @@ def test_collect_remote_success_and_command_shape():
                         "-p", "2222", "far"]
     assert argv[8].startswith("sh -c ")
     assert "list-panes" in argv[8] and "capture-pane" in argv[8]
+    assert "capture-pane -p -J -e" in argv[8]
     assert status.status == "ok" and status.local is False
     assert panes[0].host == "far" and panes[0].content == "agent working"
 

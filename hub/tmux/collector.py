@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 
 from hub.log import get
+from hub.tmux import screen
 from hub.tmux.model import HostStatus, PaneRaw
 
 log = get("tmux.collector")
@@ -83,7 +84,8 @@ def parse_list_panes(text: str, host: str) -> list[PaneRaw]:
 
 
 def capture_args(pane_id: str, lines: int) -> list[str]:
-    return ["tmux", "capture-pane", "-p", "-J", "-t", pane_id, "-S", f"-{lines}"]
+    return ["tmux", "capture-pane", "-p", "-J", "-e", "-t", pane_id,
+            "-S", f"-{lines}"]
 
 
 def collect_local(host: str, lines: int = 300,
@@ -112,7 +114,7 @@ def collect_local(host: str, lines: int = 300,
             cap = runner(capture_args(pane.pane_id, lines), capture_output=True,
                          text=True, timeout=10)
             if cap.returncode == 0:
-                pane.content = cap.stdout or ""
+                pane.content = screen.normalize(cap.stdout or "")
             else:
                 log.warning("capture-pane local falló en %s (rc=%d)",
                             pane.pane_id, cap.returncode)
@@ -130,7 +132,7 @@ def remote_script(lines: int) -> str:
         f"printf '%s\\n' '{_CAPTURES_MARKER}'; "
         "tmux list-panes -a -F '#{pane_id}' | while IFS= read -r pane; do "
         f"printf '@@MOOL-PANE %s@@\\n' \"$pane\"; "
-        f"tmux capture-pane -p -J -t \"$pane\" -S -{int(lines)}; "
+        f"tmux capture-pane -p -J -e -t \"$pane\" -S -{int(lines)}; "
         "done"
     )
 
@@ -158,7 +160,7 @@ def parse_remote_output(text: str, host: str) -> list[PaneRaw]:
     for pane in panes:
         chunk = captures.get(pane.pane_id)
         if chunk is not None:
-            pane.content = "\n".join(chunk)
+            pane.content = screen.normalize("\n".join(chunk))
     return panes
 
 

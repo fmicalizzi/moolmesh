@@ -8,6 +8,7 @@ from pathlib import Path
 
 from hub.config import masked_label
 from hub.log import get
+from hub.tmux.location import describe
 from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY, LIGHT_RED,
                             STATE_ACTIVE, STATE_DEAD, STATE_ERROR, STATE_IDLE,
                             STATE_STUCK, STATE_WAITING, AgentLink, PaneRaw,
@@ -66,12 +67,16 @@ class SignalTracker:
                  idle_agent_after: float = 7200,
                  hide_project_names: bool = False,
                  denylist: list[str] | None = None,
+                 home: str = str(Path.home()),
+                 local_hosts: set[str] | None = None,
                  clock=time.time):
         self.stuck_after = stuck_after
         self.silent_after = silent_after
         self.idle_agent_after = idle_agent_after
         self.hide_project_names = hide_project_names
         self.denylist = list(denylist or [])
+        self.home = home
+        self.local_hosts = set(local_hosts) if local_hosts is not None else None
         self.clock = clock
         self._seen: dict[str, tuple[str, float]] = {}
 
@@ -138,10 +143,14 @@ class SignalTracker:
         private = is_private(path, self.denylist)
         if private:
             project = ""
+            location = ""
             reasons.append("oculto por privacidad")
         else:
             name = Path(path.rstrip("/")).name if path else ""
             project = masked_label(name, self.hide_project_names)
+            local = self.local_hosts is None or raw.host in self.local_hosts
+            location = describe(path, local=local, home=self.home,
+                                hide_project_names=self.hide_project_names)
 
         agent = agents.get(raw.pane_id) if agents else None
         return Signals(
@@ -151,6 +160,7 @@ class SignalTracker:
             content_hash=digest,
             changed_at=changed_at,
             project=project,
+            location=location,
             private=private,
             agent=agent,
         )
