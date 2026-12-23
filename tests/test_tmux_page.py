@@ -43,6 +43,13 @@ def test_tmux_page_has_ui_controls():
         assert needle in raw, f"missing {needle!r}"
 
 
+def test_tmux_page_shows_tmux_ids_and_window_title_separator():
+    raw = _html()
+    assert "tmux_id" in raw
+    assert " · " in raw
+    assert "index + ' · ' + name" in raw
+
+
 def test_tmux_page_never_assigns_html_with_api_data():
     raw = _html()
     # Only an empty-string reset (innerHTML = '') is allowed.
