@@ -141,6 +141,7 @@
   .pane-main > .dot { margin-top: 3px; }
   .pane-body { min-width: 0; flex: 1; }
   .pane-phrase-row { display: flex; align-items: baseline; gap: 6px; }
+  .pane-tmux-id { display: inline-block; font-family: inherit; font-size: 11px; font-weight: 700; color: var(--accent); border: 1px solid rgba(200,184,138,.45); border-radius: 4px; padding: 0 5px; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
   .pane-phrase { font-size: 12px; color: var(--text); overflow-wrap: anywhere; }
   .pane-phrase.private-text, .dialog-phrase.private-text { color: var(--muted); font-style: italic; }
   .phrase-warn { color: var(--amber); cursor: help; font-size: 12px; flex: 0 0 auto; }
@@ -172,7 +173,9 @@
   }
   .dialog:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
   .dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .dialog-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
   .dialog-title { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .7px; }
+  .dialog-pane-id { display: inline-block; font-family: inherit; font-size: 11px; font-weight: 700; color: var(--accent); border: 1px solid rgba(200,184,138,.45); border-radius: 4px; padding: 0 5px; font-variant-numeric: tabular-nums; }
   .dialog-close { background: transparent; border: 0; border-radius: 4px; color: var(--muted); font: inherit; font-size: 18px; line-height: 1; padding: 1px 6px; cursor: pointer; flex: 0 0 auto; }
   .dialog-close:hover { color: var(--text); background: var(--bg3); }
   .dialog-close:focus-visible, .dialog-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -232,7 +235,10 @@
 <div class="dialog-backdrop" id="dialog-backdrop" hidden>
   <div class="dialog" id="pane-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1">
     <div class="dialog-head">
-      <h2 class="dialog-title" id="dialog-title">Detalle del pane</h2>
+      <div class="dialog-title-wrap">
+        <h2 class="dialog-title" id="dialog-title">Detalle del pane</h2>
+        <span class="dialog-pane-id" id="dialog-tmux-id"></span>
+      </div>
       <button type="button" class="dialog-close" id="dialog-close" aria-label="Cerrar detalle">×</button>
     </div>
     <div class="dialog-body" id="dialog-body"></div>
@@ -388,7 +394,17 @@
     return 'sin frase todavía';
   }
 
-  function renderPane(pane) {
+  function paneTmuxId(pane, winIndex) {
+    if (pane && pane.tmux_id !== undefined && pane.tmux_id !== null && String(pane.tmux_id).trim()) {
+      return String(pane.tmux_id);
+    }
+    if (winIndex !== undefined && winIndex !== null && String(winIndex).trim()) {
+      return String(winIndex);
+    }
+    return '—';
+  }
+
+  function renderPane(pane, winIndex) {
     var key = pane && pane.key ? String(pane.key) : '';
     var priv = !!(pane && pane.private === true);
     var light = normalizeLight(pane ? pane.light : 'gris');
@@ -402,6 +418,7 @@
     main.appendChild(dot(light));
 
     var body = el('div', 'pane-body');
+    body.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, winIndex)));
     var phraseRow = el('div', 'pane-phrase-row');
     var phrase = el('span', 'pane-phrase' + (priv ? ' private-text' : ''), panePhraseText(pane));
     phraseRow.appendChild(phrase);
@@ -451,7 +468,7 @@
     head.appendChild(dot(light));
     var index = win && win.index !== undefined && win.index !== null ? String(win.index) : '—';
     var name = win && win.name ? String(win.name) : '';
-    head.appendChild(el('span', 'window-title', index + ': ' + name));
+    head.appendChild(el('span', 'window-title', index + ' · ' + name));
     head.appendChild(el('span', 'window-light-lbl', LIGHT_LABELS[light]));
     card.appendChild(head);
 
@@ -469,7 +486,7 @@
 
     var list = el('div', 'panes');
     panes.forEach(function (pane) {
-      list.appendChild(renderPane(pane));
+      list.appendChild(renderPane(pane, win ? win.index : null));
     });
     card.appendChild(list);
     return card;
@@ -575,7 +592,7 @@
     });
   }
 
-  function findPane(key) {
+  function findPaneEntry(key) {
     if (!lastDoc || !Array.isArray(lastDoc.hosts)) return null;
     var hosts = lastDoc.hosts;
     for (var i = 0; i < hosts.length; i++) {
@@ -585,12 +602,19 @@
         for (var k = 0; k < windows.length; k++) {
           var panes = windows[k] && Array.isArray(windows[k].panes) ? windows[k].panes : [];
           for (var m = 0; m < panes.length; m++) {
-            if (panes[m] && String(panes[m].key) === String(key)) return panes[m];
+            if (panes[m] && String(panes[m].key) === String(key)) {
+              return { pane: panes[m], win: windows[k] };
+            }
           }
         }
       }
     }
     return null;
+  }
+
+  function findPane(key) {
+    var entry = findPaneEntry(key);
+    return entry ? entry.pane : null;
   }
 
   function copyPhraseText(pane) {
@@ -704,12 +728,16 @@
     body.textContent = '';
 
     var key = dialogState.key;
-    var pane = findPane(key);
+    var entry = findPaneEntry(key);
+    var pane = entry ? entry.pane : null;
+    var idNode = document.getElementById('dialog-tmux-id');
     if (!pane) {
+      if (idNode) idNode.textContent = '—';
       body.appendChild(el('div', 'dialog-missing', 'el pane ya no existe'));
       if (activeInBody) dialogEl.focus();
       return;
     }
+    if (idNode) idNode.textContent = paneTmuxId(pane, entry.win ? entry.win.index : null);
 
     var priv = pane.private === true;
     var light = normalizeLight(pane.light);
