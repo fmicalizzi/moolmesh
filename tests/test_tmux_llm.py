@@ -3,8 +3,9 @@ import json
 import socket
 import pytest
 
-from hub.tmux.llm import (LLMServer, LLMUnavailable, QwenClient, fallback_summary,
-                          phrase_for_pane, read_key, summary_for_window)
+from hub.tmux.llm import (KIND_HINTS, LLMServer, LLMUnavailable, QwenClient,
+                          fallback_summary, pane_kind, phrase_for_pane,
+                          read_key, summary_for_window)
 
 
 def _server(name="s1", url="http://fake.local/v1", model="qwen",
@@ -216,6 +217,102 @@ def test_phrase_for_pane_truncates_phrase_to_120():
     fake = _FakeLLM([json.dumps({"frase": long_phrase, "semaforo": "ambar"})])
     ph = phrase_for_pane(fake, "ctx", "QUIETO")
     assert len(ph.text) == 120 and ph.light == "ambar"
+
+
+@pytest.mark.parametrize("command,title,expected", [
+    ("htop", "", "monitor"),
+    ("btop", "", "monitor"),
+    ("top", "", "monitor"),
+    ("nvtop", "", "monitor"),
+    ("glances", "", "monitor"),
+    ("atop", "", "monitor"),
+    ("sensors", "", "monitor"),
+    ("nvidia-smi", "", "monitor"),
+    ("watch", "", "monitor"),
+    ("tail", "", "logs"),
+    ("journalctl", "", "logs"),
+    ("less", "", "logs"),
+    ("lnav", "", "logs"),
+    ("pytest", "", "tests"),
+    ("tox", "", "tests"),
+    ("nox", "", "tests"),
+    ("go test ./...", "", "tests"),
+    ("cargo", "", "tests"),
+    ("npm", "", "tests"),
+    ("yarn", "", "tests"),
+    ("pnpm", "", "tests"),
+    ("make", "", "tests"),
+    ("node", "npm test", "tests"),
+    ("python3", "running tests", "tests"),
+    ("claude", "", "agente"),
+    ("opencode", "", "agente"),
+    ("codex", "", "agente"),
+    ("qwen", "", "agente"),
+    ("gemini", "", "agente"),
+    ("cursor-agent", "", "agente"),
+    ("pi", "", "agente"),
+    ("bash", "", "shell"),
+    ("zsh", "", "shell"),
+    ("sh", "", "shell"),
+    ("fish", "", "shell"),
+    ("dash", "", "shell"),
+    ("vim", "", "editor"),
+    ("nvim", "", "editor"),
+    ("nano", "", "editor"),
+    ("emacs", "", "editor"),
+    ("hx", "", "editor"),
+    ("python3", "", "otro"),
+    ("", "", "otro"),
+])
+def test_pane_kind_families(command, title, expected):
+    assert pane_kind(command, title) == expected
+
+
+def test_pane_kind_ignores_path_prefix_and_case():
+    assert pane_kind("/usr/bin/htop", "") == "monitor"
+    assert pane_kind("CLAUDE", "") == "agente"
+    assert pane_kind("pytest", "TEST suite") == "tests"
+
+
+def test_phrase_for_pane_user_includes_kind_hint():
+    fake = _FakeLLM([json.dumps({"frase": "CPU 87 %", "semaforo": "verde",
+                                 "detalle": "load 2.1"})])
+    ph = phrase_for_pane(fake, "pantalla", "estado=ACTIVO", kind="monitor")
+    assert ph.detail == "load 2.1"
+    _system, user, _ = fake.calls[0]
+    assert "Tipo de pane: monitor" in user
+    assert f"Pista: {KIND_HINTS['monitor']}" in user
+    assert "estado=ACTIVO" in user and "pantalla" in user
+
+    fake = _FakeLLM([json.dumps({"frase": "falló", "semaforo": "rojo"})])
+    phrase_for_pane(fake, "ctx", "estado=ERROR luz=rojo", kind="shell")
+    assert f"Pista: {KIND_HINTS['error']}" in fake.calls[0][1]
+
+
+def test_phrase_for_pane_detail_is_optional_and_truncated_to_300():
+    fake = _FakeLLM([json.dumps({"frase": "ok", "semaforo": "verde"})])
+    assert phrase_for_pane(fake, "ctx", "x").detail == ""
+
+    long_detail = "d" * 400
+    fake = _FakeLLM([json.dumps({"frase": "ok", "semaforo": "verde",
+                                 "detalle": long_detail})])
+    ph = phrase_for_pane(fake, "ctx", "x")
+    assert len(ph.detail) == 300 and ph.detail == "d" * 300
+
+
+def test_phrase_for_pane_redacts_secret_from_phrase_detail_and_reason():
+    token = "ghp_" + "a" * 24
+    raw = json.dumps({
+        "frase": f"token {token}",
+        "detalle": f"usa {token} en el comando",
+        "semaforo": "ambar",
+        "motivo": f"vio {token}",
+    })
+    fake = _FakeLLM([raw])
+    ph = phrase_for_pane(fake, "ctx", "QUIETO")
+    assert token not in ph.text and "[REDACTADO]" in ph.text
+    assert token not in ph.detail and "[REDACTADO]" in ph.detail
+    assert token not in ph.reason and "[REDACTADO]" in ph.reason
 
 
 def test_summary_for_window_and_fallback():

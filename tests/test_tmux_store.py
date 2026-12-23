@@ -17,10 +17,11 @@ def _raw(pid="%1", host="devbox", session="lab", widx=0, pidx=0,
 
 
 def _sig(state=STATE_ACTIVE, light=LIGHT_GREEN, reasons=None, changed_at=1000.0,
-         hash_="h", project="widget-services", private=False, agent=None):
+         hash_="h", project="widget-services", private=False, agent=None,
+         location=""):
     return Signals(state=state, light=light, reasons=reasons or ["trabajando"],
                    content_hash=hash_, changed_at=changed_at, project=project,
-                   private=private, agent=agent)
+                   location=location, private=private, agent=agent)
 
 
 def test_default_path_is_evaluated_at_construction(tmp_path, monkeypatch):
@@ -37,10 +38,12 @@ def test_save_load_views_hosts_agent_and_phrase(tmp_path):
     store = TmuxStore(db)
     link = AgentLink("claude", "sess-1", "acme", "busy")
     host = HostStatus("devbox", True, "ok", "", scanned_at=999.0)
-    store.save_sweep([host], [(_raw(), _sig(agent=link))], now=1000.0)
+    store.save_sweep(
+        [host], [(_raw(), _sig(agent=link, location="proyecto acme"))],
+        now=1000.0)
     store.save_phrase("devbox/%1", Phrase(
         text="revisando", light=LIGHT_AMBER, reason="duda", generated_at=1010.0,
-        server="mac", content_hash="h", error=""))
+        server="mac", content_hash="h", error="", detail="87 % CPU, 2 tests"))
     store.save_summary("devbox/lab/@1", Phrase(
         text="resumen", generated_at=1011.0, server="mac", error="boom"))
     store.close()
@@ -59,10 +62,13 @@ def test_save_load_views_hosts_agent_and_phrase(tmp_path):
         assert view.signals.light == LIGHT_GREEN
         assert view.signals.reasons == ["trabajando"]
         assert view.signals.agent == link
+        assert view.signals.location == "proyecto acme"
         assert view.phrase is not None and view.phrase.text == "revisando"
         assert view.phrase.light == LIGHT_AMBER and view.phrase.reason == "duda"
+        assert view.phrase.detail == "87 % CPU, 2 tests"
         phrases = store.load_phrases()
         assert phrases["devbox/%1"].content_hash == "h"
+        assert phrases["devbox/%1"].detail == "87 % CPU, 2 tests"
         summaries = store.load_summaries()
         assert summaries["devbox/lab/@1"].text == "resumen"
         assert summaries["devbox/lab/@1"].error == "boom"
@@ -168,3 +174,124 @@ def test_db_file_is_owner_only(tmp_path):
     store = TmuxStore(tmp_path / "tmux.db")
     store.close()
     assert stat.S_IMODE((tmp_path / "tmux.db").stat().st_mode) == 0o600
+
+
+_OLD_SCHEMA = """
+CREATE TABLE IF NOT EXISTS hosts (
+    host TEXT PRIMARY KEY,
+    local INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    error TEXT NOT NULL,
+    scanned_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS panes (
+    key TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    session TEXT NOT NULL,
+    window_index INTEGER NOT NULL,
+    window_name TEXT NOT NULL,
+    window_id TEXT NOT NULL,
+    pane_id TEXT NOT NULL,
+    pane_index INTEGER NOT NULL,
+    pid INTEGER NOT NULL,
+    command TEXT NOT NULL,
+    path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    active INTEGER NOT NULL,
+    dead INTEGER NOT NULL,
+    window_activity INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    light TEXT NOT NULL,
+    reasons_json TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    changed_at REAL NOT NULL,
+    project TEXT NOT NULL,
+    private INTEGER NOT NULL,
+    agent_json TEXT,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS phrases (
+    key TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    light TEXT,
+    reason TEXT NOT NULL,
+    generated_at REAL NOT NULL,
+    server TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    error TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS summaries (
+    key TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    generated_at REAL NOT NULL,
+    server TEXT NOT NULL,
+    error TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    key TEXT NOT NULL,
+    state TEXT NOT NULL,
+    light TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_history_ts ON history(ts);
+"""
+
+
+def test_old_database_gains_new_columns_and_keeps_rows(tmp_path):
+    import sqlite3
+    db = tmp_path / "tmux.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(_OLD_SCHEMA)
+    conn.execute(
+        "INSERT INTO hosts (host, local, status, error, scanned_at) "
+        "VALUES ('devbox', 1, 'ok', '', 999.0)")
+    conn.execute(
+        """INSERT INTO panes (key, host, session, window_index, window_name,
+               window_id, pane_id, pane_index, pid, command, path, title,
+               active, dead, window_activity, width, height, state, light,
+               reasons_json, content_hash, changed_at, project, private,
+               agent_json, updated_at)
+           VALUES ('devbox/%1', 'devbox', 'lab', 0, 'w', '@1', '%1', 0, 100,
+                   'claude', '/tmp/acme', 't', 1, 0, 1000, 80, 24, 'QUIETO',
+                   'ambar', '["terminó"]', 'h', 1000.0, 'acme', 0, NULL,
+                   1100.0)""")
+    conn.execute(
+        """INSERT INTO phrases (key, text, light, reason, generated_at,
+               server, content_hash, error)
+           VALUES ('devbox/%1', 'vieja frase', 'ambar', 'ok', 1010.0, 'mac',
+                   'h', '')""")
+    conn.commit()
+    conn.close()
+
+    store = TmuxStore(db)
+    try:
+        panes_cols = {r[1] for r in store._conn.execute("PRAGMA table_info(panes)")}
+        phrases_cols = {r[1] for r in store._conn.execute(
+            "PRAGMA table_info(phrases)")}
+        assert "location" in panes_cols and "detail" in phrases_cols
+        hosts, views = store.load_views()
+        assert [h.host for h in hosts] == ["devbox"]
+        assert len(views) == 1
+        assert views[0].raw.key == "devbox/%1"
+        assert views[0].signals.location == ""
+        assert views[0].phrase.text == "vieja frase"
+        assert views[0].phrase.detail == ""
+        assert store.load_phrases()["devbox/%1"].text == "vieja frase"
+    finally:
+        store.close()
+
+    store = TmuxStore(db)
+    try:
+        store.save_sweep(
+            [HostStatus("devbox", True, "ok", "", scanned_at=1.0)],
+            [(_raw(), _sig(location="home"))], now=20.0)
+        store.save_phrase("devbox/%1", Phrase(
+            "nueva", generated_at=21.0, detail="detalle nuevo"))
+        _, views = store.load_views()
+        assert views[0].signals.location == "home"
+        assert views[0].phrase.detail == "detalle nuevo"
+    finally:
+        store.close()

@@ -22,6 +22,7 @@ from hub.log import get as get_logger
 from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY, LIGHT_RED,
                             LIGHTS, STATE_ACTIVE, STATE_DEAD, STATE_ERROR,
                             STATE_IDLE, STATE_STUCK, STATE_WAITING, Phrase)
+from hub.tmux.redact import redact
 
 _log = get_logger("TmuxLLM")
 
@@ -223,16 +224,64 @@ class QwenClient:
         return {"servers": servers, "requests_per_min": self.requests_per_min()}
 
 
+_MONITOR_COMMANDS = {"htop", "btop", "top", "nvtop", "glances", "atop",
+                     "sensors", "nvidia-smi", "watch"}
+_LOG_COMMANDS = {"tail", "journalctl", "less", "lnav"}
+_TEST_COMMANDS = {"pytest", "tox", "nox", "cargo", "make", "npm", "yarn",
+                  "pnpm"}
+_AGENT_COMMANDS = {"claude", "opencode", "codex", "qwen", "gemini",
+                   "cursor-agent", "pi"}
+_SHELL_COMMANDS = {"bash", "zsh", "sh", "fish", "dash"}
+_EDITOR_COMMANDS = {"vim", "nvim", "nano", "emacs", "hx"}
+
+KIND_HINTS: dict[str, str] = {
+    "monitor": "di % de CPU, carga, temperatura y memoria que se ven, y el proceso que más consume",
+    "tests": "cuántos pasaron/fallaron/omitidos",
+    "agente": "en qué tarea está y cuál fue su último paso",
+    "shell": "el último comando y su resultado; si está inactiva, dónde está parada (usa la ubicación)",
+    "logs": "la última línea relevante o el último error",
+    "editor": "el archivo abierto y lo más relevante que se ve",
+    "error": "el mensaje de error corto",
+    "otro": "lo más importante que se ve",
+}
+
+
+def pane_kind(command: str, title: str) -> str:
+    """Classify a pane into a prompt kind from its command and title."""
+    tokens = (command or "").strip().lower().split()
+    base = tokens[0].rsplit("/", 1)[-1] if tokens else ""
+    if base in _MONITOR_COMMANDS:
+        return "monitor"
+    if base in _LOG_COMMANDS:
+        return "logs"
+    if base == "go" and "test" in tokens[1:]:
+        return "tests"
+    if base in _TEST_COMMANDS or "test" in (title or "").lower():
+        return "tests"
+    if base in _AGENT_COMMANDS:
+        return "agente"
+    if base in _SHELL_COMMANDS:
+        return "shell"
+    if base in _EDITOR_COMMANDS:
+        return "editor"
+    return "otro"
+
+
 SYSTEM_PANE = (
     "Recibís la pantalla de un pane de tmux. Respondé SOLO un objeto JSON "
-    'con la forma {"frase": "...", "semaforo": "verde|ambar|rojo|gris", '
-    '"motivo": "..."}, sin texto adicional ni bloque de código. '
-    "La frase, en español, debe tener como máximo 120 caracteres y decir qué "
-    "está pasando (por ejemplo: \"Claude corre la suite de tests de moolmesh\", "
-    "\"espera permiso para ejecutar git push\"). No copies secretos, claves, "
-    "tokens ni rutas largas. Usá semaforo \"rojo\" si necesita al usuario "
-    "(permiso, pregunta o error), \"ambar\" si terminó y espera instrucción, "
-    "\"verde\" si trabaja normalmente y \"gris\" si está inactivo."
+    'con la forma {"frase": "...", "detalle": "...", "semaforo": '
+    '"verde|ambar|rojo|gris", "motivo": "..."}, sin texto adicional ni '
+    "bloque de código. La frase, en español, tiene como máximo 120 "
+    "caracteres y dice el dato concreto más importante del momento, nunca "
+    'una frase genérica como "monitorea el sistema". El detalle, en '
+    "español, tiene como máximo 300 caracteres y resume los datos concretos "
+    "que se ven: números, nombres de tests, último comando. No copies "
+    "secretos, claves, tokens ni rutas largas. Usá semaforo \"rojo\" si "
+    "necesita al usuario (permiso, pregunta o error), \"ambar\" si terminó y "
+    "espera instrucción, \"verde\" si trabaja normalmente y \"gris\" si está "
+    "inactivo. Ejemplos de buenas frases: \"CPU 87 %, htop: python usa 42 % "
+    "de memoria\", \"pytest: 118 pasaron, 2 fallaron\", \"claude completó 3 "
+    "pasos y espera permiso\"."
 )
 
 SYSTEM_SUMMARY = (
@@ -260,7 +309,7 @@ def _first_json_object(text: str) -> dict[str, Any] | None:
         idx = start + 1
 
 
-def _validated_phrase(raw: str) -> tuple[str, str, str] | None:
+def _validated_phrase(raw: str) -> tuple[str, str, str, str] | None:
     obj = _first_json_object(raw)
     if obj is None:
         return None
@@ -274,19 +323,28 @@ def _validated_phrase(raw: str) -> tuple[str, str, str] | None:
     motivo = obj.get("motivo", "")
     if not isinstance(motivo, str):
         motivo = str(motivo)
-    return frase[:120], light, motivo.strip()
+    detalle = obj.get("detalle", "")
+    if detalle is None:
+        detalle = ""
+    elif not isinstance(detalle, str):
+        detalle = str(detalle)
+    return frase, light, motivo.strip(), detalle.strip()
 
 
 def phrase_for_pane(client: QwenClient, context_text: str,
-                    signals_summary: str) -> Phrase:
+                    signals_summary: str, kind: str = "otro") -> Phrase:
     """Ask the LLM for the phrase and light of one pane (one retry)."""
-    user = f"Señales: {signals_summary}\n\nPantalla del pane:\n{context_text}"
+    hint_kind = "error" if "error" in (signals_summary or "").lower() else kind
+    hint = KIND_HINTS.get(hint_kind, KIND_HINTS["otro"])
+    user = (f"Tipo de pane: {kind}. Pista: {hint}\n"
+            f"Señales: {signals_summary}\n\nPantalla del pane:\n{context_text}")
     for _attempt in range(2):
         raw, server = client.complete(SYSTEM_PANE, user)
         parsed = _validated_phrase(raw)
         if parsed is not None:
-            text, light, motivo = parsed
-            return Phrase(text=text, light=light, reason=motivo,
+            text, light, motivo, detalle = parsed
+            return Phrase(text=redact(text)[:120], light=light,
+                          reason=redact(motivo), detail=redact(detalle)[:300],
                           generated_at=time.time(), server=server)
     return Phrase(text="", error="respuesta inválida del LLM")
 

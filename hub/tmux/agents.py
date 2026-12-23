@@ -101,3 +101,34 @@ def last_messages(session_id: str, db_path: Path, max_chars: int = 3000) -> str:
             conn.close()
     joined = "\n".join(reversed(texts))
     return joined[-max_chars:]
+
+
+def session_counts(session_id: str, db_path: Path) -> tuple[int, int]:
+    """Count a session's events and its tool events, read-only.
+
+    Returns ``(events, tool_events)``; ``(0, 0)`` when the session id or the
+    database is missing or unreadable.
+    """
+    db = Path(db_path)
+    if not session_id or not db.exists():
+        return (0, 0)
+    conn = None
+    try:
+        conn = connect_ro(db)
+        row = conn.execute(
+            """SELECT COUNT(*),
+                      SUM(CASE WHEN tool_name IS NOT NULL
+                                AND TRIM(tool_name) != ''
+                               THEN 1 ELSE 0 END)
+               FROM events WHERE session_id = ?""",
+            (session_id,),
+        ).fetchone()
+    except (sqlite3.Error, OSError) as exc:
+        log.debug("no pude contar eventos de %s: %s", session_id, exc)
+        return (0, 0)
+    finally:
+        if conn is not None:
+            conn.close()
+    if not row:
+        return (0, 0)
+    return (int(row[0] or 0), int(row[1] or 0))

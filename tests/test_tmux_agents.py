@@ -3,7 +3,7 @@ import json
 import time
 
 from hub.cache.event_store import EventStore
-from hub.tmux.agents import last_messages, load_claude_sessions
+from hub.tmux.agents import last_messages, load_claude_sessions, session_counts
 
 
 def _write(path, data):
@@ -91,3 +91,31 @@ def test_last_messages_missing_db_and_broken_db(tmp_path):
     broken = tmp_path / "broken.db"
     broken.write_text("not a sqlite database", encoding="utf-8")
     assert last_messages("s1", broken) == ""
+
+
+def test_session_counts_counts_events_and_tool_events(tmp_path):
+    db = tmp_path / "events.db"
+    store = EventStore(db_path=db)
+    try:
+        for i, (sid, tool) in enumerate([
+                ("s1", None), ("s1", ""), ("s1", "Bash"), ("s1", "Read"),
+                ("other", "Bash")]):
+            store.store({
+                "provider": "claude", "project": "widget-services",
+                "event_type": "assistant",
+                "timestamp": f"2026-01-01T00:00:0{i}Z",
+                "session_id": sid, "summary": f"event {i}",
+                "tool_name": tool,
+            })
+    finally:
+        store.close()
+    assert session_counts("s1", db) == (4, 2)
+    assert session_counts("missing", db) == (0, 0)
+    assert session_counts("s1", tmp_path / "absent.db") == (0, 0)
+
+
+def test_session_counts_broken_db_is_zero(tmp_path):
+    broken = tmp_path / "broken.db"
+    broken.write_text("not a sqlite database", encoding="utf-8")
+    assert session_counts("s1", broken) == (0, 0)
+    assert session_counts("", tmp_path / "events.db") == (0, 0)
