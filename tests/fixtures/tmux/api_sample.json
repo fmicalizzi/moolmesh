@@ -43,6 +43,12 @@
        "light": "rojo",
        "summary": "acme: Claude espera permiso; la shell está libre",
        "summary_age_s": 20,
+       "last_activity": {
+        "key": "devbox/%1",
+        "command": "claude",
+        "changed_ago_s": 25,
+        "phrase": "Claude espera permiso para ejecutar git push en acme"
+       },
        "panes": [
         {
          "key": "devbox/%1",
@@ -50,6 +56,8 @@
          "index": 0,
          "command": "claude",
          "project": "acme",
+         "location": "proyecto acme",
+         "detail": "git push origin main pendiente de aprobación; 3 commits locales sin subir",
          "state": "ESPERA",
          "light": "rojo",
          "reasons": [
@@ -74,6 +82,8 @@
          "index": 1,
          "command": "bash",
          "project": "acme",
+         "location": "proyecto acme",
+         "detail": "",
          "state": "QUIETO",
          "light": "gris",
          "reasons": [],
@@ -93,6 +103,12 @@
        "light": "rojo",
        "summary": "globex: tests en curso y un build roto",
        "summary_age_s": 45,
+       "last_activity": {
+        "key": "devbox/%3",
+        "command": "opencode",
+        "changed_ago_s": 5,
+        "phrase": "OpenCode corre la suite de tests de globex"
+       },
        "panes": [
         {
          "key": "devbox/%3",
@@ -100,6 +116,8 @@
          "index": 0,
          "command": "opencode",
          "project": "globex",
+         "location": "proyecto globex",
+         "detail": "pytest: 412 pasaron, 0 fallaron, 3 omitidos hasta ahora; corriendo tests/test_api.py",
          "state": "ACTIVO",
          "light": "verde",
          "reasons": [
@@ -118,6 +136,8 @@
          "index": 1,
          "command": "bash",
          "project": "globex",
+         "location": "proyecto globex",
+         "detail": "ImportError: cannot import name 'Client' from 'globex.api'",
          "state": "ERROR",
          "light": "rojo",
          "reasons": [
@@ -139,6 +159,12 @@
        "light": "ambar",
        "summary": "",
        "summary_age_s": null,
+       "last_activity": {
+        "key": "devbox/%6",
+        "command": "bash",
+        "changed_ago_s": 300,
+        "phrase": "oculto por privacidad"
+       },
        "panes": [
         {
          "key": "devbox/%5",
@@ -146,6 +172,8 @@
          "index": 0,
          "command": "tail",
          "project": "widget-services",
+         "location": "proyecto widget-services",
+         "detail": "",
          "state": "QUIETO",
          "light": "ambar",
          "reasons": [
@@ -164,6 +192,8 @@
          "index": 1,
          "command": "bash",
          "project": "",
+         "location": "",
+         "detail": "",
          "state": "QUIETO",
          "light": "gris",
          "reasons": [

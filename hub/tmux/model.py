@@ -110,6 +110,7 @@ class Signals:
     content_hash: str = ""
     changed_at: float = 0.0   # epoch seconds of the last screen change
     project: str = ""         # folder name of the pane's path (masked under hide_project_names)
+    location: str = ""        # readable place the pane stands in: "raíz del sistema", "home", "proyecto acme", "/tmp"
     private: bool = False     # path falls in a privacy-denylisted project: no content goes anywhere
     agent: AgentLink | None = None
 
@@ -124,6 +125,7 @@ class Phrase:
     server: str = ""          # "mac" / "xeon32" / "" when built without an LLM
     content_hash: str = ""    # the pane content hash the phrase was made from
     error: str = ""           # last error while refreshing it (the old text is kept)
+    detail: str = ""          # concrete data behind the phrase, at most ~300 characters (popover)
 
 
 @dataclass
@@ -166,8 +168,10 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
          "hosts": [{"host", "local", "status", "error", "scanned_at",
                     "sessions": [{"name", "windows": [{
                         "index", "name", "id", "light", "summary",
-                        "summary_age_s", "panes": [{
+                        "summary_age_s", "last_activity": null | {"key",
+                        "command", "changed_ago_s", "phrase"}, "panes": [{
                             "key", "pane_id", "index", "command", "project",
+                            "location", "detail",
                             "state", "light", "reasons", "changed_ago_s",
                             "phrase", "phrase_age_s", "phrase_error",
                             "private", "agent": null | {"provider",
@@ -189,10 +193,12 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
         windows = sessions.setdefault(raw.session, {})
         win = windows.setdefault(raw.window_id, {
             "index": raw.window_index, "name": raw.window_name, "id": raw.window_id,
-            "light": LIGHT_GREY, "summary": "", "summary_age_s": None, "panes": []})
+            "light": LIGHT_GREY, "summary": "", "summary_age_s": None,
+            "last_activity": None, "panes": []})
         win["panes"].append({
             "key": raw.key, "pane_id": raw.pane_id, "index": raw.pane_index,
-            "command": raw.command, "project": sig.project, "state": sig.state,
+            "command": raw.command, "project": sig.project, "location": sig.location,
+            "detail": ph.detail if ph else "", "state": sig.state,
             "light": light, "reasons": list(sig.reasons),
             "changed_ago_s": _age(now, sig.changed_at),
             "phrase": ph.text if ph else "",
@@ -206,6 +212,13 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
             wins = sorted(windows.values(), key=lambda w: w["index"])
             for w in wins:
                 w["light"] = worst([p["light"] for p in w["panes"]])
+                # The pane that changed most recently, and what it last said.
+                recent = [p for p in w["panes"] if p["changed_ago_s"] is not None]
+                if recent:
+                    last = min(recent, key=lambda p: p["changed_ago_s"])
+                    w["last_activity"] = {"key": last["key"], "command": last["command"],
+                                          "changed_ago_s": last["changed_ago_s"],
+                                          "phrase": last["phrase"]}
                 summ = summaries.get(f"{hs.host}/{sname}/{w['id']}")
                 if summ:
                     w["summary"] = summ.text
