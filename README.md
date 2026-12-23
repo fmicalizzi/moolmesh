@@ -669,6 +669,8 @@ All tools are read-only.
 | **GitHub** | |
 | `get_board_issues` | A repo's issues by label, assignee and age, with opened/closed counts per local day |
 | `get_snapshot` | The versioned snapshot of `mool snapshot export` ([`docs/schema/snapshot.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/snapshot.v1.md)) |
+| **Tmux** | |
+| `get_tmux_overview` | Latest tmux observer snapshot from `tmux.db` (lights, phrases and summaries per host/session/window/pane; `only_attention` keeps red/amber); never collects tmux, calls an LLM or includes screen text |
 
 Resources: `hub://schema` (database schema), `hub://projects` (project list with stats).
 

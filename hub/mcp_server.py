@@ -17,9 +17,10 @@ import logging
 import os
 import sqlite3
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 # Default ``tz`` of the portfolio: the ``[user] timezone`` zone (#81).
 from hub.adapters.codex_adapter import dir_extra_sql
@@ -31,6 +32,7 @@ _log = logging.getLogger("hub.mcp_server")
 EVENTS_DB = os.path.expanduser("~/.moolmesh/events.db")
 GITHUB_DB = os.path.expanduser("~/.moolmesh/github.db")
 WORKSPACE_DB = os.path.expanduser("~/.moolmesh/workspace.db")
+TMUX_DB = os.path.expanduser("~/.moolmesh/tmux.db")
 
 
 # ── Helpers ─────────────────────────────────────────────────────────
@@ -1954,6 +1956,82 @@ def _get_delivery_candidates(db_path: str, limit: int = 100) -> list[dict[str, A
     return out
 
 
+def _get_tmux_overview(db_path: str | Path, only_attention: bool = False,
+                       now: float | None = None) -> dict[str, Any]:
+    """``/api/tmux`` overview from the stored snapshot in ``tmux.db``.
+
+    Read-only: it neither collects tmux nor calls any LLM, and never includes
+    screen text. When the database does not exist it returns the no-data note
+    without creating the file (or its parent directory). ``only_attention``
+    keeps only red/amber panes and prunes windows/sessions left empty; hosts
+    stay. ``now`` is injectable for tests (default: current time).
+    """
+    from hub.tmux.model import LIGHTS, LIGHT_AMBER, LIGHT_RED, api_document
+    from hub.tmux.store import TmuxStore
+
+    path = Path(db_path)
+    counts = {light: 0 for light in LIGHTS}
+    if not path.exists():
+        return {
+            "version": 1,
+            "hosts": [],
+            "counts": counts,
+            "note": ("tmux observer has no data yet: enable [tmux] in "
+                     "config.toml or run mool tmux serve"),
+        }
+
+    store = None
+    try:
+        store = TmuxStore(path)
+        hosts, views = store.load_views()
+        summaries = store.load_summaries()
+    except (sqlite3.Error, OSError) as exc:
+        _log.warning("could not read tmux.db at %s: %s", path, exc,
+                     exc_info=True)
+        return {
+            "version": 1,
+            "hosts": [],
+            "counts": counts,
+            "error": "tmux observer database is unreadable",
+        }
+    finally:
+        if store is not None:
+            try:
+                store.close()
+            except sqlite3.Error:
+                _log.debug("could not close tmux.db at %s", path,
+                           exc_info=True)
+
+    document = api_document(
+        hosts, views, summaries,
+        {"servers": [], "queue": 0, "requests_per_min": 0},
+        time.time() if now is None else float(now),
+    )
+    if not only_attention:
+        return document
+
+    kept_counts = {light: 0 for light in LIGHTS}
+    kept_hosts = []
+    for host in document.get("hosts", []):
+        kept_sessions = []
+        for session in host.get("sessions", []):
+            kept_windows = []
+            for window in session.get("windows", []):
+                panes = [pane for pane in window.get("panes", [])
+                         if pane.get("light") in (LIGHT_RED, LIGHT_AMBER)]
+                if not panes:
+                    continue
+                for pane in panes:
+                    light = pane.get("light")
+                    if light in kept_counts:
+                        kept_counts[light] += 1
+                kept_windows.append({**window, "panes": panes})
+            if kept_windows:
+                kept_sessions.append({**session, "windows": kept_windows})
+        kept_hosts.append({**host, "sessions": kept_sessions})
+    return {**document, "hosts": kept_hosts, "counts": kept_counts}
+
+
 # ── MCP layer (guarded — only loads when mcp SDK is available) ──────
 
 _mcp_import_error: ImportError | None = None
@@ -2482,6 +2560,24 @@ if _mcp is not None:
         """
         return _get_snapshot(GITHUB_DB, repo, since, until,
                              allow_incomplete=allow_incomplete)
+
+    @_mcp.tool()
+    def get_tmux_overview(only_attention: bool = False) -> Dict[str, Any]:
+        """Read-only overview of the tmux observer's latest snapshot.
+
+        Returns the /api/tmux document: hosts → sessions → windows → panes,
+        each pane with its traffic light, programmatic signals (command, state,
+        project, agent link, ages), LLM phrase and window summary, plus counts.
+        With only_attention=True only red and amber panes remain (and the
+        windows and sessions that still have one; hosts stay). Reads tmux.db
+        without collecting tmux or calling an LLM; screen text is never
+        included.
+        """
+        result = _get_tmux_overview(TMUX_DB, only_attention)
+        stale = _staleness()
+        if stale is not None:
+            return {**result, "stale_server": stale}
+        return result
 
 if __name__ == "__main__":
     if _mcp is None:
