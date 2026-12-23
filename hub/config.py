@@ -197,6 +197,20 @@ class HubConfig:
     contributor_aliases: dict[str, str] = field(default_factory=dict)
     # Logins extra que cuentan como bot (además de dependabot, *[bot], app/*).
     bot_logins: list[str] = field(default_factory=list)
+    # --- [tmux] (opt-in tmux observer) ---
+    tmux_enabled: bool = False
+    tmux_hosts: list[str] = field(default_factory=list)
+    tmux_local_interval: float = 5.0
+    tmux_remote_interval: float = 15.0
+    tmux_capture_lines: int = 300
+    tmux_max_chars: int = 6000
+    tmux_agent_max_chars: int = 3000
+    tmux_max_per_server: int = 2
+    tmux_history_days: int = 7
+    tmux_denylist_file: str = "~/.moolmesh/privacy-denylist.txt"
+    tmux_dashboard_url: str = ""
+    tmux_ssh_options: list[str] = field(default_factory=list)
+    tmux_llm_servers: list[dict[str, str]] = field(default_factory=list)
 
     # --- Vista efectiva cliente/exclusiones (issue #95): local + registro ---
 
@@ -512,6 +526,48 @@ def _serialize_toml(config: HubConfig) -> str:
         lines.extend(team_lines)
         lines.append("")
 
+    # Sección [tmux] (opt-in) — sólo si algo difiere del default, así un
+    # config sin tmux queda igual byte a byte.
+    tmux_defaults = HubConfig()
+    tmux_lines = []
+    if config.tmux_enabled != tmux_defaults.tmux_enabled:
+        tmux_lines.append(f"enabled = {str(bool(config.tmux_enabled)).lower()}")
+    if config.tmux_hosts != tmux_defaults.tmux_hosts:
+        vals = ", ".join(f'"{_toml_escape(h)}"' for h in config.tmux_hosts)
+        tmux_lines.append(f"hosts = [{vals}]")
+    if config.tmux_local_interval != tmux_defaults.tmux_local_interval:
+        tmux_lines.append(f"local_interval = {float(config.tmux_local_interval)!r}")
+    if config.tmux_remote_interval != tmux_defaults.tmux_remote_interval:
+        tmux_lines.append(f"remote_interval = {float(config.tmux_remote_interval)!r}")
+    if config.tmux_capture_lines != tmux_defaults.tmux_capture_lines:
+        tmux_lines.append(f"capture_lines = {int(config.tmux_capture_lines)}")
+    if config.tmux_max_chars != tmux_defaults.tmux_max_chars:
+        tmux_lines.append(f"max_chars = {int(config.tmux_max_chars)}")
+    if config.tmux_agent_max_chars != tmux_defaults.tmux_agent_max_chars:
+        tmux_lines.append(f"agent_max_chars = {int(config.tmux_agent_max_chars)}")
+    if config.tmux_max_per_server != tmux_defaults.tmux_max_per_server:
+        tmux_lines.append(f"max_per_server = {int(config.tmux_max_per_server)}")
+    if config.tmux_history_days != tmux_defaults.tmux_history_days:
+        tmux_lines.append(f"history_days = {int(config.tmux_history_days)}")
+    if config.tmux_denylist_file != tmux_defaults.tmux_denylist_file:
+        tmux_lines.append(
+            f'denylist_file = "{_toml_escape(config.tmux_denylist_file)}"')
+    if config.tmux_dashboard_url != tmux_defaults.tmux_dashboard_url:
+        tmux_lines.append(
+            f'dashboard_url = "{_toml_escape(config.tmux_dashboard_url)}"')
+    if config.tmux_ssh_options != tmux_defaults.tmux_ssh_options:
+        vals = ", ".join(f'"{_toml_escape(o)}"' for o in config.tmux_ssh_options)
+        tmux_lines.append(f"ssh_options = [{vals}]")
+    if tmux_lines or config.tmux_llm_servers:
+        lines.append("[tmux]")
+        lines.extend(tmux_lines)
+        lines.append("")
+        for server in config.tmux_llm_servers:
+            lines.append("[[tmux.llm_servers]]")
+            for key in ("name", "url", "model", "key_file", "key_var"):
+                lines.append(f'{key} = "{_toml_escape(str(server.get(key, "")))}"')
+            lines.append("")
+
     # Sección [[repos]] - array de tablas
     for repo in config.repos:
         lines.append("[[repos]]")
@@ -558,6 +614,76 @@ def _parse_full_text_max(value) -> int:
     except (TypeError, ValueError):
         return DEFAULT_FULL_TEXT_MAX_CHARS
     return chars if chars >= 0 else DEFAULT_FULL_TEXT_MAX_CHARS
+
+
+def _tmux_warn(key: str) -> None:
+    from hub.log import get as get_logger
+    get_logger("Config").warning(
+        "[tmux] %s inválido; uso el valor por defecto", key)
+
+
+def _tmux_positive_float(value, default: float, key: str) -> float:
+    if isinstance(value, bool):
+        _tmux_warn(key)
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        _tmux_warn(key)
+        return default
+    if number <= 0:
+        _tmux_warn(key)
+        return default
+    return number
+
+
+def _tmux_positive_int(value, default: int, key: str) -> int:
+    if isinstance(value, (bool, float)):
+        _tmux_warn(key)
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        _tmux_warn(key)
+        return default
+    if number <= 0:
+        _tmux_warn(key)
+        return default
+    return number
+
+
+def _tmux_str_list(value, default: list[str], key: str) -> list[str]:
+    if not isinstance(value, list):
+        _tmux_warn(key)
+        return list(default)
+    out: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            _tmux_warn(key)
+            return list(default)
+        if item.strip():
+            out.append(item)
+    return out
+
+
+def _tmux_llm_servers(value) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        _tmux_warn("llm_servers")
+        return []
+    out: list[dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            _tmux_warn("llm_servers")
+            return []
+        server: dict[str, str] = {}
+        for key in ("name", "url", "model", "key_file", "key_var"):
+            raw = item.get(key, "")
+            if not isinstance(raw, str):
+                _tmux_warn("llm_servers")
+                return []
+            server[key] = raw
+        out.append(server)
+    return out
 
 
 def load_config() -> HubConfig:
@@ -685,6 +811,67 @@ def load_config() -> HubConfig:
         config.contributor_aliases = _str_map(
             team.get("contributor_aliases", {})) or {}
         config.bot_logins = _str_list(team.get("bot_logins", [])) or []
+
+    # Parse [tmux] section (opt-in tmux observer) — invalid values fall back
+    # to the default with a warning; never raises.
+    if "tmux" in data:
+        tmux = data["tmux"]
+        if not isinstance(tmux, dict):
+            _tmux_warn("section")
+        else:
+            defaults = HubConfig()
+            flag = tmux.get("enabled", defaults.tmux_enabled)
+            if isinstance(flag, bool):
+                config.tmux_enabled = flag
+            else:
+                _tmux_warn("enabled")
+            if "hosts" in tmux:
+                config.tmux_hosts = _tmux_str_list(
+                    tmux["hosts"], defaults.tmux_hosts, "hosts")
+            if "local_interval" in tmux:
+                config.tmux_local_interval = _tmux_positive_float(
+                    tmux["local_interval"], defaults.tmux_local_interval,
+                    "local_interval")
+            if "remote_interval" in tmux:
+                config.tmux_remote_interval = _tmux_positive_float(
+                    tmux["remote_interval"], defaults.tmux_remote_interval,
+                    "remote_interval")
+            if "capture_lines" in tmux:
+                config.tmux_capture_lines = _tmux_positive_int(
+                    tmux["capture_lines"], defaults.tmux_capture_lines,
+                    "capture_lines")
+            if "max_chars" in tmux:
+                config.tmux_max_chars = _tmux_positive_int(
+                    tmux["max_chars"], defaults.tmux_max_chars, "max_chars")
+            if "agent_max_chars" in tmux:
+                config.tmux_agent_max_chars = _tmux_positive_int(
+                    tmux["agent_max_chars"], defaults.tmux_agent_max_chars,
+                    "agent_max_chars")
+            if "max_per_server" in tmux:
+                config.tmux_max_per_server = _tmux_positive_int(
+                    tmux["max_per_server"], defaults.tmux_max_per_server,
+                    "max_per_server")
+            if "history_days" in tmux:
+                config.tmux_history_days = _tmux_positive_int(
+                    tmux["history_days"], defaults.tmux_history_days,
+                    "history_days")
+            if "denylist_file" in tmux:
+                raw = tmux["denylist_file"]
+                if isinstance(raw, str):
+                    config.tmux_denylist_file = raw
+                else:
+                    _tmux_warn("denylist_file")
+            if "dashboard_url" in tmux:
+                raw = tmux["dashboard_url"]
+                if isinstance(raw, str):
+                    config.tmux_dashboard_url = raw
+                else:
+                    _tmux_warn("dashboard_url")
+            if "ssh_options" in tmux:
+                config.tmux_ssh_options = _tmux_str_list(
+                    tmux["ssh_options"], defaults.tmux_ssh_options, "ssh_options")
+            if "llm_servers" in tmux:
+                config.tmux_llm_servers = _tmux_llm_servers(tmux["llm_servers"])
 
     # Parse [[workspace_roots]] array (issue #21, opt-in)
     if "workspace_roots" in data:
