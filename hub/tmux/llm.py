@@ -309,11 +309,24 @@ def _first_json_object(text: str) -> dict[str, Any] | None:
         idx = start + 1
 
 
+_LIGHT_ALIASES = {"ámbar": "ambar", "amarillo": "ambar", "amarilla": "ambar",
+                  "gray": "gris", "grey": "gris", "red": "rojo", "green": "verde",
+                  "amber": "ambar", "yellow": "ambar"}
+
+
+def _normal_light(value) -> str | None:
+    """The light word as the model wrote it, folded to one of LIGHTS."""
+    if not isinstance(value, str):
+        return None
+    word = value.strip().lower()
+    return _LIGHT_ALIASES.get(word, word)
+
+
 def _validated_phrase(raw: str) -> tuple[str, str, str, str] | None:
     obj = _first_json_object(raw)
     if obj is None:
         return None
-    light = obj.get("semaforo")
+    light = _normal_light(obj.get("semaforo"))
     frase = obj.get("frase")
     if light not in LIGHTS or not isinstance(frase, str):
         return None

@@ -357,3 +357,12 @@ def test_at_most_two_in_flight_per_server_even_with_failover():
     for t in threads:
         t.join()
     assert peak["a"] <= 2 and peak["b"] <= 2
+
+
+def test_light_word_with_accent_or_synonym_is_accepted():
+    from hub.tmux.llm import _validated_phrase
+    for word, light in (("ámbar", "ambar"), ("Ámbar ", "ambar"), ("amarillo", "ambar"),
+                        ("Verde", "verde"), ("grey", "gris")):
+        got = _validated_phrase('{"frase": "CPU 40 %", "semaforo": "' + word + '"}')
+        assert got is not None and got[1] == light
+    assert _validated_phrase('{"frase": "x", "semaforo": "azul"}') is None
