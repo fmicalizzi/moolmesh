@@ -79,7 +79,7 @@ class TmuxService:
         terms = load_denylist(Path(denial_path).expanduser()) if denial_path else []
         self.tracker = SignalTracker(
             hide_project_names=config.hide_project_names, denylist=terms,
-            clock=clock)
+            clock=clock, local_hosts={self.local_host})
         self._lock = threading.Lock()
         self._raws: dict[str, PaneRaw] = {}
         self._signals: dict[str, Signals] = {}
