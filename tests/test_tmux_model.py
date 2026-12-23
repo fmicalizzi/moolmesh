@@ -34,7 +34,8 @@ def test_merge_light_never_turns_off_a_programmatic_red():
 
 
 def test_api_document_shape_counts_and_window_light():
-    views = [PaneView(_raw("%1"), Signals("ACTIVO", LIGHT_GREEN), Phrase("ok", LIGHT_RED, generated_at=90)),
+    views = [PaneView(_raw("%1"), Signals("ACTIVO", LIGHT_GREEN, content_hash="h1"),
+                      Phrase("ok", LIGHT_RED, generated_at=90, content_hash="h1")),
              PaneView(_raw("%2"), Signals("QUIETO", LIGHT_GREY)),
              PaneView(_raw("%3", 1, "@2"), Signals("QUIETO", LIGHT_GREY))]
     doc = api_document([HostStatus("devbox", True), HostStatus("far", False, "sin conexión")],
@@ -56,3 +57,15 @@ def test_api_sample_fixture_is_current():
     subprocess.run([sys.executable, str(FIXTURES / "make_api_sample.py")], check=True,
                    capture_output=True)
     assert (FIXTURES / "api_sample.json").read_text(encoding="utf-8") == before
+
+
+def test_llm_light_only_counts_for_the_screen_it_described():
+    from hub.tmux.model import PaneView, Phrase, Signals
+    sig = Signals(state="ACTIVO", light="verde", reasons=[], content_hash="new",
+                  changed_at=0.0)
+    stale = Phrase(text="x", light="rojo", generated_at=0.0, content_hash="old")
+    assert PaneView(raw=None, signals=sig, phrase=stale).light == "verde"
+    fresh = Phrase(text="x", light="ambar", generated_at=0.0, content_hash="new")
+    assert PaneView(raw=None, signals=sig, phrase=fresh).light == "ambar"
+    unhashed = Phrase(text="x", light="rojo", generated_at=0.0, content_hash="")
+    assert PaneView(raw=None, signals=sig, phrase=unhashed).light == "verde"

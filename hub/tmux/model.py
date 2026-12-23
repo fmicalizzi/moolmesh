@@ -137,7 +137,12 @@ class PaneView:
 
     @property
     def light(self) -> str:
-        return merge_light(self.signals.light, self.phrase.light if self.phrase else None)
+        # The LLM's light only counts for the very screen it described: once
+        # the screen changes, the programmatic light rules until a new phrase
+        # arrives (a stale red or grey must not hide a pane that is working).
+        fresh = (self.phrase is not None and bool(self.phrase.content_hash)
+                 and self.phrase.content_hash == self.signals.content_hash)
+        return merge_light(self.signals.light, self.phrase.light if fresh else None)
 
 
 @dataclass
