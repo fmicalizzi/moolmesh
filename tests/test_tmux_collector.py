@@ -28,21 +28,22 @@ class FakeRunner:
 
 def _row(session="lab", widx=0, wname="work", wid="@1", pid="%1", pidx=0,
          ppid=100, cmd="bash", path="/tmp/acme", active=1, dead=0,
-         activity=1000, width=80, height=24, title="title"):
+         activity=1000, width=80, height=24, title="title", top=0, left=0):
     return "\t".join(str(x) for x in (
-        session, widx, wname, wid, pid, pidx, ppid, cmd, path, active, dead,
-        activity, width, height, title))
+        session, widx, wname, wid, pid, pidx, top, left, ppid, cmd, path,
+        active, dead, activity, width, height, title))
 
 
 def test_list_format_order_and_title_last():
     fields = LIST_FORMAT.split("\t")
     assert fields[0] == "#{session_name}" and fields[-1] == "#{pane_title}"
-    assert fields[4] == "#{pane_id}" and len(fields) == 15
+    assert fields[4] == "#{pane_id}" and len(fields) == 17
+    assert fields[6] == "#{pane_top}" and fields[7] == "#{pane_left}"
     assert all(f.startswith("#{") and f.endswith("}") for f in fields)
 
 
 def test_parse_list_panes_keeps_tab_in_title_and_skips_broken_line():
-    good = _row(pid="%7", title="one\ttwo\tthree")
+    good = _row(pid="%7", title="one\ttwo\tthree", top=20, left=80)
     broken = "\t".join(["lab", "not-int", "w", "@1", "%8", "0", "1", "bash",
                         "/tmp", "1", "0", "1", "80", "24", "t"])
     panes = parse_list_panes("\n".join([good, "", broken]) + "\n", "devbox")
@@ -50,8 +51,18 @@ def test_parse_list_panes_keeps_tab_in_title_and_skips_broken_line():
     raw = panes[0]
     assert raw.host == "devbox"
     assert raw.pane_id == "%7" and raw.title == "one\ttwo\tthree"
+    assert raw.pane_top == 20 and raw.pane_left == 80
     assert raw.active is True and raw.dead is False
     assert raw.window_activity == 1000 and raw.content == ""
+
+
+def test_parse_list_panes_without_positions_defaults_to_zero():
+    legacy = "\t".join(["lab", "0", "work", "@1", "%1", "0", "100", "bash",
+                        "/tmp/acme", "1", "0", "1000", "80", "24", "title"])
+    bad = _row(pid="%2", top="abc", left="")
+    panes = parse_list_panes("\n".join([legacy, bad]), "devbox")
+    assert [p.pane_id for p in panes] == ["%1", "%2"]
+    assert [(p.pane_top, p.pane_left) for p in panes] == [(0, 0), (0, 0)]
 
 
 def test_capture_args_exact():

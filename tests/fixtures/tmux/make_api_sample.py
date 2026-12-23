@@ -14,11 +14,13 @@ from hub.tmux.model import (AgentLink, HostStatus, PaneRaw, PaneView, Phrase,  #
 NOW = 1_800_000_000.0
 
 
-def pane(host, session, widx, wname, wid, pid, pidx, cmd, path):
+def pane(host, session, widx, wname, wid, pid, pidx, cmd, path,
+         top=0, left=0):
     return PaneRaw(host=host, session=session, window_index=widx, window_name=wname,
                    window_id=wid, pane_id=pid, pane_index=pidx, pid=1000 + pidx,
                    command=cmd, path=path, title="", active=pidx == 0, dead=False,
-                   window_activity=int(NOW) - 30, width=120, height=40)
+                   window_activity=int(NOW) - 30, width=120, height=40,
+                   pane_top=top, pane_left=left)
 
 
 views = [
@@ -30,17 +32,20 @@ views = [
     PaneView(pane("devbox", "lab", 1, "acme", "@1", "%2", 1, "bash", "/Users/u/work/acme"),
              Signals("QUIETO", "gris", [], "h2", NOW - 3600, "acme"),
              Phrase("Shell inactiva en el repo acme", "gris", "", NOW - 900, "mac", "h2")),
-    PaneView(pane("devbox", "lab", 2, "globex", "@2", "%3", 0, "opencode", "/Users/u/work/globex"),
+    PaneView(pane("devbox", "lab", 2, "globex", "@2", "%3", 0, "opencode", "/Users/u/work/globex",
+                  top=20, left=0),
              Signals("ACTIVO", "verde", ["trabajando"], "h3", NOW - 5, "globex"),
              Phrase("OpenCode corre la suite de tests de globex", "verde", "", NOW - 40, "xeon32", "h3")),
-    PaneView(pane("devbox", "lab", 2, "globex", "@2", "%4", 1, "bash", "/Users/u/work/globex"),
+    PaneView(pane("devbox", "lab", 2, "globex", "@2", "%4", 1, "bash", "/Users/u/work/globex",
+                  top=0, left=0),
              Signals("ERROR", "rojo", ["error al final"], "h4", NOW - 60, "globex"),
              Phrase("El build de globex terminó con un error de importación", "rojo",
                     "error", NOW - 50, "mac", "h4", error="timeout del servidor; se conserva la frase anterior")),
     PaneView(pane("devbox", "lab", 3, "logs", "@3", "%5", 0, "tail", "/Users/u/work/widget-services"),
              Signals("QUIETO", "ambar", ["sin salida hace 12 min"], "h5", NOW - 720, "widget-services"),
              None),
-    PaneView(pane("devbox", "lab", 3, "logs", "@3", "%6", 1, "bash", "/Users/u/work/initech"),
+    PaneView(pane("devbox", "lab", 3, "logs", "@3", "%6", 1, "bash", "/Users/u/work/initech",
+                  top=0, left=40),
              Signals("QUIETO", "gris", ["oculto por privacidad"], "h6", NOW - 300, "", private=True),
              Phrase("oculto por privacidad", None, "", NOW - 300, "", "h6")),
 ]

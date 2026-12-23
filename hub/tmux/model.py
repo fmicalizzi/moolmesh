@@ -85,6 +85,8 @@ class PaneRaw:
     width: int
     height: int
     content: str = ""
+    pane_top: int = 0          # visual row in the window (pane_top)
+    pane_left: int = 0         # visual column in the window (pane_left)
 
     @property
     def key(self) -> str:
@@ -170,17 +172,24 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                         "index", "name", "id", "light", "summary",
                         "summary_age_s", "last_activity": null | {"key",
                         "command", "changed_ago_s", "phrase"}, "panes": [{
-                            "key", "pane_id", "index", "command", "project",
+                            "key", "pane_id", "index", "tmux_id", "top",
+                            "left", "command", "project",
                             "location", "detail",
                             "state", "light", "reasons", "changed_ago_s",
                             "phrase", "phrase_age_s", "phrase_error",
                             "private", "agent": null | {"provider",
                             "session_id", "name", "status", "url"}}]}]}]}]}
+
+    ``tmux_id`` is ``"<window_index>.<pane_index>"``; ``index`` stays the
+    pane's tmux number.  Panes of a window are ordered visually by
+    ``(top, left, index)``; windows stay ordered by their index.
     """
     counts = {light: 0 for light in LIGHTS}
     tree: dict[str, dict[str, dict[str, Any]]] = {}
     for view in sorted(panes, key=lambda v: (v.raw.host, v.raw.session,
-                                             v.raw.window_index, v.raw.pane_index)):
+                                             v.raw.window_index,
+                                             v.raw.pane_top, v.raw.pane_left,
+                                             v.raw.pane_index)):
         raw, sig, ph = view.raw, view.signals, view.phrase
         light = view.light
         counts[light] += 1
@@ -197,6 +206,8 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
             "last_activity": None, "panes": []})
         win["panes"].append({
             "key": raw.key, "pane_id": raw.pane_id, "index": raw.pane_index,
+            "tmux_id": f"{raw.window_index}.{raw.pane_index}",
+            "top": raw.pane_top, "left": raw.pane_left,
             "command": raw.command, "project": sig.project, "location": sig.location,
             "detail": ph.detail if ph else "", "state": sig.state,
             "light": light, "reasons": list(sig.reasons),

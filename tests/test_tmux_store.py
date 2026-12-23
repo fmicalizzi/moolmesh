@@ -8,12 +8,14 @@ from hub.tmux.store import TmuxStore
 
 
 def _raw(pid="%1", host="devbox", session="lab", widx=0, pidx=0,
-         command="claude", path="/tmp/acme/widget-services", content="screen"):
+         command="claude", path="/tmp/acme/widget-services", content="screen",
+         top=0, left=0):
     return PaneRaw(host=host, session=session, window_index=widx,
                    window_name="w", window_id="@1", pane_id=pid,
                    pane_index=pidx, pid=100, command=command, path=path,
                    title="t", active=True, dead=False, window_activity=1000,
-                   width=80, height=24, content=content)
+                   width=80, height=24, content=content, pane_top=top,
+                   pane_left=left)
 
 
 def _sig(state=STATE_ACTIVE, light=LIGHT_GREEN, reasons=None, changed_at=1000.0,
@@ -168,3 +170,101 @@ def test_db_file_is_owner_only(tmp_path):
     store = TmuxStore(tmp_path / "tmux.db")
     store.close()
     assert stat.S_IMODE((tmp_path / "tmux.db").stat().st_mode) == 0o600
+
+
+_OLD_SCHEMA = """
+CREATE TABLE hosts (
+    host TEXT PRIMARY KEY,
+    local INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    error TEXT NOT NULL,
+    scanned_at REAL NOT NULL
+);
+CREATE TABLE panes (
+    key TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    session TEXT NOT NULL,
+    window_index INTEGER NOT NULL,
+    window_name TEXT NOT NULL,
+    window_id TEXT NOT NULL,
+    pane_id TEXT NOT NULL,
+    pane_index INTEGER NOT NULL,
+    pid INTEGER NOT NULL,
+    command TEXT NOT NULL,
+    path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    active INTEGER NOT NULL,
+    dead INTEGER NOT NULL,
+    window_activity INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    light TEXT NOT NULL,
+    reasons_json TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    changed_at REAL NOT NULL,
+    project TEXT NOT NULL,
+    private INTEGER NOT NULL,
+    agent_json TEXT,
+    updated_at REAL NOT NULL
+);
+"""
+
+
+def test_old_database_gets_position_columns_and_keeps_rows(tmp_path):
+    import sqlite3
+
+    from hub.tmux.store import _ensure_columns
+
+    db = tmp_path / "tmux.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(_OLD_SCHEMA)
+    conn.execute("INSERT INTO hosts VALUES (?, ?, ?, ?, ?)",
+                 ("devbox", 1, "ok", "", 999.0))
+    conn.execute(
+        """INSERT INTO panes (
+               key, host, session, window_index, window_name, window_id,
+               pane_id, pane_index, pid, command, path, title, active, dead,
+               window_activity, width, height, state, light, reasons_json,
+               content_hash, changed_at, project, private, agent_json,
+               updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?, ?, ?)""",
+        ("devbox/%1", "devbox", "lab", 0, "w", "@1", "%1", 0, 100, "claude",
+         "/tmp/acme", "t", 1, 0, 1000, 80, 24, STATE_ACTIVE, LIGHT_GREEN,
+         "[]", "h", 1000.0, "acme", 0, None, 1000.0))
+    conn.commit()
+    conn.close()
+
+    store = TmuxStore(db)
+    try:
+        cols = [row[1] for row in store._conn.execute("PRAGMA table_info(panes)")]
+        assert "pane_top" in cols and "pane_left" in cols
+        hosts, views = store.load_views()
+        assert len(hosts) == 1 and len(views) == 1
+        assert views[0].raw.key == "devbox/%1"
+        assert (views[0].raw.pane_top, views[0].raw.pane_left) == (0, 0)
+        for _ in range(2):
+            _ensure_columns(store._conn, "panes", {
+                "pane_top": "INTEGER NOT NULL DEFAULT 0",
+                "pane_left": "INTEGER NOT NULL DEFAULT 0",
+            })
+        assert [row[1] for row in store._conn.execute(
+            "PRAGMA table_info(panes)")].count("pane_top") == 1
+        _ensure_columns(store._conn, "hosts", {"extra": "TEXT NOT NULL DEFAULT ''"})
+        _ensure_columns(store._conn, "hosts", {"extra": "TEXT NOT NULL DEFAULT ''"})
+        assert [row[1] for row in store._conn.execute(
+            "PRAGMA table_info(hosts)")].count("extra") == 1
+    finally:
+        store.close()
+
+
+def test_save_load_views_keeps_pane_position(tmp_path):
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        store.save_sweep([HostStatus("devbox", True, "ok", "", 1.0)],
+                         [(_raw("%1", top=20, left=40), _sig())], now=10.0)
+        _, views = store.load_views()
+        assert (views[0].raw.pane_top, views[0].raw.pane_left) == (20, 40)
+    finally:
+        store.close()

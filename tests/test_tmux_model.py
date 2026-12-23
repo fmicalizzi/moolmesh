@@ -11,11 +11,12 @@ from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY, LIGHT_RED, Hos
 FIXTURES = Path(__file__).parent / "fixtures" / "tmux"
 
 
-def _raw(pid="%1", widx=0, wid="@1", host="devbox"):
+def _raw(pid="%1", widx=0, wid="@1", host="devbox", top=0, left=0, pidx=None):
     return PaneRaw(host=host, session="lab", window_index=widx, window_name="w", window_id=wid,
-                   pane_id=pid, pane_index=int(pid[1:]), pid=1, command="bash", path="/tmp",
-                   title="", active=True, dead=False, window_activity=0, width=80, height=24,
-                   content="secret screen")
+                   pane_id=pid, pane_index=int(pid[1:]) if pidx is None else pidx, pid=1,
+                   command="bash", path="/tmp", title="", active=True, dead=False,
+                   window_activity=0, width=80, height=24, content="secret screen",
+                   pane_top=top, pane_left=left)
 
 
 def test_severity_order_and_worst():
@@ -48,6 +49,20 @@ def test_api_document_shape_counts_and_window_light():
     assert doc["hosts"][1]["sessions"] == [] and doc["hosts"][1]["status"] == "sin conexión"
     # The raw screen never reaches the document.
     assert "secret screen" not in json.dumps(doc)
+
+
+def test_api_document_orders_panes_visually_and_labels_tmux_id():
+    views = [
+        PaneView(_raw("%1", widx=1, wid="@1", top=0, left=0, pidx=0), Signals("QUIETO", LIGHT_GREY)),
+        PaneView(_raw("%2", widx=1, wid="@1", top=20, left=0, pidx=1), Signals("QUIETO", LIGHT_GREY)),
+        PaneView(_raw("%3", widx=1, wid="@1", top=0, left=80, pidx=2), Signals("QUIETO", LIGHT_GREY)),
+    ]
+    doc = api_document([HostStatus("devbox", True)], views, {}, {}, 100.0)
+    panes = doc["hosts"][0]["sessions"][0]["windows"][0]["panes"]
+    assert [p["pane_id"] for p in panes] == ["%1", "%3", "%2"]
+    assert [p["tmux_id"] for p in panes] == ["1.0", "1.2", "1.1"]
+    assert [(p["top"], p["left"]) for p in panes] == [(0, 0), (0, 80), (20, 0)]
+    assert [p["index"] for p in panes] == [0, 2, 1]
 
 
 def test_api_sample_fixture_is_current():
