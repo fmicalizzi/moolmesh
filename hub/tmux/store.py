@@ -1,0 +1,340 @@
+"""SQLite store for the tmux observer (``~/.moolmesh/tmux.db``).
+
+Separate from events.db / workspace.db / github.db: this database holds only
+the last snapshot of hosts and panes, LLM phrases, summaries and a compact
+history of state/light changes. It never stores the captured screen.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from dataclasses import asdict
+from pathlib import Path
+
+from hub.log import get
+from hub.tmux.model import (AgentLink, HostStatus, PaneRaw, PaneView, Phrase,
+                            Signals)
+
+log = get("tmux.store")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS hosts (
+    host TEXT PRIMARY KEY,
+    local INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    error TEXT NOT NULL,
+    scanned_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS panes (
+    key TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    session TEXT NOT NULL,
+    window_index INTEGER NOT NULL,
+    window_name TEXT NOT NULL,
+    window_id TEXT NOT NULL,
+    pane_id TEXT NOT NULL,
+    pane_index INTEGER NOT NULL,
+    pid INTEGER NOT NULL,
+    command TEXT NOT NULL,
+    path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    active INTEGER NOT NULL,
+    dead INTEGER NOT NULL,
+    window_activity INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    light TEXT NOT NULL,
+    reasons_json TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    changed_at REAL NOT NULL,
+    project TEXT NOT NULL,
+    private INTEGER NOT NULL,
+    agent_json TEXT,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS phrases (
+    key TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    light TEXT,
+    reason TEXT NOT NULL,
+    generated_at REAL NOT NULL,
+    server TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    error TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS summaries (
+    key TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    generated_at REAL NOT NULL,
+    server TEXT NOT NULL,
+    error TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    key TEXT NOT NULL,
+    state TEXT NOT NULL,
+    light TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_history_ts ON history(ts);
+"""
+
+
+def default_db_path() -> Path:
+    return Path.home() / ".moolmesh" / "tmux.db"
+
+
+def _agent_to_json(agent: AgentLink | None) -> str | None:
+    return json.dumps(asdict(agent)) if agent else None
+
+
+def _agent_from_json(raw: str | None) -> AgentLink | None:
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        log.debug("agent_json inválido: %s", exc)
+        return None
+    if not isinstance(data, dict):
+        return None
+    return AgentLink(
+        provider=str(data.get("provider", "")),
+        session_id=str(data.get("session_id", "")),
+        name=str(data.get("name", "") or ""),
+        status=str(data.get("status", "") or ""),
+    )
+
+
+def _reasons_from_json(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        log.debug("reasons_json inválido: %s", exc)
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(item) for item in data]
+
+
+class TmuxStore:
+    """Thread-safe persistence of the tmux observer's snapshot and history."""
+
+    def __init__(self, db_path: Path | None = None):
+        self.db_path = Path(db_path) if db_path else default_db_path()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+        with self._lock:
+            self._conn.executescript(_SCHEMA)
+            self._conn.commit()
+
+    def save_sweep(self, hosts: list[HostStatus],
+                   panes: list[tuple[PaneRaw, Signals]], now: float) -> None:
+        host_names = [h.host for h in hosts]
+        with self._lock:
+            prev: dict[str, tuple[str, str]] = {}
+            if host_names:
+                marks = ",".join("?" for _ in host_names)
+                for row in self._conn.execute(
+                        f"SELECT key, state, light FROM panes WHERE host IN ({marks})",
+                        host_names):
+                    prev[row["key"]] = (row["state"], row["light"])
+            keep_keys = {raw.key for raw, _sig in panes}
+            for hs in hosts:
+                self._conn.execute(
+                    """INSERT INTO hosts (host, local, status, error, scanned_at)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(host) DO UPDATE SET
+                         local = excluded.local, status = excluded.status,
+                         error = excluded.error, scanned_at = excluded.scanned_at""",
+                    (hs.host, int(bool(hs.local)), hs.status, hs.error,
+                     float(hs.scanned_at or now)))
+                stale = [k for k in prev
+                         if k.startswith(f"{hs.host}/") and k not in keep_keys]
+                for key in stale:
+                    self._conn.execute("DELETE FROM panes WHERE key = ?", (key,))
+            for raw, sig in panes:
+                reasons_json = json.dumps(sig.reasons, ensure_ascii=False)
+                self._conn.execute(
+                    """INSERT INTO panes (
+                           key, host, session, window_index, window_name,
+                           window_id, pane_id, pane_index, pid, command, path,
+                           title, active, dead, window_activity, width, height,
+                           state, light, reasons_json, content_hash, changed_at,
+                           project, private, agent_json, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(key) DO UPDATE SET
+                           host = excluded.host, session = excluded.session,
+                           window_index = excluded.window_index,
+                           window_name = excluded.window_name,
+                           window_id = excluded.window_id,
+                           pane_id = excluded.pane_id,
+                           pane_index = excluded.pane_index,
+                           pid = excluded.pid, command = excluded.command,
+                           path = excluded.path, title = excluded.title,
+                           active = excluded.active, dead = excluded.dead,
+                           window_activity = excluded.window_activity,
+                           width = excluded.width, height = excluded.height,
+                           state = excluded.state, light = excluded.light,
+                           reasons_json = excluded.reasons_json,
+                           content_hash = excluded.content_hash,
+                           changed_at = excluded.changed_at,
+                           project = excluded.project,
+                           private = excluded.private,
+                           agent_json = excluded.agent_json,
+                           updated_at = excluded.updated_at""",
+                    (raw.key, raw.host, raw.session, int(raw.window_index),
+                     raw.window_name, raw.window_id, raw.pane_id,
+                     int(raw.pane_index), int(raw.pid), raw.command, raw.path,
+                     raw.title, int(bool(raw.active)), int(bool(raw.dead)),
+                     int(raw.window_activity), int(raw.width), int(raw.height),
+                     sig.state, sig.light, reasons_json, sig.content_hash,
+                     float(sig.changed_at), sig.project, int(bool(sig.private)),
+                     _agent_to_json(sig.agent), float(now)))
+                before = prev.get(raw.key)
+                if before is None or before != (sig.state, sig.light):
+                    self._conn.execute(
+                        """INSERT INTO history (ts, key, state, light)
+                           VALUES (?, ?, ?, ?)""",
+                        (float(now), raw.key, sig.state, sig.light))
+            self._conn.commit()
+
+    def save_phrase(self, key: str, phrase: Phrase) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO phrases (
+                       key, text, light, reason, generated_at, server,
+                       content_hash, error)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(key) DO UPDATE SET
+                       text = excluded.text, light = excluded.light,
+                       reason = excluded.reason,
+                       generated_at = excluded.generated_at,
+                       server = excluded.server,
+                       content_hash = excluded.content_hash,
+                       error = excluded.error""",
+                (key, phrase.text, phrase.light, phrase.reason,
+                 float(phrase.generated_at), phrase.server,
+                 phrase.content_hash, phrase.error))
+            self._conn.commit()
+
+    def save_summary(self, key: str, phrase: Phrase) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO summaries (key, text, generated_at, server, error)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(key) DO UPDATE SET
+                       text = excluded.text,
+                       generated_at = excluded.generated_at,
+                       server = excluded.server, error = excluded.error""",
+                (key, phrase.text, float(phrase.generated_at), phrase.server,
+                 phrase.error))
+            self._conn.commit()
+
+    def load_phrases(self) -> dict[str, Phrase]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM phrases").fetchall()
+        return {
+            row["key"]: Phrase(
+                text=row["text"],
+                light=row["light"],
+                reason=row["reason"],
+                generated_at=float(row["generated_at"]),
+                server=row["server"],
+                content_hash=row["content_hash"],
+                error=row["error"],
+            )
+            for row in rows
+        }
+
+    def load_summaries(self) -> dict[str, Phrase]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM summaries").fetchall()
+        return {
+            row["key"]: Phrase(
+                text=row["text"],
+                generated_at=float(row["generated_at"]),
+                server=row["server"],
+                error=row["error"],
+            )
+            for row in rows
+        }
+
+    def load_views(self) -> tuple[list[HostStatus], list[PaneView]]:
+        with self._lock:
+            host_rows = self._conn.execute(
+                "SELECT * FROM hosts ORDER BY host").fetchall()
+            pane_rows = self._conn.execute(
+                """SELECT * FROM panes
+                   ORDER BY host, session, window_index, pane_index""").fetchall()
+            phrase_rows = self._conn.execute("SELECT * FROM phrases").fetchall()
+        hosts = [
+            HostStatus(
+                host=row["host"],
+                local=bool(row["local"]),
+                status=row["status"],
+                error=row["error"],
+                scanned_at=float(row["scanned_at"]),
+            )
+            for row in host_rows
+        ]
+        phrases = {
+            row["key"]: Phrase(
+                text=row["text"], light=row["light"], reason=row["reason"],
+                generated_at=float(row["generated_at"]), server=row["server"],
+                content_hash=row["content_hash"], error=row["error"])
+            for row in phrase_rows
+        }
+        views: list[PaneView] = []
+        for row in pane_rows:
+            raw = PaneRaw(
+                host=row["host"],
+                session=row["session"],
+                window_index=int(row["window_index"]),
+                window_name=row["window_name"],
+                window_id=row["window_id"],
+                pane_id=row["pane_id"],
+                pane_index=int(row["pane_index"]),
+                pid=int(row["pid"]),
+                command=row["command"],
+                path=row["path"],
+                title=row["title"],
+                active=bool(row["active"]),
+                dead=bool(row["dead"]),
+                window_activity=int(row["window_activity"]),
+                width=int(row["width"]),
+                height=int(row["height"]),
+                content="",
+            )
+            sig = Signals(
+                state=row["state"],
+                light=row["light"],
+                reasons=_reasons_from_json(row["reasons_json"]),
+                content_hash=row["content_hash"],
+                changed_at=float(row["changed_at"]),
+                project=row["project"],
+                private=bool(row["private"]),
+                agent=_agent_from_json(row["agent_json"]),
+            )
+            views.append(PaneView(raw=raw, signals=sig,
+                                  phrase=phrases.get(row["key"])))
+        return hosts, views
+
+    def prune(self, days: int, now: float) -> int:
+        cutoff = float(now) - float(days) * 86400
+        with self._lock:
+            cursor = self._conn.execute(
+                "DELETE FROM history WHERE ts < ?", (cutoff,))
+            self._conn.commit()
+        return cursor.rowcount
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()

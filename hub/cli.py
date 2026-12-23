@@ -856,6 +856,103 @@ def _print_daemon_status_json() -> int:
     return code
 
 
+_TMUX_DOTS = {"rojo": "🔴", "ambar": "🟡", "verde": "🟢", "gris": "⚪"}
+
+
+def _tmux_age(seconds: int | None) -> str:
+    if seconds is None:
+        return "-"
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h"
+    return f"{seconds // 86400}d"
+
+
+def _tmux_status_needs_sweep(db_path: Path) -> bool:
+    from hub.tmux.store import TmuxStore
+    if not db_path.exists():
+        return True
+    store = TmuxStore(db_path)
+    try:
+        hosts, views = store.load_views()
+    finally:
+        store.close()
+    return not hosts and not views
+
+
+def cmd_tmux_status(args: argparse.Namespace) -> None:
+    """``mool tmux status``: last snapshot, or a one-shot local sweep."""
+    import json as _json
+    import socket
+    import time
+
+    from hub.config import load_config
+    from hub.tmux.model import (LIGHTS, HostStatus, PaneView, api_document)
+    from hub.tmux.store import TmuxStore, default_db_path
+
+    config = load_config()
+    db_path = default_db_path()
+    now = time.time()
+    hosts: list[HostStatus]
+    views: list[PaneView]
+    summaries = {}
+    if _tmux_status_needs_sweep(db_path):
+        from hub.tmux.agents import load_claude_sessions
+        from hub.tmux.collector import collect_local
+        from hub.tmux.signals import SignalTracker, load_denylist
+
+        status, panes = collect_local(socket.gethostname())
+        agents = load_claude_sessions(Path.home() / ".claude" / "sessions")
+        denial_terms = load_denylist(
+            Path(config.tmux_denylist_file).expanduser())
+        tracker = SignalTracker(
+            hide_project_names=config.hide_project_names,
+            denylist=denial_terms)
+        signals = tracker.update(panes, agents)
+        hosts = [status]
+        views = [PaneView(raw=raw, signals=signals[raw.key]) for raw in panes]
+    else:
+        store = TmuxStore(db_path)
+        try:
+            hosts, views = store.load_views()
+            summaries = store.load_summaries()
+        finally:
+            store.close()
+
+    if getattr(args, "json_output", False):
+        doc = api_document(hosts, views, summaries, {}, time.time(),
+                           agent_url=config.tmux_dashboard_url)
+        print(_json.dumps(doc, indent=1, ensure_ascii=False))
+        return
+
+    for hs in hosts:
+        if hs.status != "ok":
+            line = f"{hs.host}: {hs.status}"
+            if hs.error:
+                line += f" {hs.error}"
+            print(line)
+    ordered = sorted(
+        views,
+        key=lambda v: (v.raw.host, v.raw.session, v.raw.window_index,
+                       v.raw.pane_index))
+    counts = {light: 0 for light in LIGHTS}
+    for view in ordered:
+        sig = view.signals
+        light = view.light
+        counts[light] = counts.get(light, 0) + 1
+        text = view.phrase.text if view.phrase and view.phrase.text else ", ".join(sig.reasons)
+        age = int(max(0.0, now - sig.changed_at)) if sig.changed_at else None
+        print(
+            f"{_TMUX_DOTS.get(light, '⚪')} {light:<5} {sig.state:<7} "
+            f"{view.raw.host} {view.raw.session}:{view.raw.window_index}."
+            f"{view.raw.pane_index} {view.raw.command} [{sig.project}] — {text} "
+            f"({_tmux_age(age)})")
+    print("  ".join(f"{light}: {counts[light]}" for light in LIGHTS))
+
+
 def cmd_report(args: argparse.Namespace) -> None:
     from datetime import date
     from pathlib import Path
@@ -2318,6 +2415,14 @@ def main() -> None:
     mcp_setup.add_argument("--dry-run", action="store_true",
                            help="Show what would be written without modifying files")
 
+    # tmux
+    tmux_parser = subparsers.add_parser("tmux", help="Inspect tmux panes")
+    tmux_sub = tmux_parser.add_subparsers(dest="tmux_command")
+    tmux_status = tmux_sub.add_parser("status", help="Show tmux pane status")
+    tmux_status.add_argument(
+        "--json", action="store_true", dest="json_output",
+        help="Print the /api/tmux document as JSON")
+
     # doctor
     subparsers.add_parser("doctor", help="Run system diagnostics")
 
@@ -2379,6 +2484,11 @@ def main() -> None:
                 cmd_mcp_setup(args)
             else:
                 mcp_parser.print_help()
+        case "tmux":
+            if getattr(args, "tmux_command", None) == "status":
+                cmd_tmux_status(args)
+            else:
+                tmux_parser.print_help()
         case "doctor":
             cmd_doctor(args)
         case "install":
