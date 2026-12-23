@@ -1,5 +1,7 @@
 # El observador de tmux, explicado
 
+English: [TMUX.md](TMUX.md)
+
 Este documento cuenta qué hace el observador de tmux de MoolMesh, con las reglas y números tal como están en el código. Está pensado para leerlo sin ser programador de este código.
 
 ## 1. En una frase
@@ -564,7 +566,7 @@ Fuera de `[tmux]`: `[workspace] hide_project_names` (por defecto `false`) enmasc
 - **Intervalos mínimos por color** (`MIN_INTERVAL`): rojo **20** s, ámbar **60** s, verde **60** s, gris **300** s.
 - **Ritmo del planificador**: reintento tras error `RETRY_AFTER = 60.0` s; jitter por trabajo entre 0 y **2.0** s; el hilo de frases espera **5.0** s entre vueltas; la poda se intenta cada **3600** s; `prune` usa **86400** s por día.
 - **Cliente LLM** (`QwenClient`): timeout **120** s, `max_tokens` **200**, `temperature` **0.2**, `stream=False`, `chat_template_kwargs={"enable_thinking": False}`, ventana de `requests_per_min` de **60** s, endpoint `/chat/completions`. Hasta **2** intentos por frase en `phrase_for_pane`; los resúmenes no reintentan. El resumen se corta a **120** caracteres; la frase, al tope de su categoría (`CATEGORY_LIMITS`: entre 60 y 120, ver sección 8); el detalle, a **300** caracteres.
-- **Categorías y procesos**: debajo de cada pane se miran hasta **20** nombres de procesos (`_MAX_PROCS`); se consideran intérpretes `bash`, `sh`, `zsh`, `python`, `python3`, `node`; `ps` local tiene timeout **10** s. Los límites de caracteres de frase y las listas de detección de categorías están en la sección 4 y en la tabla de la sección 8. El mapeo probable de agentes y las cachés tienen su detalle en el marcador `ORQ` de la sección 7.
+- **Categorías y procesos**: debajo de cada pane se miran hasta **20** nombres de procesos (`_MAX_PROCS`); se consideran intérpretes `bash`, `sh`, `zsh`, `python`, `python3`, `node`; `ps` local tiene timeout **10** s. Los límites de caracteres de frase y las listas de detección de categorías están en la sección 4 y en la tabla de la sección 8. El mapeo probable de agentes y sus cachés se detallan en la sección 7.
 - **Panel en vivo** (`activity.py`): `NOW_ACTIVE_S = 60` s (cambio reciente), `NOW_MAX = 12` entradas en “Ahora”, `FEED_WINDOW_S = 30 * 60` s (1800 s sin `since`), `FEED_MAX = 60` entradas en “Actividad”, `LABEL_WORDS = 6` palabras para el rótulo; el panel de la página sondea cada **5.0** s.
 - **Colector**: timeout de `list-panes` local **10** s; timeout de cada `capture-pane` local **10** s; timeout total de `ssh` **20** s; `ConnectTimeout=5` y `BatchMode=yes`; el script remoto antepone `/opt/homebrew/bin:/usr/local/bin` al `PATH` y corre `ps -eo pid=,ppid=,comm=,args=` (marker `@@MOOL-PROCS@@`).
 - **Limpieza y redacción**: espacios de **3** o más se vuelven **2**; la regla de cadenas largas empieza en **32** caracteres; `Bearer` exige **8** caracteres; tokens `sk-` **16**, `gh*_`/`github_pat_` **20**, `xox?-` **10**, `AKIA` **16**; sufijo de hash de proyecto `hidden:` + **16** caracteres hexadecimales; cola de `/api/tmux/pane` de **40** líneas.

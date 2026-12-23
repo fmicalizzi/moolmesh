@@ -273,6 +273,10 @@ The rest of the audit decisions ([#36](https://github.com/fmicalizzi/moolmesh/is
 
 > Strategy lives in [`VISION_ROADMAP.md`](VISION_ROADMAP.md) (español: [`VISION_ROADMAP.es.md`](VISION_ROADMAP.es.md)); this is the tactical log. Version numbers below are indicative, not committed.
 
+### Tmux observer — in branch / unreleased
+
+- **in branch / unreleased** — read-only observer of local and SSH tmux panes: traffic lights, category-shaped cards, Spanish phrases and window summaries from a configurable OpenAI-compatible LLM, exact/probable agent mapping, redacted tails, a live activity panel backed by `/api/tmux/activity`, `mool tmux status` / `mool tmux serve`, MCP `get_tmux_overview`, and its own `~/.moolmesh/tmux.db`. Documented in [`docs/TMUX.md`](docs/TMUX.md) / [`docs/TMUX.es.md`](docs/TMUX.es.md).
+
 ### Workspace axis (new direction — VISION §6)
 
 Recover the project-first model of MoolMesh's root and add **direct folder observation**, so work is legible beyond agent sessions — materials-gathering folders, non-CLI agents, non-software projects. A multi-release arc:
