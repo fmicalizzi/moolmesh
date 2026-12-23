@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from hub.tmux.collector import (LIST_FORMAT, capture_args, collect_local,
-                                collect_remote, parse_list_panes,
-                                parse_remote_output, remote_script)
+                                collect_remote, descendant_procs, parse_list_panes,
+                                parse_ps, parse_remote_output, remote_script)
 
 
 def _res(rc=0, out="", err=""):
@@ -70,16 +70,24 @@ def test_capture_args_exact():
         "tmux", "capture-pane", "-p", "-J", "-e", "-t", "%3", "-S", "-250"]
 
 
+def _ps(*rows):
+    return "\n".join(rows)
+
+
 def test_collect_local_ok_and_failed_capture_keeps_going():
     runner = FakeRunner([
         _res(out=_row(pid="%1") + "\n" + _row(pid="%2") + "\n"),
+        _res(out=_ps("200 100 bash /bin/bash",
+                     "201 200 opencode opencode --model x")),
         _res(out="screen one"),
         _res(rc=1, err="capture failed"),
     ])
     status, panes = collect_local("devbox", lines=50, runner=runner)
     assert status.status == "ok" and status.local is True and status.scanned_at > 0
     assert [p.content for p in panes] == ["screen one", ""]
-    assert runner.calls[1][0] == ["tmux", "capture-pane", "-p", "-J", "-e",
+    assert panes[0].procs == ["bash", "opencode"]
+    assert runner.calls[1][0] == ["ps", "-eo", "pid=,ppid=,comm=,args="]
+    assert runner.calls[2][0] == ["tmux", "capture-pane", "-p", "-J", "-e",
                                   "-t", "%1", "-S", "-50"]
     assert runner.calls[0][1] == {"capture_output": True, "text": True, "timeout": 10}
 
@@ -103,20 +111,30 @@ def test_remote_script_is_read_only_and_parses_back():
     assert "capture-pane -p -J -e" in script
     for forbidden in ("send-keys", "kill", "new-session", "new ", "set-option"):
         assert forbidden not in script
-    output = "\n".join([_row(pid="%1", title="a\tb"), _row(pid="%2"),
+    assert "@@MOOL-PROCS@@" in script
+    assert "ps -eo pid=,ppid=,comm=,args=" in script
+    output = "\n".join([_row(pid="%1", title="a\tb"),
+                        _row(pid="%2", ppid=101),
                         "@@MOOL-CAPTURES@@",
                         "@@MOOL-PANE %1@@", "line1", "line2",
-                        "@@MOOL-PANE %2@@", "other"])
+                        "@@MOOL-PANE %2@@", "other",
+                        "@@MOOL-PROCS@@",
+                        "200 100 bash /bin/bash",
+                        "201 200 python3 /usr/local/bin/worker-status.py --x",
+                        "300 101 node /app/monitor.sh"])
     panes = parse_remote_output(output, "far")
     assert [p.pane_id for p in panes] == ["%1", "%2"]
     assert panes[0].content == "line1\nline2"
     assert panes[1].content == "other"
     assert panes[0].title == "a\tb"
+    assert panes[0].procs == ["bash", "python3", "worker-status.py"]
+    assert panes[1].procs == ["node", "monitor.sh"]
 
 
 def test_collect_local_normalizes_colours_and_grey_suggestion():
     runner = FakeRunner([
         _res(out=_row(pid="%1") + "\n"),
+        _res(out=""),
         _res(out="\x1b[32m❯\x1b[0m \x1b[2msuggested\x1b[0m\n\x1b[1mready\x1b[0m"),
     ])
     status, panes = collect_local("devbox", runner=runner)
@@ -131,6 +149,43 @@ def test_parse_remote_output_normalizes_capture():
                         "\x1b[33mwarn\x1b[0m"])
     panes = parse_remote_output(output, "far")
     assert panes[0].content == "❯\nwarn"
+
+
+def test_parse_ps_and_descendant_procs_tree():
+    rows = parse_ps(_ps(
+        "100 1 bash /bin/bash",
+        "200 100 bash /bin/bash",
+        "201 100 python3 /usr/bin/python3",
+        "202 201 python3 /usr/bin/python3 /opt/bin/worker-status.py --loop",
+        "300 200 opencode opencode --model x",
+        "301 200 opencode opencode --model y",
+        "400 201 bash bash -c 'echo secret-args'",
+        "500 100 node node /srv/app/monitor.sh",
+    ))
+    names = descendant_procs(rows, 100)
+    assert names == ["bash", "python3", "node", "monitor.sh",
+                     "opencode", "worker-status.py"]
+    assert all("secret-args" not in name and "/" not in name and " " not in name
+               for name in names)
+
+
+def test_descendant_procs_accepts_string_rows_and_caps_at_twenty():
+    names = descendant_procs(["2 1 worker /bin/worker"] + [
+        f"{pid} 2 p{pid} /bin/p{pid}" for pid in range(3, 40)], 1)
+    assert names[0] == "worker"
+    assert len(names) == 20
+    assert len(set(names)) == 20
+
+
+def test_descendant_procs_skips_inline_code_and_keeps_order():
+    rows = [
+        "10 1 bash bash -c echo_should_not_show",
+        "11 1 python3 python3 -m http.server",
+        "12 1 node node -e console.log(1)",
+        "13 1 bash bash /opt/tools/monitor.sh --every 5",
+        "14 1 bash bash /opt/tools/monitor.sh",
+    ]
+    assert descendant_procs(rows, 1) == ["bash", "python3", "node", "monitor.sh"]
 
 
 def test_collect_remote_success_and_command_shape():

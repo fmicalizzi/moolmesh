@@ -102,6 +102,7 @@ class PaneRaw:
     content: str = ""
     pane_top: int = 0          # visual row in the window (pane_top)
     pane_left: int = 0         # visual column in the window (pane_left)
+    procs: list[str] = field(default_factory=list)  # descendant process names (basenames only; never stored)
 
     @property
     def key(self) -> str:

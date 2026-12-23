@@ -820,3 +820,109 @@ def test_dashboard_with_tmux_enabled_creates_service(monkeypatch):
     server = server_module.DashboardServer(providers=["pi"])
     assert isinstance(server.tmux_service, FakeService)
     assert created == [server.tmux_service]
+
+
+def test_two_sweeps_do_one_candidate_query(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    import hub.tmux.agents as agents_module
+
+    now = 1_800_000_000.0
+    folder = tmp_path / "acme"
+    folder.mkdir()
+    event_ts = datetime.fromtimestamp(now - 60, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+    events = EventStore(db_path=tmp_path / "events.db")
+    try:
+        events.store({
+            "provider": "opencode", "project": "acme",
+            "event_type": "assistant", "timestamp": event_ts,
+            "session_id": "oc-1", "summary": "hi", "cwd": str(folder),
+        })
+    finally:
+        events.close()
+
+    real_connect = agents_module.connect_ro
+    queries = []
+
+    class CountingConn:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, params=()):
+            queries.append(sql)
+            return self._conn.execute(sql, params)
+
+        def close(self):
+            self._conn.close()
+
+    def fake_connect(path, *args, **kwargs):
+        return CountingConn(real_connect(path, *args, **kwargs))
+
+    monkeypatch.setattr(agents_module, "connect_ro", fake_connect)
+    monkeypatch.setattr(service_module, "load_claude_sessions", lambda d: {})
+    monkeypatch.setattr(service_module, "_events_db_path",
+                        lambda: tmp_path / "events.db")
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    clock = Clock(now)
+    collector = FakeCollector(local=[
+        _raw("%1", command="opencode", path=str(folder))])
+    service = TmuxService(config, store=store, local_host="devbox",
+                          collector=collector, llm_client=None, clock=clock)
+    try:
+        service.sweep_local()
+        clock.now = now + 5.0
+        service.sweep_local()
+        candidates = [q for q in queries
+                      if "GROUP BY provider, session_id, cwd" in q]
+        assert len(candidates) == 1
+        assert len(queries) == 2
+        pane = service.document()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert pane["agent"]["session_id"] == "oc-1"
+        assert pane["agent"]["confidence"] == "probable"
+
+        collector.local = [
+            _raw("%1", command="opencode", path=str(tmp_path / "globex"))]
+        clock.now = now + 10.0
+        service.sweep_local()
+        candidates = [q for q in queries
+                      if "GROUP BY provider, session_id, cwd" in q]
+        assert len(candidates) == 2
+    finally:
+        store.close()
+
+
+def test_event_times_cached_for_fifteen_seconds(tmp_path, monkeypatch):
+    reads = []
+
+    def fake_events(ids, db):
+        reads.append(list(ids))
+        return {"sess-1": 1234.0}
+
+    monkeypatch.setattr(service_module, "last_event_times", fake_events)
+    monkeypatch.setattr(service_module, "map_other_agents",
+                        lambda *args, **kwargs: {})
+    monkeypatch.setattr(service_module, "_events_db_path",
+                        lambda: tmp_path / "events.db")
+    link = AgentLink("claude", "sess-1", confidence="exacto")
+    monkeypatch.setattr(service_module, "load_claude_sessions",
+                        lambda d: {"%1": link})
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    clock = Clock(5000.0)
+    collector = FakeCollector(local=[_raw("%1")])
+    service = TmuxService(config, store=store, local_host="devbox",
+                          collector=collector, llm_client=None, clock=clock)
+    try:
+        service.sweep_local()
+        assert len(reads) == 1
+        assert link.last_event_at == 1234.0
+        clock.now = 5010.0
+        service.sweep_local()
+        assert len(reads) == 1
+        clock.now = 5015.0
+        service.sweep_local()
+        assert len(reads) == 2
+    finally:
+        store.close()

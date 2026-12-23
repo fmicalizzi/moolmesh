@@ -7,7 +7,9 @@ import time
 from pathlib import Path
 
 from hub.log import get
-from hub.tmux.agents import last_messages, load_claude_sessions, session_counts
+from hub.tmux.agents import (last_event_times, last_messages,
+                             load_claude_sessions, map_other_agents,
+                             session_counts)
 from hub.tmux.category import categorize
 from hub.tmux.model import (CAT_OTHER, CAT_SHELL_IDLE, CATEGORIES, LIGHT_RED,
                             STATE_ACTIVE, PaneRaw, PaneView, Phrase, Signals,
@@ -18,6 +20,9 @@ log = get("tmux.service")
 
 # Seconds before a pane whose phrase request failed is asked again.
 RETRY_AFTER = 60.0
+# Cache TTLs for the likely agent mapping and the sessions' newest event.
+PROBABLE_TTL = 60.0
+EVENT_TIMES_TTL = 15.0
 
 # Lazy modules (the LLM layer may not exist in every build); tests can inject
 # fakes by assigning these module attributes.
@@ -150,6 +155,11 @@ class TmuxService:
         self._signals: dict[str, Signals] = {}
         self._hosts: dict[str, object] = {}
         self._agents: dict = {}
+        self._probable: dict = {}
+        self._probable_at: float | None = None
+        self._probable_key: tuple = ()
+        self._event_times: dict[str, float | None] = {}
+        self._event_times_at: float | None = None
         self._phrases: dict[str, Phrase] = self.store.load_phrases()
         self._llm_categories: dict[str, tuple[str, str]] = {}
         for key, phrase in self._phrases.items():
@@ -188,6 +198,26 @@ class TmuxService:
                 remaining[pane.key] = pane
             self._raws = remaining
             signals = self.tracker.update(list(remaining.values()), self._agents)
+            if agents is not None and host == self.local_host:
+                exact = dict(agents)
+                others = [p for p in panes if p.pane_id not in exact]
+                key = tuple(sorted((p.pane_id, p.command, p.path)
+                                   for p in others))
+                if (self._probable_at is None or key != self._probable_key
+                        or now - self._probable_at >= PROBABLE_TTL):
+                    changed = {
+                        p.pane_id: signals[p.key].changed_at
+                        for p in others if p.key in signals}
+                    self._probable = map_other_agents(
+                        others, _events_db_path(), now, changed)
+                    self._probable_key = key
+                    self._probable_at = now
+                merged = {**self._probable, **exact}
+                self._refresh_event_times(merged, now)
+                self._agents = merged
+                for pane in panes:
+                    if pane.key in signals:
+                        signals[pane.key].agent = merged.get(pane.pane_id)
             for raw in remaining.values():
                 if raw.host != self.local_host and raw.key in signals:
                     signals[raw.key].agent = None
@@ -220,6 +250,17 @@ class TmuxService:
         clear = getattr(self.store, "clear_llm_category", None)
         if clear is not None:
             clear(key)
+
+    def _refresh_event_times(self, links: dict, now: float) -> None:
+        session_ids = sorted({link.session_id for link in links.values()
+                              if link.session_id})
+        if (self._event_times_at is None
+                or now - self._event_times_at >= EVENT_TIMES_TTL):
+            found = last_event_times(session_ids, _events_db_path())
+            self._event_times = {sid: found.get(sid) for sid in session_ids}
+            self._event_times_at = now
+        for link in links.values():
+            link.last_event_at = self._event_times.get(link.session_id)
 
     def _track_active(self, signals: dict[str, Signals], now: float) -> None:
         for key, sig in signals.items():
