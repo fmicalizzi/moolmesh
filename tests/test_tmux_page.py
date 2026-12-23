@@ -50,6 +50,16 @@ def test_tmux_page_shows_tmux_ids_and_window_title_separator():
     assert "index + ' · ' + name" in raw
 
 
+def test_tmux_page_has_pane_categories_and_confidence():
+    raw = _html()
+    for needle in ("agente", "monitor_sistema", "monitor_flujo", "servidor",
+                   "shell_ejecutando", "shell_inactiva", "editor", "ssh",
+                   "otro", "confidence", "probable",
+                   "mapeo por carpeta y actividad", "ver más", "último evento"):
+        assert needle in raw, f"missing {needle!r}"
+    assert ".sort(" not in raw
+
+
 def test_tmux_page_never_assigns_html_with_api_data():
     raw = _html()
     # Only an empty-string reset (innerHTML = '') is allowed.

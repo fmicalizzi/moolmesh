@@ -142,6 +142,39 @@
   .pane-body { min-width: 0; flex: 1; }
   .pane-phrase-row { display: flex; align-items: baseline; gap: 6px; }
   .pane-tmux-id { display: inline-block; font-family: inherit; font-size: 11px; font-weight: 700; color: var(--accent); border: 1px solid rgba(200,184,138,.45); border-radius: 4px; padding: 0 5px; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+  .panes { display: flex; flex-direction: column; }
+  .legend { background: var(--bg2); border-bottom: 1px solid var(--border); padding: 6px 20px; font-size: 11px; color: var(--muted); }
+  .legend summary { cursor: pointer; width: fit-content; }
+  .legend-items { display: flex; flex-wrap: wrap; gap: 6px 10px; padding-top: 6px; }
+  .cat-tag { display: inline-block; font-size: 9px; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 0 5px; text-transform: uppercase; letter-spacing: .4px; flex: 0 0 auto; white-space: nowrap; }
+  .pane-cat-agente { padding: 11px 6px; }
+  .pane-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 2px; }
+  .pane-top .pane-tmux-id { margin-bottom: 0; }
+  .agent-provider { color: var(--cyan); font-size: 11px; font-weight: 600; overflow-wrap: anywhere; }
+  .agent-last-event { color: var(--muted); font-size: 10px; }
+  .chip-confidence { color: var(--amber); border-color: rgba(245,165,36,.35); cursor: help; }
+  .pane-phrase-agente { display: block; font-size: 14px; font-weight: 600; color: var(--text); margin: 2px 0 6px; line-height: 1.4; }
+  .pane-detail { margin: 4px 0 6px; font-size: 11px; color: var(--text); }
+  .pane-detail-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .pane-more { color: var(--accent); cursor: pointer; margin-left: 4px; font-size: 10px; text-decoration: underline; white-space: nowrap; }
+  .pane-meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin: 4px 0; }
+  .pane-line { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; font-size: 12px; }
+  .pane-line .pane-tmux-id { margin-bottom: 0; }
+  .pane-line .pane-phrase { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
+  .pane-cmd-line { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 0 auto; max-width: 40%; }
+  .pane-cat-monitor_sistema { padding: 5px 4px; }
+  .pane-cat-monitor_sistema .pane-line { font-family: inherit; font-size: 12px; }
+  .pane-cat-monitor_flujo { padding: 4px 4px; }
+  .pane-cat-monitor_flujo .pane-line { font-size: 10px; }
+  .pane-cat-servidor { padding: 6px 4px; }
+  .pane-cat-shell_ejecutando { padding: 8px 4px; }
+  .pane-medium-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; margin-bottom: 3px; }
+  .pane-medium-line .pane-tmux-id { margin-bottom: 0; }
+  .pane-phrase-medium { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px; white-space: normal; }
+  .pane-cat-shell_inactiva { padding: 4px 4px; border-top-color: transparent; }
+  .pane-minimal-line { font-size: 10px; color: var(--grey); overflow-wrap: anywhere; }
+  .pane-cat-editor, .pane-cat-ssh, .pane-cat-otro { padding: 6px 4px; }
+  .pane-cat-editor .pane-line, .pane-cat-ssh .pane-line, .pane-cat-otro .pane-line { font-size: 11px; }
   .pane-phrase { font-size: 12px; color: var(--text); overflow-wrap: anywhere; }
   .pane-phrase.private-text, .dialog-phrase.private-text { color: var(--muted); font-style: italic; }
   .phrase-warn { color: var(--amber); cursor: help; font-size: 12px; flex: 0 0 auto; }
@@ -229,6 +262,21 @@
 </div>
 
 <div class="server-error" id="server-status" hidden>sin conexión con el servidor</div>
+
+<details class="legend" id="category-legend">
+  <summary>Categorías de pane</summary>
+  <div class="legend-items">
+    <span class="cat-tag cat-tag-agente">agente</span>
+    <span class="cat-tag cat-tag-monitor_sistema">sistema</span>
+    <span class="cat-tag cat-tag-monitor_flujo">flujo</span>
+    <span class="cat-tag cat-tag-servidor">servidor</span>
+    <span class="cat-tag cat-tag-shell_ejecutando">shell ejecutando</span>
+    <span class="cat-tag cat-tag-shell_inactiva">shell inactiva</span>
+    <span class="cat-tag cat-tag-editor">editor</span>
+    <span class="cat-tag cat-tag-ssh">ssh</span>
+    <span class="cat-tag cat-tag-otro">otro</span>
+  </div>
+</details>
 
 <main id="hosts"></main>
 
@@ -388,6 +436,27 @@
     return box;
   }
 
+  var CATEGORY_LABELS = {
+    agente: 'agente',
+    monitor_sistema: 'sistema',
+    monitor_flujo: 'flujo',
+    servidor: 'servidor',
+    shell_ejecutando: 'shell',
+    shell_inactiva: 'shell inactiva',
+    editor: 'editor',
+    ssh: 'ssh',
+    otro: 'otro'
+  };
+
+  function normalizeCategory(cat) {
+    return typeof cat === 'string' && Object.prototype.hasOwnProperty.call(CATEGORY_LABELS, cat)
+      ? cat : 'otro';
+  }
+
+  function categoryTag(cat) {
+    return el('span', 'cat-tag cat-tag-' + cat, CATEGORY_LABELS[cat] || CATEGORY_LABELS.otro);
+  }
+
   function panePhraseText(pane) {
     if (pane && pane.private === true) return 'oculto por privacidad';
     if (pane && pane.phrase && String(pane.phrase).trim()) return String(pane.phrase);
@@ -404,60 +473,150 @@
     return '—';
   }
 
+  function appendPhraseWarn(parent, pane, priv) {
+    if (!priv && pane && pane.phrase_error) {
+      var warn = el('span', 'phrase-warn', '⚠');
+      warn.title = String(pane.phrase_error);
+      parent.appendChild(warn);
+    }
+  }
+
+  function agentLinkNode(ag) {
+    var link = el('a', 'chip chip-agent');
+    link.setAttribute('href', safeUrl(ag && ag.url));
+    var name = ag && ag.name ? String(ag.name) : '';
+    var provider = ag && ag.provider ? String(ag.provider) : '';
+    link.textContent = name && provider ? name + ' · ' + provider : (name || provider || 'sesión');
+    link.title = ag && ag.status ? String(ag.status) : 'abrir la sesión del agente';
+    return link;
+  }
+
+  function renderAgentPane(pane, row, priv, winIndex, light) {
+    var body = el('div', 'pane-body');
+    var ag = pane.agent || null;
+    var top = el('div', 'pane-top');
+    top.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, winIndex)));
+    top.appendChild(categoryTag('agente'));
+    var provider = ag && ag.provider ? String(ag.provider) : '';
+    if (!provider) provider = pane.command ? String(pane.command) : 'agente';
+    if (priv) provider = 'agente';
+    top.appendChild(el('span', 'agent-provider', provider));
+    if (ag && ag.confidence === 'probable') {
+      var conf = el('span', 'chip chip-confidence', 'probable');
+      conf.title = 'mapeo por carpeta y actividad';
+      top.appendChild(conf);
+    }
+    if (ag && ag.last_event_ago_s !== null && ag.last_event_ago_s !== undefined) {
+      top.appendChild(el('span', 'agent-last-event', 'último evento hace ' + fmtAge(ag.last_event_ago_s)));
+    }
+    body.appendChild(top);
+
+    var phraseRow = el('div', 'pane-phrase-row');
+    phraseRow.appendChild(el('span', 'pane-phrase pane-phrase-agente' + (priv ? ' private-text' : ''), panePhraseText(pane)));
+    appendPhraseWarn(phraseRow, pane, priv);
+    body.appendChild(phraseRow);
+
+    if (!priv && pane.detail && String(pane.detail).trim()) {
+      var detail = el('div', 'pane-detail');
+      detail.appendChild(el('span', 'pane-detail-text', String(pane.detail)));
+      detail.appendChild(el('span', 'pane-more', 'ver más'));
+      body.appendChild(detail);
+    }
+
+    var meta = el('div', 'pane-meta');
+    if (!priv && pane.location && String(pane.location).trim()) {
+      meta.appendChild(el('span', 'chip chip-loc', String(pane.location)));
+    }
+    if (!priv && ag) meta.appendChild(agentLinkNode(ag));
+    if (meta.childNodes.length) body.appendChild(meta);
+
+    var chips = el('div', 'chips');
+    if (pane.command) chips.appendChild(el('span', 'chip chip-cmd', pane.command));
+    if (pane.state) chips.appendChild(el('span', 'chip chip-state', pane.state));
+    chips.appendChild(el('span', 'chip chip-changed', 'cambió hace ' + fmtAge(pane.changed_ago_s)));
+    if (pane.project) chips.appendChild(el('span', 'chip chip-project', pane.project));
+    var reasons = Array.isArray(pane.reasons) ? pane.reasons : [];
+    reasons.forEach(function (reason) {
+      if (reason === null || reason === undefined || reason === '') return;
+      chips.appendChild(el('span', 'chip chip-reason', String(reason)));
+    });
+    body.appendChild(chips);
+    body.appendChild(el('div', 'pane-foot', 'frase de hace ' + fmtAge(pane.phrase_age_s)));
+
+    var main = el('div', 'pane-main');
+    main.appendChild(dot(light));
+    main.appendChild(body);
+    row.appendChild(main);
+  }
+
+  function appendInlinePhrase(line, pane, priv) {
+    var text = panePhraseText(pane);
+    var phrase = el('span', 'pane-phrase' + (priv ? ' private-text' : ''), text);
+    phrase.title = text;
+    line.appendChild(phrase);
+    appendPhraseWarn(line, pane, priv);
+  }
+
+  function renderInlinePane(pane, row, priv, winIndex, light, cat, withCommand) {
+    var line = el('div', 'pane-line');
+    line.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, winIndex)));
+    line.appendChild(dot(light));
+    if (withCommand && pane.command) {
+      line.appendChild(el('span', 'pane-cmd-line', pane.command));
+    }
+    appendInlinePhrase(line, pane, priv);
+    line.appendChild(categoryTag(cat));
+    row.appendChild(line);
+  }
+
+  function renderMediumPane(pane, row, priv, winIndex, light) {
+    var head = el('div', 'pane-medium-line');
+    head.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, winIndex)));
+    head.appendChild(dot(light));
+    if (pane.command) head.appendChild(el('span', 'pane-cmd-line', pane.command));
+    head.appendChild(categoryTag('shell_ejecutando'));
+    appendPhraseWarn(head, pane, priv);
+    row.appendChild(head);
+    var phrase = el('div', 'pane-phrase pane-phrase-medium' + (priv ? ' private-text' : ''), panePhraseText(pane));
+    row.appendChild(phrase);
+  }
+
+  function renderMinimalPane(pane, row, priv, winIndex) {
+    var location = '';
+    if (priv) {
+      location = 'oculto por privacidad';
+    } else if (pane.location && String(pane.location).trim()) {
+      location = String(pane.location);
+    }
+    var text = paneTmuxId(pane, winIndex) + ' · shell' + (location ? ' · ' + location : '');
+    row.appendChild(el('span', 'pane-minimal-line', text));
+  }
+
   function renderPane(pane, winIndex) {
     var key = pane && pane.key ? String(pane.key) : '';
     var priv = !!(pane && pane.private === true);
     var light = normalizeLight(pane ? pane.light : 'gris');
-    var row = el('div', 'pane clickable' + (priv ? ' is-private' : ''));
+    var cat = normalizeCategory(pane ? pane.category : 'otro');
+    var row = el('div', 'pane clickable pane-cat-' + cat + (priv ? ' is-private' : ''));
     row.dataset.key = key;
     row.dataset.private = priv ? '1' : '0';
+    row.dataset.category = cat;
     row.setAttribute('role', 'button');
     row.setAttribute('tabindex', '0');
 
-    var main = el('div', 'pane-main');
-    main.appendChild(dot(light));
-
-    var body = el('div', 'pane-body');
-    body.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, winIndex)));
-    var phraseRow = el('div', 'pane-phrase-row');
-    var phrase = el('span', 'pane-phrase' + (priv ? ' private-text' : ''), panePhraseText(pane));
-    phraseRow.appendChild(phrase);
-    if (!priv && pane && pane.phrase_error) {
-      var warn = el('span', 'phrase-warn', '⚠');
-      warn.title = String(pane.phrase_error);
-      phraseRow.appendChild(warn);
+    if (cat === 'agente') {
+      renderAgentPane(pane, row, priv, winIndex, light);
+    } else if (cat === 'monitor_sistema' || cat === 'monitor_flujo') {
+      renderInlinePane(pane, row, priv, winIndex, light, cat, false);
+    } else if (cat === 'servidor') {
+      renderInlinePane(pane, row, priv, winIndex, light, cat, true);
+    } else if (cat === 'shell_ejecutando') {
+      renderMediumPane(pane, row, priv, winIndex, light);
+    } else if (cat === 'shell_inactiva') {
+      renderMinimalPane(pane, row, priv, winIndex);
+    } else {
+      renderInlinePane(pane, row, priv, winIndex, light, cat, true);
     }
-    body.appendChild(phraseRow);
-
-    var chips = el('div', 'chips');
-    if (pane && pane.command) chips.appendChild(el('span', 'chip chip-cmd', pane.command));
-    if (!priv && pane && pane.location && String(pane.location).trim()) {
-      chips.appendChild(el('span', 'chip chip-loc', String(pane.location)));
-    }
-    if (pane && pane.state) chips.appendChild(el('span', 'chip chip-state', pane.state));
-    chips.appendChild(el('span', 'chip chip-changed', 'cambió hace ' + fmtAge(pane ? pane.changed_ago_s : null)));
-    if (pane && pane.project) chips.appendChild(el('span', 'chip chip-project', pane.project));
-    var reasons = pane && Array.isArray(pane.reasons) ? pane.reasons : [];
-    reasons.forEach(function (reason) {
-      if (reason === null || reason === undefined || reason === '') return;
-      chips.appendChild(el('span', 'chip chip-reason', reason));
-    });
-    if (pane && pane.agent) {
-      var ag = pane.agent;
-      var link = el('a', 'chip chip-agent');
-      link.setAttribute('href', safeUrl(ag.url));
-      var name = ag.name ? String(ag.name) : '';
-      var provider = ag.provider ? String(ag.provider) : '';
-      var label = name && provider ? name + ' · ' + provider : (name || provider || 'agente');
-      link.textContent = label;
-      if (ag.status) link.title = String(ag.status);
-      chips.appendChild(link);
-    }
-    body.appendChild(chips);
-    body.appendChild(el('div', 'pane-foot', 'frase de hace ' + fmtAge(pane ? pane.phrase_age_s : null)));
-
-    main.appendChild(body);
-    row.appendChild(main);
     return row;
   }
 
