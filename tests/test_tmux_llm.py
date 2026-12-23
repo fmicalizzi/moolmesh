@@ -3,9 +3,13 @@ import json
 import socket
 import pytest
 
-from hub.tmux.llm import (KIND_HINTS, LLMServer, LLMUnavailable, QwenClient,
-                          fallback_summary, pane_kind, phrase_for_pane,
-                          read_key, summary_for_window)
+from hub.tmux.llm import (CATEGORY_LIMITS, KIND_HINTS, LLMServer,
+                          LLMUnavailable, QwenClient, fallback_summary,
+                          pane_kind, phrase_for_pane, read_key,
+                          summary_for_window)
+from hub.tmux.model import (CAT_AGENT, CAT_EDITOR, CAT_FLOW_MONITOR,
+                            CAT_OTHER, CAT_SERVER, CAT_SHELL_IDLE,
+                            CAT_SHELL_RUNNING, CAT_SSH, CAT_SYSTEM_MONITOR)
 
 
 def _server(name="s1", url="http://fake.local/v1", model="qwen",
@@ -212,81 +216,76 @@ def test_phrase_for_pane_invalid_twice_returns_error():
     assert len(fake.calls) == 2
 
 
-def test_phrase_for_pane_truncates_phrase_to_120():
-    long_phrase = "a" * 200
-    fake = _FakeLLM([json.dumps({"frase": long_phrase, "semaforo": "ambar"})])
-    ph = phrase_for_pane(fake, "ctx", "QUIETO")
-    assert len(ph.text) == 120 and ph.light == "ambar"
+def test_phrase_for_pane_truncates_phrase_to_category_limit():
+    limits = {
+        CAT_AGENT: 120, CAT_SYSTEM_MONITOR: 80, CAT_FLOW_MONITOR: 60,
+        CAT_SERVER: 80, CAT_SHELL_RUNNING: 100, CAT_EDITOR: 60, CAT_SSH: 60,
+        CAT_OTHER: 60, CAT_SHELL_IDLE: 60,
+    }
+    assert CATEGORY_LIMITS == limits
+    for category, limit in limits.items():
+        fake = _FakeLLM([json.dumps({"frase": "a" * 200,
+                                     "semaforo": "ambar"})])
+        ph = phrase_for_pane(fake, "ctx", "QUIETO", category=category)
+        assert len(ph.text) == limit and ph.light == "ambar"
 
 
-@pytest.mark.parametrize("command,title,expected", [
-    ("htop", "", "monitor"),
-    ("btop", "", "monitor"),
-    ("top", "", "monitor"),
-    ("nvtop", "", "monitor"),
-    ("glances", "", "monitor"),
-    ("atop", "", "monitor"),
-    ("sensors", "", "monitor"),
-    ("nvidia-smi", "", "monitor"),
-    ("watch", "", "monitor"),
-    ("tail", "", "logs"),
-    ("journalctl", "", "logs"),
-    ("less", "", "logs"),
-    ("lnav", "", "logs"),
-    ("pytest", "", "tests"),
-    ("tox", "", "tests"),
-    ("nox", "", "tests"),
-    ("go test ./...", "", "tests"),
-    ("cargo", "", "tests"),
-    ("npm", "", "tests"),
-    ("yarn", "", "tests"),
-    ("pnpm", "", "tests"),
-    ("make", "", "tests"),
-    ("node", "npm test", "tests"),
-    ("python3", "running tests", "tests"),
-    ("claude", "", "agente"),
-    ("opencode", "", "agente"),
-    ("codex", "", "agente"),
-    ("qwen", "", "agente"),
-    ("gemini", "", "agente"),
-    ("cursor-agent", "", "agente"),
-    ("pi", "", "agente"),
-    ("bash", "", "shell"),
-    ("zsh", "", "shell"),
-    ("sh", "", "shell"),
-    ("fish", "", "shell"),
-    ("dash", "", "shell"),
-    ("vim", "", "editor"),
-    ("nvim", "", "editor"),
-    ("nano", "", "editor"),
-    ("emacs", "", "editor"),
-    ("hx", "", "editor"),
-    ("python3", "", "otro"),
-    ("", "", "otro"),
-])
-def test_pane_kind_families(command, title, expected):
-    assert pane_kind(command, title) == expected
+def test_pane_kind_is_a_category_alias():
+    assert pane_kind("htop", "") == CAT_SYSTEM_MONITOR
+    assert pane_kind("claude", "") == CAT_AGENT
+    assert pane_kind("bash", "") == CAT_SHELL_IDLE
+    assert pane_kind("vim", "") == CAT_EDITOR
+    assert pane_kind("tail", "") == CAT_SERVER
+    assert pane_kind("pytest", "") == CAT_SHELL_RUNNING
+    assert pane_kind("", "") == CAT_OTHER
 
 
-def test_pane_kind_ignores_path_prefix_and_case():
-    assert pane_kind("/usr/bin/htop", "") == "monitor"
-    assert pane_kind("CLAUDE", "") == "agente"
-    assert pane_kind("pytest", "TEST suite") == "tests"
+def test_phrase_for_pane_user_includes_category_and_format_hint():
+    for category in (CAT_AGENT, CAT_SYSTEM_MONITOR, CAT_FLOW_MONITOR,
+                     CAT_SERVER, CAT_SHELL_RUNNING, CAT_EDITOR, CAT_SSH,
+                     CAT_OTHER):
+        fake = _FakeLLM([json.dumps({"frase": "CPU 87 %",
+                                     "semaforo": "verde",
+                                     "detalle": "load 2.1"})])
+        ph = phrase_for_pane(fake, "pantalla", "estado=ACTIVO",
+                             category=category)
+        assert ph.detail == "load 2.1"
+        _system, user, _ = fake.calls[0]
+        assert f"Categoría: {category}. Formato: {KIND_HINTS[category]}" in user
+        assert "estado=ACTIVO" in user and "pantalla" in user
 
 
-def test_phrase_for_pane_user_includes_kind_hint():
-    fake = _FakeLLM([json.dumps({"frase": "CPU 87 %", "semaforo": "verde",
-                                 "detalle": "load 2.1"})])
-    ph = phrase_for_pane(fake, "pantalla", "estado=ACTIVO", kind="monitor")
-    assert ph.detail == "load 2.1"
-    _system, user, _ = fake.calls[0]
-    assert "Tipo de pane: monitor" in user
-    assert f"Pista: {KIND_HINTS['monitor']}" in user
-    assert "estado=ACTIVO" in user and "pantalla" in user
+def test_phrase_for_pane_category_positional_and_old_kind_keyword():
+    fake = _FakeLLM([json.dumps({"frase": "x", "semaforo": "verde"})])
+    phrase_for_pane(fake, "ctx", "x", CAT_FLOW_MONITOR)
+    assert f"Categoría: {CAT_FLOW_MONITOR}." in fake.calls[0][1]
+    fake = _FakeLLM([json.dumps({"frase": "x", "semaforo": "verde"})])
+    phrase_for_pane(fake, "ctx", "x", kind=CAT_SERVER)
+    assert f"Categoría: {CAT_SERVER}." in fake.calls[0][1]
 
-    fake = _FakeLLM([json.dumps({"frase": "falló", "semaforo": "rojo"})])
-    phrase_for_pane(fake, "ctx", "estado=ERROR luz=rojo", kind="shell")
-    assert f"Pista: {KIND_HINTS['error']}" in fake.calls[0][1]
+
+def test_phrase_for_pane_parses_optional_llm_category():
+    fake = _FakeLLM([json.dumps({"frase": "x", "semaforo": "verde",
+                                 "categoria": "servidor"})])
+    ph = phrase_for_pane(fake, "ctx", "x", category="shell_ejecutando")
+    assert ph.llm_category == "servidor"
+
+    fake = _FakeLLM([json.dumps({"frase": "x", "semaforo": "verde",
+                                 "categoria": "inventada"})])
+    ph = phrase_for_pane(fake, "ctx", "x", category="otro")
+    assert ph.llm_category == ""
+
+    fake = _FakeLLM([json.dumps({"frase": "x", "semaforo": "verde"})])
+    assert phrase_for_pane(fake, "ctx", "x", category="otro").llm_category == ""
+
+
+def test_system_pane_prompt_requests_optional_category():
+    from hub.tmux.llm import SYSTEM_PANE
+    assert "categoria" in SYSTEM_PANE and "opcional" in SYSTEM_PANE
+    for category in (CAT_AGENT, CAT_SYSTEM_MONITOR, CAT_FLOW_MONITOR,
+                     CAT_SERVER, CAT_SHELL_RUNNING, CAT_SHELL_IDLE,
+                     CAT_EDITOR, CAT_SSH, CAT_OTHER):
+        assert category in SYSTEM_PANE
 
 
 def test_phrase_for_pane_detail_is_optional_and_truncated_to_300():

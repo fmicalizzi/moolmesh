@@ -19,9 +19,14 @@ from typing import Any, Callable
 
 from hub import USER_AGENT
 from hub.log import get as get_logger
-from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY, LIGHT_RED,
-                            LIGHTS, STATE_ACTIVE, STATE_DEAD, STATE_ERROR,
-                            STATE_IDLE, STATE_STUCK, STATE_WAITING, Phrase)
+from hub.tmux.category import categorize
+from hub.tmux.model import (CAT_AGENT, CAT_EDITOR, CAT_FLOW_MONITOR,
+                            CAT_OTHER, CAT_SERVER, CAT_SHELL_IDLE,
+                            CAT_SHELL_RUNNING, CAT_SSH, CAT_SYSTEM_MONITOR,
+                            CATEGORIES, LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY,
+                            LIGHT_RED, LIGHTS, STATE_ACTIVE, STATE_DEAD,
+                            STATE_ERROR, STATE_IDLE, STATE_STUCK,
+                            STATE_WAITING, Phrase)
 from hub.tmux.redact import redact
 
 _log = get_logger("TmuxLLM")
@@ -224,64 +229,55 @@ class QwenClient:
         return {"servers": servers, "requests_per_min": self.requests_per_min()}
 
 
-_MONITOR_COMMANDS = {"htop", "btop", "top", "nvtop", "glances", "atop",
-                     "sensors", "nvidia-smi", "watch"}
-_LOG_COMMANDS = {"tail", "journalctl", "less", "lnav"}
-_TEST_COMMANDS = {"pytest", "tox", "nox", "cargo", "make", "npm", "yarn",
-                  "pnpm"}
-_AGENT_COMMANDS = {"claude", "opencode", "codex", "qwen", "gemini",
-                   "cursor-agent", "pi"}
-_SHELL_COMMANDS = {"bash", "zsh", "sh", "fish", "dash"}
-_EDITOR_COMMANDS = {"vim", "nvim", "nano", "emacs", "hx"}
+CATEGORY_LIMITS: dict[str, int] = {
+    CAT_AGENT: 120,
+    CAT_SYSTEM_MONITOR: 80,
+    CAT_FLOW_MONITOR: 60,
+    CAT_SERVER: 80,
+    CAT_SHELL_RUNNING: 100,
+    CAT_SHELL_IDLE: 60,
+    CAT_EDITOR: 60,
+    CAT_SSH: 60,
+    CAT_OTHER: 60,
+}
 
 KIND_HINTS: dict[str, str] = {
-    "monitor": "di % de CPU, carga, temperatura y memoria que se ven, y el proceso que más consume",
-    "tests": "cuántos pasaron/fallaron/omitidos",
-    "agente": "en qué tarea está y cuál fue su último paso",
-    "shell": "el último comando y su resultado; si está inactiva, dónde está parada (usa la ubicación)",
-    "logs": "la última línea relevante o el último error",
-    "editor": "el archivo abierto y lo más relevante que se ve",
-    "error": "el mensaje de error corto",
-    "otro": "lo más importante que se ve",
+    CAT_AGENT: "oración de hasta 120 caracteres con la tarea y el último paso; detalle completo",
+    CAT_SYSTEM_MONITOR: "una línea de datos de hasta 80 caracteres, sin verbos, p. ej. CPU 34% · carga 2.1 · RAM 18/31G · 61°C · top: python",
+    CAT_FLOW_MONITOR: "una línea corta de hasta 60 caracteres con el resumen de lo que reporta, p. ej. 4 roles: 1 activo, 3 quietos",
+    CAT_SERVER: "hasta 80 caracteres: arriba/caído + último evento o error",
+    CAT_SHELL_RUNNING: "hasta 100 caracteres: el comando y su avance o resultado",
+    CAT_SHELL_IDLE: "frase programática shell · ubicación (no la responde el LLM)",
+    CAT_EDITOR: "hasta 60 caracteres, compacta",
+    CAT_SSH: "hasta 60 caracteres, compacta",
+    CAT_OTHER: "hasta 60 caracteres, compacta",
 }
 
 
 def pane_kind(command: str, title: str) -> str:
-    """Classify a pane into a prompt kind from its command and title."""
-    tokens = (command or "").strip().lower().split()
-    base = tokens[0].rsplit("/", 1)[-1] if tokens else ""
-    if base in _MONITOR_COMMANDS:
-        return "monitor"
-    if base in _LOG_COMMANDS:
-        return "logs"
-    if base == "go" and "test" in tokens[1:]:
-        return "tests"
-    if base in _TEST_COMMANDS or "test" in (title or "").lower():
-        return "tests"
-    if base in _AGENT_COMMANDS:
-        return "agente"
-    if base in _SHELL_COMMANDS:
-        return "shell"
-    if base in _EDITOR_COMMANDS:
-        return "editor"
-    return "otro"
+    """Compatibility alias: the pane's programmatic category."""
+    return categorize(command, [], title)
 
 
 SYSTEM_PANE = (
     "Recibís la pantalla de un pane de tmux. Respondé SOLO un objeto JSON "
     'con la forma {"frase": "...", "detalle": "...", "semaforo": '
-    '"verde|ambar|rojo|gris", "motivo": "..."}, sin texto adicional ni '
-    "bloque de código. La frase, en español, tiene como máximo 120 "
-    "caracteres y dice el dato concreto más importante del momento, nunca "
-    'una frase genérica como "monitorea el sistema". El detalle, en '
-    "español, tiene como máximo 300 caracteres y resume los datos concretos "
-    "que se ven: números, nombres de tests, último comando. No copies "
-    "secretos, claves, tokens ni rutas largas. Usá semaforo \"rojo\" si "
-    "necesita al usuario (permiso, pregunta o error), \"ambar\" si terminó y "
-    "espera instrucción, \"verde\" si trabaja normalmente y \"gris\" si está "
-    "inactivo. Ejemplos de buenas frases: \"CPU 87 %, htop: python usa 42 % "
-    "de memoria\", \"pytest: 118 pasaron, 2 fallaron\", \"claude completó 3 "
-    "pasos y espera permiso\"."
+    '"verde|ambar|rojo|gris", "motivo": "...", "categoria": "..."}, sin texto '
+    "adicional ni bloque de código. La frase y el detalle van en español; "
+    "respetá el formato y el tope de caracteres de la pista. La frase dice el "
+    "dato concreto más importante del momento, nunca una frase genérica como "
+    '"monitorea el sistema". El detalle resume los datos concretos que se '
+    "ven: números, nombres de tests, último comando. No copies secretos, "
+    "claves, tokens ni rutas largas. Usá semaforo \"rojo\" si necesita al "
+    "usuario (permiso, pregunta o error), \"ambar\" si terminó y espera "
+    "instrucción, \"verde\" si trabaja normalmente y \"gris\" si está "
+    "inactivo. El campo opcional \"categoria\" es tu corrección de la "
+    "categoría programática si la ves mal; debe ser una de: agente, "
+    "monitor_sistema, monitor_flujo, servidor, shell_ejecutando, "
+    "shell_inactiva, editor, ssh, otro; omitilo si está bien. Ejemplos: "
+    "\"CPU 34% · carga 2.1 · RAM 18/31G · 61°C · top: python\", "
+    "\"4 roles: 1 activo, 3 quietos\", \"claude completó 3 pasos y espera "
+    "permiso\"."
 )
 
 SYSTEM_SUMMARY = (
@@ -322,7 +318,15 @@ def _normal_light(value) -> str | None:
     return _LIGHT_ALIASES.get(word, word)
 
 
-def _validated_phrase(raw: str) -> tuple[str, str, str, str] | None:
+def _llm_category(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    word = value.strip().lower()
+    return word if word in CATEGORIES else ""
+
+
+def _validated_phrase(raw: str, category: str = CAT_OTHER
+                      ) -> tuple[str, str, str, str, str] | None:
     obj = _first_json_object(raw)
     if obj is None:
         return None
@@ -341,25 +345,37 @@ def _validated_phrase(raw: str) -> tuple[str, str, str, str] | None:
         detalle = ""
     elif not isinstance(detalle, str):
         detalle = str(detalle)
-    return frase, light, motivo.strip(), detalle.strip()
+    limit = CATEGORY_LIMITS.get(category, 120)
+    frase = redact(frase)[:limit]
+    return frase, light, motivo.strip(), detalle.strip(), _llm_category(
+        obj.get("categoria"))
 
 
 def phrase_for_pane(client: QwenClient, context_text: str,
-                    signals_summary: str, kind: str = "otro") -> Phrase:
+                    signals_summary: str, category: str = CAT_OTHER,
+                    kind: str | None = None) -> Phrase:
     """Ask the LLM for the phrase and light of one pane (one retry)."""
-    hint_kind = "error" if "error" in (signals_summary or "").lower() else kind
-    hint = KIND_HINTS.get(hint_kind, KIND_HINTS["otro"])
-    user = (f"Tipo de pane: {kind}. Pista: {hint}\n"
+    if kind is not None:
+        category = kind
+    cat = category if category in CATEGORIES else CAT_OTHER
+    hint = KIND_HINTS.get(cat, KIND_HINTS[CAT_OTHER])
+    user = (f"Categoría: {cat}. Formato: {hint}\n"
             f"Señales: {signals_summary}\n\nPantalla del pane:\n{context_text}")
+    limit = CATEGORY_LIMITS.get(cat, 120)
     for _attempt in range(2):
         raw, server = client.complete(SYSTEM_PANE, user)
-        parsed = _validated_phrase(raw)
+        parsed = _validated_phrase(raw, cat)
         if parsed is not None:
-            text, light, motivo, detalle = parsed
-            return Phrase(text=redact(text)[:120], light=light,
-                          reason=redact(motivo), detail=redact(detalle)[:300],
-                          generated_at=time.time(), server=server)
-    return Phrase(text="", error="respuesta inválida del LLM")
+            text, light, motivo, detalle, llm_category = parsed
+            phrase = Phrase(
+                text=redact(text)[:limit], light=light,
+                reason=redact(motivo), detail=redact(detalle)[:300],
+                generated_at=time.time(), server=server)
+            phrase.llm_category = llm_category
+            return phrase
+    phrase = Phrase(text="", error="respuesta inválida del LLM")
+    phrase.llm_category = ""
+    return phrase
 
 
 def _one_line(raw: str) -> str:

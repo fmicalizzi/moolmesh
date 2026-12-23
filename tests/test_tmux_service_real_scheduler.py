@@ -25,10 +25,12 @@ class _Collector:
 
 
 def _pane(pid, content):
-    return PaneRaw(host="devbox", session="lab", window_index=1, window_name="acme",
+    pane = PaneRaw(host="devbox", session="lab", window_index=1, window_name="acme",
                    window_id="@1", pane_id=pid, pane_index=int(pid[1:]), pid=1,
                    command="bash", path="/Users/u/work/acme", title="", active=True,
                    dead=False, window_activity=0, width=80, height=24, content=content)
+    pane.procs = ["bash", "python"]
+    return pane
 
 
 def test_phrases_and_summary_with_real_modules(tmp_path, monkeypatch):
