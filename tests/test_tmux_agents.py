@@ -201,25 +201,66 @@ def test_exact_claude_registry_vs_probable_mapping(tmp_path):
 
 
 def test_map_other_agents_cwd_match_recent_and_last_event(tmp_path):
+    repo = tmp_path / "acme"
+    (repo / ".git").mkdir(parents=True)
+    sub = repo / "sub"
+    sub.mkdir()
     db = _db(tmp_path, [
-        {"session_id": "old", "ts": NOW - 90_000, "cwd": "/work/acme"},
-        {"session_id": "older", "ts": NOW - 500, "cwd": "/work/acme"},
-        {"session_id": "latest", "ts": NOW - 80, "cwd": "/work/acme"},
+        {"session_id": "old", "ts": NOW - 400_000, "cwd": str(repo)},
+        {"session_id": "older", "ts": NOW - 500, "cwd": str(repo)},
+        {"session_id": "latest", "ts": NOW - 80, "cwd": str(repo)},
     ])
     links = map_other_agents(
-        [_pane("%1", command="opencode", path="/work/acme/sub")],
+        [_pane("%1", command="opencode", path=str(sub))],
         db, NOW, {"%1": NOW - 80})
     assert links["%1"].session_id == "latest"
     assert links["%1"].last_event_at == NOW - 80
 
     links = map_other_agents(
-        [_pane("%1", command="opencode", path="/work/other")], db, NOW)
+        [_pane("%1", command="opencode", path=str(tmp_path / "other"))],
+        db, NOW)
     assert links == {}
 
 
-def test_map_other_agents_session_older_than_24h_is_out(tmp_path):
-    db = _db(tmp_path, [{"session_id": "stale", "ts": NOW - 86_401}])
+def test_map_other_agents_matches_only_within_the_same_git_root(tmp_path):
+    repo = tmp_path / "acme"
+    (repo / ".git").mkdir(parents=True)
+    sub = repo / "sub"
+    sub.mkdir()
+    other = tmp_path / "globex"
+    (other / ".git").mkdir(parents=True)
+    db = _db(tmp_path, [{"session_id": "repo-sess", "ts": NOW - 60,
+                         "cwd": str(repo)}])
+    assert map_other_agents(
+        [_pane("%1", command="opencode", path=str(sub))], db, NOW
+    )["%1"].session_id == "repo-sess"
+    assert map_other_agents(
+        [_pane("%1", command="opencode", path=str(other))], db, NOW) == {}
+
+
+
+def test_map_other_agents_without_git_matches_only_equal(tmp_path):
+    db = _db(tmp_path, [{"session_id": "exact", "ts": NOW - 60,
+                         "cwd": "/work/acme"}])
+    assert map_other_agents(
+        [_pane("%1", command="opencode", path="/work/acme")], db, NOW
+    )["%1"].session_id == "exact"
+    assert map_other_agents(
+        [_pane("%1", command="opencode", path="/work/acme/sub")], db, NOW) == {}
+
+
+def test_map_other_agents_window_is_seven_days(tmp_path):
+    old_dir = tmp_path / "stale"
+    old_dir.mkdir()
+    db = _db(old_dir, [{"session_id": "stale", "ts": NOW - 7 * 86400 - 1}])
     assert map_other_agents([_pane("%1", command="opencode")], db, NOW) == {}
+
+    recent_dir = tmp_path / "recent"
+    recent_dir.mkdir()
+    db2 = _db(recent_dir, [{"session_id": "recent",
+                            "ts": NOW - 3 * 86400}])
+    links = map_other_agents([_pane("%1", command="opencode")], db2, NOW)
+    assert links["%1"].session_id == "recent"
 
 
 def test_two_panes_same_folder_disambiguated_by_time(tmp_path):

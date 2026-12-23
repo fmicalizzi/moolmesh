@@ -24,8 +24,10 @@ _PROVIDERS = {
     "cursor": "cursor",
     "antigravity": "antigravity",
 }
-_ACTIVITY_WINDOW = 86400.0
+_ACTIVITY_WINDOW = 7 * 86400.0
 _CORRELATION_WINDOW = 120.0
+_GIT_ROOT_CACHE: dict[str, str | None] = {}
+_GIT_CACHE_LIMIT = 512
 
 
 def _updated_key(value) -> float:
@@ -81,79 +83,135 @@ def _norm_path(path: str) -> str:
     return norm or ("/" if (path or "").strip() else "")
 
 
+def _git_root(path: str) -> str | None:
+    """Nearest ancestor directory with ``.git``, cached per path."""
+    norm = _norm_path(path)
+    if not norm:
+        return None
+    if norm in _GIT_ROOT_CACHE:
+        return _GIT_ROOT_CACHE[norm]
+    current = norm
+    found: str | None = None
+    while True:
+        try:
+            if os.path.exists(os.path.join(current, ".git")):
+                found = current
+                break
+        except OSError:
+            break
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    if len(_GIT_ROOT_CACHE) >= _GIT_CACHE_LIMIT:
+        _GIT_ROOT_CACHE.clear()
+    _GIT_ROOT_CACHE[norm] = found
+    return found
+
+
 def _same_tree(path: str, cwd: str) -> bool:
+    """Equal, or ancestor/descendant inside the same git repository root."""
     a, b = _norm_path(path), _norm_path(cwd)
     if not a or not b:
         return False
     if a == b:
         return True
-    return a.startswith(b + "/") or b.startswith(a + "/")
+    if not (a.startswith(b + "/") or b.startswith(a + "/")):
+        return False
+    root_a, root_b = _git_root(a), _git_root(b)
+    return bool(root_a and root_b and root_a == root_b)
+
+
+def _cutoff_iso(now: float) -> str:
+    return datetime.fromtimestamp(now - _ACTIVITY_WINDOW, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def _read_sessions(db: Path, providers: set[str],
                    now: float) -> dict[str, dict]:
-    """Sessions of the given providers seen in events.db, keyed by session_id."""
+    """Recent sessions of the given providers, in one grouped read-only query."""
     conn = None
     rows: list[tuple] = []
+    marks = ",".join("?" for _ in providers)
+    params = (_cutoff_iso(now), *sorted(providers))
+    sql = ("""SELECT provider, session_id, cwd, MAX(timestamp)
+              FROM events INDEXED BY idx_events_timestamp
+              WHERE timestamp > ? AND provider IN (%s)
+              GROUP BY provider, session_id, cwd""" % marks)
     try:
         conn = connect_ro(db)
-        marks = ",".join("?" for _ in providers)
-        rows = conn.execute(
-            f"""SELECT provider, session_id, cwd, timestamp
-                FROM events WHERE provider IN ({marks})""",
-            tuple(sorted(providers)),
-        ).fetchall()
+        try:
+            rows = conn.execute(sql, params).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such index" not in str(exc).lower():
+                raise
+            rows = conn.execute(
+                sql.replace(" INDEXED BY idx_events_timestamp", ""),
+                params).fetchall()
     except (sqlite3.Error, OSError) as exc:
         log.debug("no pude leer eventos de %s: %s", db, exc)
         return {}
     finally:
         if conn is not None:
             conn.close()
-    cutoff = now - _ACTIVITY_WINDOW
     sessions: dict[str, dict] = {}
-    for provider, session_id, cwd, timestamp in rows:
+    for provider, session_id, cwd, latest in rows:
         if not session_id:
             continue
-        ts = _epoch(timestamp)
+        ts = _epoch(latest)
         if ts is None:
             continue
         key = f"{provider}\x00{session_id}"
         rec = sessions.setdefault(key, {
             "provider": provider, "session_id": str(session_id),
-            "cwds": set(), "times": [], "last": ts, "recent": False,
+            "cwds": set(), "times": [], "last": ts, "recent": True,
         })
         if cwd:
             rec["cwds"].add(str(cwd))
         rec["times"].append(ts)
         if ts > rec["last"]:
             rec["last"] = ts
-        if ts >= cutoff:
-            rec["recent"] = True
     return sessions
+
+
+def last_event_times(session_ids, db_path: Path | str) -> dict[str, float]:
+    """Newest event epoch per session id, in one grouped query."""
+    ids = sorted({str(sid) for sid in session_ids or () if sid})
+    if not ids:
+        return {}
+    db = Path(db_path)
+    if not db.exists():
+        return {}
+    conn = None
+    rows: list[tuple] = []
+    try:
+        conn = connect_ro(db)
+        marks = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            f"""SELECT session_id, MAX(timestamp)
+                FROM events WHERE session_id IN ({marks})
+                GROUP BY session_id""",
+            tuple(ids),
+        ).fetchall()
+    except (sqlite3.Error, OSError) as exc:
+        log.debug("no pude leer últimos eventos de %s: %s", db, exc)
+        return {}
+    finally:
+        if conn is not None:
+            conn.close()
+    out: dict[str, float] = {}
+    for session_id, latest in rows:
+        ts = _epoch(latest)
+        if session_id and ts is not None:
+            out[str(session_id)] = ts
+    return out
 
 
 def session_last_event(session_id: str, db_path: Path | str) -> float | None:
     """Epoch of the newest event of a session, or ``None``."""
     if not session_id:
         return None
-    db = Path(db_path)
-    if not db.exists():
-        return None
-    conn = None
-    try:
-        conn = connect_ro(db)
-        rows = conn.execute(
-            "SELECT timestamp FROM events WHERE session_id = ?",
-            (str(session_id),),
-        ).fetchall()
-    except (sqlite3.Error, OSError) as exc:
-        log.debug("no pude leer último evento de %s: %s", session_id, exc)
-        return None
-    finally:
-        if conn is not None:
-            conn.close()
-    times = [ts for ts in (_epoch(row[0]) for row in rows) if ts is not None]
-    return max(times) if times else None
+    return last_event_times([session_id], db_path).get(str(session_id))
 
 
 def _nearest(changed_at: float, times: list[float]) -> float | None:
