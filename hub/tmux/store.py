@@ -7,6 +7,7 @@ history of state/light changes. It never stores the captured screen.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from dataclasses import asdict
@@ -133,6 +134,11 @@ class TmuxStore:
         with self._lock:
             self._conn.executescript(_SCHEMA)
             self._conn.commit()
+        # The LLM phrases describe what is on people's screens: owner-only.
+        try:
+            os.chmod(self.db_path, 0o600)
+        except OSError:
+            log.warning("no pude restringir permisos de %s", self.db_path, exc_info=True)
 
     def save_sweep(self, hosts: list[HostStatus],
                    panes: list[tuple[PaneRaw, Signals]], now: float) -> None:

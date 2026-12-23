@@ -160,3 +160,11 @@ def test_phrase_upsert_overwrites(tmp_path):
         assert summary.text == "two" and summary.error == "e"
     finally:
         store.close()
+
+
+def test_db_file_is_owner_only(tmp_path):
+    import stat
+    from hub.tmux.store import TmuxStore
+    store = TmuxStore(tmp_path / "tmux.db")
+    store.close()
+    assert stat.S_IMODE((tmp_path / "tmux.db").stat().st_mode) == 0o600
