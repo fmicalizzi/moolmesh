@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS panes (
     content_hash TEXT NOT NULL,
     changed_at REAL NOT NULL,
     project TEXT NOT NULL,
+    location TEXT NOT NULL DEFAULT '',
     private INTEGER NOT NULL,
     agent_json TEXT,
     updated_at REAL NOT NULL
@@ -60,6 +61,7 @@ CREATE TABLE IF NOT EXISTS phrases (
     text TEXT NOT NULL,
     light TEXT,
     reason TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
     generated_at REAL NOT NULL,
     server TEXT NOT NULL,
     content_hash TEXT NOT NULL,
@@ -133,12 +135,24 @@ class TmuxStore:
         self._lock = threading.Lock()
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            self._migrate_columns()
             self._conn.commit()
         # The LLM phrases describe what is on people's screens: owner-only.
         try:
             os.chmod(self.db_path, 0o600)
         except OSError:
             log.warning("no pude restringir permisos de %s", self.db_path, exc_info=True)
+
+    def _migrate_columns(self) -> None:
+        self._add_column("panes", "location", "TEXT NOT NULL DEFAULT ''")
+        self._add_column("phrases", "detail", "TEXT NOT NULL DEFAULT ''")
+
+    def _add_column(self, table: str, column: str, definition: str) -> None:
+        columns = {row[1] for row in
+                   self._conn.execute(f"PRAGMA table_info({table})")}
+        if column not in columns:
+            self._conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def save_sweep(self, hosts: list[HostStatus],
                    panes: list[tuple[PaneRaw, Signals]], now: float) -> None:
@@ -173,9 +187,9 @@ class TmuxStore:
                            window_id, pane_id, pane_index, pid, command, path,
                            title, active, dead, window_activity, width, height,
                            state, light, reasons_json, content_hash, changed_at,
-                           project, private, agent_json, updated_at)
+                           project, location, private, agent_json, updated_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(key) DO UPDATE SET
                            host = excluded.host, session = excluded.session,
                            window_index = excluded.window_index,
@@ -193,6 +207,7 @@ class TmuxStore:
                            content_hash = excluded.content_hash,
                            changed_at = excluded.changed_at,
                            project = excluded.project,
+                           location = excluded.location,
                            private = excluded.private,
                            agent_json = excluded.agent_json,
                            updated_at = excluded.updated_at""",
@@ -202,8 +217,9 @@ class TmuxStore:
                      raw.title, int(bool(raw.active)), int(bool(raw.dead)),
                      int(raw.window_activity), int(raw.width), int(raw.height),
                      sig.state, sig.light, reasons_json, sig.content_hash,
-                     float(sig.changed_at), sig.project, int(bool(sig.private)),
-                     _agent_to_json(sig.agent), float(now)))
+                     float(sig.changed_at), sig.project, sig.location,
+                     int(bool(sig.private)), _agent_to_json(sig.agent),
+                     float(now)))
                 before = prev.get(raw.key)
                 if before is None or before != (sig.state, sig.light):
                     self._conn.execute(
@@ -216,17 +232,17 @@ class TmuxStore:
         with self._lock:
             self._conn.execute(
                 """INSERT INTO phrases (
-                       key, text, light, reason, generated_at, server,
+                       key, text, light, reason, detail, generated_at, server,
                        content_hash, error)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(key) DO UPDATE SET
                        text = excluded.text, light = excluded.light,
-                       reason = excluded.reason,
+                       reason = excluded.reason, detail = excluded.detail,
                        generated_at = excluded.generated_at,
                        server = excluded.server,
                        content_hash = excluded.content_hash,
                        error = excluded.error""",
-                (key, phrase.text, phrase.light, phrase.reason,
+                (key, phrase.text, phrase.light, phrase.reason, phrase.detail,
                  float(phrase.generated_at), phrase.server,
                  phrase.content_hash, phrase.error))
             self._conn.commit()
@@ -252,6 +268,7 @@ class TmuxStore:
                 text=row["text"],
                 light=row["light"],
                 reason=row["reason"],
+                detail=row["detail"],
                 generated_at=float(row["generated_at"]),
                 server=row["server"],
                 content_hash=row["content_hash"],
@@ -294,6 +311,7 @@ class TmuxStore:
         phrases = {
             row["key"]: Phrase(
                 text=row["text"], light=row["light"], reason=row["reason"],
+                detail=row["detail"],
                 generated_at=float(row["generated_at"]), server=row["server"],
                 content_hash=row["content_hash"], error=row["error"])
             for row in phrase_rows
@@ -326,6 +344,7 @@ class TmuxStore:
                 content_hash=row["content_hash"],
                 changed_at=float(row["changed_at"]),
                 project=row["project"],
+                location=row["location"],
                 private=bool(row["private"]),
                 agent=_agent_from_json(row["agent_json"]),
             )

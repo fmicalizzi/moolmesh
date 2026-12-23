@@ -5,7 +5,9 @@ import time
 from types import SimpleNamespace
 
 import hub.tmux.service as service_module
+from hub.cache.event_store import EventStore
 from hub.config import HubConfig
+from hub.tmux.llm import pane_kind
 from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_RED,
                             STATE_ACTIVE, STATE_IDLE, STATE_WAITING,
                             AgentLink, HostStatus, PaneRaw, Phrase, Signals)
@@ -58,9 +60,13 @@ class FakeLLM:
         self.summary_fn = summary_fn
         self.fallback_text = fallback_text
 
-    def phrase_for_pane(self, client, context_text, signals_summary):
-        self.phrase_calls.append((client, context_text, signals_summary))
+    def phrase_for_pane(self, client, context_text, signals_summary,
+                        kind="otro"):
+        self.phrase_calls.append((client, context_text, signals_summary, kind))
         return self.phrase_fn(client, context_text, signals_summary)
+
+    def pane_kind(self, command, title):
+        return pane_kind(command, title)
 
     def summary_for_window(self, client, window_name, pane_phrases):
         self.summary_calls.append((client, window_name, pane_phrases))
@@ -105,6 +111,16 @@ class FakeClient:
     def status(self):
         self.status_calls += 1
         return {"servers": [{"name": "fake"}], "requests_per_min": 7.5}
+
+
+class RecordingClient(FakeClient):
+    def __init__(self):
+        super().__init__()
+        self.complete_calls = []
+
+    def complete(self, system, user, max_tokens=200):
+        self.complete_calls.append((system, user))
+        return '{"frase": "resumen", "semaforo": "gris"}', "fake"
 
 
 class FakeCollector:
@@ -205,10 +221,13 @@ def test_private_phrase_skips_llm(tmp_path, monkeypatch):
         assert fake_llm.phrase_calls == []
         assert fake_context.build_calls == []
         saved = store.load_phrases()["devbox/%1"]
-        assert saved.text == "oculto por privacidad"
+        assert saved.text == (
+            "claude quieto hace 133 min (contenido oculto por privacidad)")
+        assert saved.light is None
         assert saved.generated_at == 9000.0
         assert saved.content_hash == hashlib.sha1(
             b"PANTALLA-SECRETA").hexdigest()
+        assert "PANTALLA-SECRETA" not in saved.text
         assert service.pane_tail("devbox/%1") == {
             "key": "devbox/%1", "private": True}
         # The summary still covers the window.
@@ -296,6 +315,9 @@ def test_context_agent_text_and_signals_summary(tmp_path, monkeypatch):
         summaries = [call[2] for call in fake_llm.phrase_calls]
         assert all("comando=" in s and "estado=" in s and "luz=" in s
                    and "motivos=" in s for s in summaries)
+        assert all("ubicación=" in s and "kind=" in s for s in summaries)
+        kinds = {call[3] for call in fake_llm.phrase_calls}
+        assert "agente" in kinds
     finally:
         store.close()
 
@@ -387,6 +409,182 @@ def test_agent_url_uses_configured_base(tmp_path, monkeypatch):
         doc = service.document()
         pane = doc["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
         assert pane["agent"]["url"] == "http://dash.example/?session=sess-1"
+    finally:
+        store.close()
+
+
+def test_private_phrase_three_forms_with_fake_clock(tmp_path, monkeypatch):
+    deny = tmp_path / "deny.txt"
+    deny.write_text("acme\n", encoding="utf-8")
+    config = HubConfig(tmux_denylist_file=str(deny))
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {"%1": AgentLink("claude", "sess-1", "", "")})
+        monkeypatch.setattr(service_module, "_events_db_path",
+                            lambda: tmp_path / "absent.db")
+        clock = Clock(1000.0)
+        collector = FakeCollector(local=[
+            _raw("%1", path="/home/u/acme/secret", content="esc to interrupt"),
+            _raw("%2", pidx=1, command="bash", path="/home/u/acme/other",
+                 content="listo"),
+        ])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=clock)
+        service.sweep_local()
+
+        clock.now = 1300.0
+        service.sweep_local()
+        service.refresh_phrases()
+        phrases = store.load_phrases()
+        assert phrases["devbox/%1"].text == (
+            "Claude trabajando hace 5 min (contenido oculto por privacidad)")
+        assert phrases["devbox/%2"].text == (
+            "bash quieto hace 5 min (contenido oculto por privacidad)")
+
+        collector.local = [
+            _raw("%1", path="/home/u/acme/secret", content="listo"),
+            _raw("%2", pidx=1, command="bash", path="/home/u/acme/other",
+                 content="listo"),
+        ]
+        clock.now = 1540.0
+        service.sweep_local()
+        clock.now = 1660.0
+        service.sweep_local()
+        service.refresh_phrases()
+        phrases = store.load_phrases()
+        assert phrases["devbox/%1"].text == (
+            "Claude trabajó 9 min, quieto hace 2 min "
+            "(contenido oculto por privacidad)")
+    finally:
+        store.close()
+
+
+def test_private_phrase_appends_session_counts_from_events_db(tmp_path,
+                                                              monkeypatch):
+    deny = tmp_path / "deny.txt"
+    deny.write_text("acme\n", encoding="utf-8")
+    config = HubConfig(tmux_denylist_file=str(deny))
+    events_db = tmp_path / "events.db"
+    events = EventStore(db_path=events_db)
+    try:
+        for i, tool in enumerate([None, "Bash", "Read", ""]):
+            events.store({
+                "provider": "claude", "project": "widget-services",
+                "event_type": "assistant",
+                "timestamp": f"2026-01-01T00:00:0{i}Z",
+                "session_id": "sess-1", "summary": f"event {i}",
+                "tool_name": tool,
+            })
+        events.store({
+            "provider": "claude", "project": "widget-services",
+            "event_type": "assistant", "timestamp": "2026-01-01T00:00:09Z",
+            "session_id": "other", "summary": "other", "tool_name": "Bash",
+        })
+    finally:
+        events.close()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {"%1": AgentLink("claude", "sess-1", "", "")})
+        monkeypatch.setattr(service_module, "_events_db_path",
+                            lambda: events_db)
+        collector = FakeCollector(local=[
+            _raw("%1", path="/home/u/acme/secret", content="listo")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock(5000.0))
+        service.sweep_local()
+        service.refresh_phrases()
+        saved = store.load_phrases()["devbox/%1"]
+        assert saved.text == (
+            "Claude quieto hace 66 min (contenido oculto por privacidad)"
+            " · 4 mensajes, 2 herramientas")
+        assert "listo" not in saved.text
+    finally:
+        store.close()
+
+
+def test_private_pane_content_never_reaches_llm_client(tmp_path, monkeypatch):
+    deny = tmp_path / "deny.txt"
+    deny.write_text("acme\n", encoding="utf-8")
+    config = HubConfig(tmux_denylist_file=str(deny))
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        fake_context = FakeContext()
+        client = RecordingClient()
+
+        def summary_fn(c, window_name, pane_phrases):
+            c.complete("resumen", f"{window_name}: {pane_phrases}")
+            return Phrase("resumen", generated_at=6.0)
+
+        fake_llm = FakeLLM(summary_fn=summary_fn)
+        fake_scheduler, _ = _scheduler_module()
+        _patch_modules(monkeypatch, fake_context, fake_llm, fake_scheduler)
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        monkeypatch.setattr(service_module, "_events_db_path",
+                            lambda: tmp_path / "absent.db")
+        secret = "PANTALLA-SECRETA"
+        collector = FakeCollector(local=[
+            _raw("%1", path="/home/u/acme/secret", content=secret)])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=client,
+                              clock=Clock(9000.0))
+        service.sweep_local()
+        service.refresh_phrases()
+
+        assert fake_llm.phrase_calls == []
+        assert fake_context.build_calls == []
+        assert client.complete_calls
+        blob = repr(client.complete_calls) + repr(fake_llm.summary_calls)
+        assert secret not in blob
+        assert "contenido oculto por privacidad" in blob
+    finally:
+        store.close()
+
+
+def test_signals_summary_includes_kind_and_location(tmp_path, monkeypatch):
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        fake_llm = FakeLLM()
+        _patch_modules(monkeypatch, FakeContext(), fake_llm,
+                       _scheduler_module()[0])
+
+        class FakeTracker:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def update(self, raws, agents):
+                return {
+                    raw.key: Signals(
+                        state=STATE_ACTIVE, light=LIGHT_GREEN,
+                        reasons=["trabajando"], content_hash="h",
+                        changed_at=1.0, project="acme",
+                        location="proyecto acme")
+                    for raw in raws
+                }
+
+        monkeypatch.setattr(service_module, "SignalTracker", FakeTracker)
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        collector = FakeCollector(local=[
+            _raw("%1", command="htop", path="/tmp/acme/widget-services")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock(5000.0))
+        service.sweep_local()
+        service.refresh_phrases()
+        _client, _ctx, summary, kind = fake_llm.phrase_calls[0]
+        assert kind == "monitor"
+        assert "kind=monitor" in summary
+        assert "ubicación=proyecto acme" in summary
     finally:
         store.close()
 

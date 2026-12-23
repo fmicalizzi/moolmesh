@@ -7,9 +7,9 @@ import time
 from pathlib import Path
 
 from hub.log import get
-from hub.tmux.agents import last_messages, load_claude_sessions
-from hub.tmux.model import (LIGHT_RED, PaneRaw, PaneView, Phrase, Signals,
-                            api_document)
+from hub.tmux.agents import last_messages, load_claude_sessions, session_counts
+from hub.tmux.model import (LIGHT_RED, STATE_ACTIVE, PaneRaw, PaneView,
+                            Phrase, Signals, api_document)
 from hub.tmux.signals import SignalTracker, load_denylist
 
 log = get("tmux.service")
@@ -52,6 +52,54 @@ def _events_db_path() -> Path:
     return Path.home() / ".moolmesh" / "events.db"
 
 
+def _minutes(seconds: float) -> int:
+    return max(1, int(max(0.0, seconds) // 60))
+
+
+def _span_parts(span) -> tuple[float | None, float | None]:
+    if span is None:
+        return None, None
+    if isinstance(span, dict):
+        started = span.get("active_since", span.get("started_at", span.get("start")))
+        lasted = span.get("last_duration", span.get("last", span.get("duration")))
+        return started, lasted
+    if isinstance(span, (tuple, list)):
+        if len(span) >= 2:
+            return span[0], span[1]
+        if len(span) == 1:
+            return span[0], None
+        return None, None
+    if isinstance(span, (int, float)):
+        return float(span), None
+    started = getattr(span, "active_since", getattr(span, "started_at", None))
+    lasted = getattr(span, "last_duration", getattr(span, "duration", None))
+    return started, lasted
+
+
+def private_phrase(raw: PaneRaw, sig: Signals, now: float, span=None,
+                   counts: tuple[int, int] | None = None) -> str:
+    """Metadata-only phrase for a private pane (never screen content)."""
+    started, lasted = _span_parts(span)
+    if sig.agent is not None and sig.agent.provider == "claude":
+        name = "Claude"
+    else:
+        name = (raw.command or "").strip() or "pane"
+    quiet_min = _minutes(now - (sig.changed_at or now))
+    if sig.state == STATE_ACTIVE:
+        start = started if started is not None else now
+        text = (f"{name} trabajando hace {_minutes(now - start)} min "
+                "(contenido oculto por privacidad)")
+    elif lasted is not None:
+        text = (f"{name} trabajó {_minutes(lasted)} min, quieto hace "
+                f"{quiet_min} min (contenido oculto por privacidad)")
+    else:
+        text = (f"{name} quieto hace {quiet_min} min "
+                "(contenido oculto por privacidad)")
+    if sig.agent is not None and counts and any(counts):
+        text += f" · {int(counts[0])} mensajes, {int(counts[1])} herramientas"
+    return text
+
+
 class TmuxService:
     """In-memory tmux observer backed by a :class:`TmuxStore`."""
 
@@ -90,6 +138,8 @@ class TmuxService:
         self._queue = 0
         self._scheduler = None
         self._retry_after: dict[str, float] = {}
+        self._active_since: dict[str, float] = {}
+        self._last_active: dict[str, float] = {}
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._last_prune = 0.0
@@ -119,10 +169,24 @@ class TmuxService:
                 if raw.host != self.local_host and raw.key in signals:
                     signals[raw.key].agent = None
             self._signals = signals
+            self._track_active(signals, now)
             self._hosts[host] = status
             host_panes = [(pane, signals[pane.key]) for pane in panes
                           if pane.key in signals]
         self.store.save_sweep([status], host_panes, now)
+
+    def _track_active(self, signals: dict[str, Signals], now: float) -> None:
+        for key, sig in signals.items():
+            if sig.state == STATE_ACTIVE:
+                self._active_since.setdefault(key, now)
+            else:
+                started = self._active_since.pop(key, None)
+                if started is not None:
+                    self._last_active[key] = max(0.0, now - started)
+        for key in [k for k in self._active_since if k not in signals]:
+            self._active_since.pop(key, None)
+        for key in [k for k in self._last_active if k not in signals]:
+            self._last_active.pop(key, None)
 
     def refresh_phrases(self) -> None:
         if self.llm_client is None:
@@ -132,6 +196,8 @@ class TmuxService:
             raws = dict(self._raws)
             signals = dict(self._signals)
             phrases = dict(self._phrases)
+            active_since = dict(self._active_since)
+            last_active = dict(self._last_active)
             self_host = self.local_host
         items = []
         for key, sig in signals.items():
@@ -160,9 +226,16 @@ class TmuxService:
             if raw is None or sig is None:
                 continue
             if sig.private:
-                jobs[key] = (lambda k=key, s=sig, t=now: Phrase(
-                    text="oculto por privacidad", generated_at=t,
-                    content_hash=s.content_hash))
+                span = (active_since.get(key), last_active.get(key))
+                counts = None
+                if sig.agent is not None and raw.host == self_host:
+                    counts = session_counts(sig.agent.session_id,
+                                            _events_db_path())
+                text = private_phrase(raw, sig, now, span, counts)
+                jobs[key] = (
+                    lambda t=now, txt=text, h=sig.content_hash: Phrase(
+                        text=txt, light=None, generated_at=t,
+                        content_hash=h))
                 continue
             agent_text = ""
             if sig.agent is not None and raw.host == self_host:
@@ -221,9 +294,12 @@ class TmuxService:
                 raw.content or "", agent_text=agent_text,
                 max_chars=self.config.tmux_max_chars,
                 agent_max_chars=self.config.tmux_agent_max_chars)
-            summary = (f"comando={raw.command} estado={sig.state} "
-                       f"luz={sig.light} motivos={', '.join(sig.reasons)}")
-            phrase = llm_mod.phrase_for_pane(self.llm_client, ctx, summary)
+            kind = llm_mod.pane_kind(raw.command, raw.title)
+            summary = (f"kind={kind} comando={raw.command} estado={sig.state} "
+                       f"luz={sig.light} motivos={', '.join(sig.reasons)} "
+                       f"ubicación={sig.location}")
+            phrase = llm_mod.phrase_for_pane(self.llm_client, ctx, summary,
+                                             kind=kind)
             # The hash of the screen the phrase was made from: an unchanged
             # pane is not asked again.
             phrase.content_hash = sig.content_hash
