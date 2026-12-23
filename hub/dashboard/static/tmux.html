@@ -82,10 +82,18 @@
   .filter input { accent-color: var(--accent); cursor: pointer; }
   .server-error { background: rgba(229,72,77,.12); border-bottom: 1px solid rgba(229,72,77,.45); color: var(--red); padding: 8px 20px; font-size: 12px; }
 
-  main { padding: 16px 20px 32px; max-width: 1400px; margin: 0 auto; }
+  main { padding: 16px 16px 32px; width: 100%; }
   .empty { color: var(--muted); padding: 24px 4px; text-align: center; font-size: 12px; }
   .host { margin-bottom: 24px; }
-  .host-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-bottom: 6px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+  .host-head {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    width: 100%; padding: 0 0 8px; margin-bottom: 10px;
+    background: transparent; border: 0; border-bottom: 1px solid var(--border);
+    border-radius: 0; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  }
+  .host-head:hover .host-name { color: var(--text); }
+  .host-head:focus-visible, .session-name:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .accordion-caret { color: var(--muted); font-size: 10px; width: 10px; flex: 0 0 auto; }
   .host-name { font-size: 14px; font-weight: 700; color: var(--accent); overflow-wrap: anywhere; }
   .host-tag { font-size: 10px; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--border); color: var(--muted); }
   .host-status { font-size: 11px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--border); color: var(--muted); }
@@ -93,9 +101,22 @@
   .host-status.warn { color: var(--red); border-color: rgba(229,72,77,.45); }
   .host-warning { background: var(--bg2); border: 1px solid var(--border); border-left: 3px solid var(--red); border-radius: 6px; padding: 8px 12px; font-size: 12px; color: var(--text); margin-bottom: 10px; overflow-wrap: anywhere; }
   .host-empty { color: var(--muted); font-size: 11px; padding: 4px 0 8px; }
+  .light-counts { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-left: auto; }
+  .light-count { display: inline-flex; align-items: center; gap: 3px; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .light-count .dot { width: 8px; height: 8px; }
+  .light-count-num { color: var(--text); font-size: 10px; font-weight: 600; }
+
   .session { margin-bottom: 14px; }
-  .session-name { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .8px; margin: 0 0 6px 2px; overflow-wrap: anywhere; }
-  .windows { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 12px; }
+  .session-name {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    width: 100%; padding: 4px 2px; margin: 0 0 6px;
+    background: transparent; border: 0; border-radius: 4px;
+    color: var(--muted); font: inherit; font-size: 11px; text-align: left;
+    text-transform: uppercase; letter-spacing: .8px; cursor: pointer; overflow-wrap: anywhere;
+  }
+  .session-name:hover { background: var(--bg3); }
+  .session-label { overflow-wrap: anywhere; }
+  .windows { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }
   .window-card { background: var(--bg2); border: 1px solid var(--border); border-left: 3px solid var(--border); border-radius: 8px; padding: 12px; min-width: 0; }
   .window-card.w-rojo { border-left-color: var(--red); }
   .window-card.w-ambar { border-left-color: var(--amber); }
@@ -105,35 +126,69 @@
   .window-title { font-weight: 600; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
   .window-light-lbl { margin-left: auto; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
   .window-summary { font-size: 12px; color: var(--text); overflow-wrap: anywhere; margin-bottom: 2px; }
-  .window-age { font-size: 10px; color: var(--muted); margin-bottom: 8px; }
+  .window-age { font-size: 10px; color: var(--muted); margin-bottom: 4px; }
+  .window-last { font-size: 11px; color: var(--text); overflow-wrap: anywhere; margin-bottom: 8px; }
   .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; background: var(--grey); }
   .window-head .dot { margin-top: 0; }
   .dot-rojo { background: var(--red); }
   .dot-ambar { background: var(--amber); }
   .dot-verde { background: var(--green); }
   .dot-gris { background: var(--grey); }
-  .pane { border-top: 1px solid var(--bg3); padding: 9px 4px; border-radius: 4px; }
-  .pane.clickable { cursor: pointer; }
-  .pane.clickable:hover { background: var(--bg3); }
-  .pane.is-private { cursor: default; }
+  .pane { border-top: 1px solid var(--bg3); padding: 9px 4px; border-radius: 4px; cursor: pointer; }
+  .pane:hover { background: var(--bg3); }
+  .pane:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
   .pane-main { display: flex; gap: 10px; align-items: flex-start; }
   .pane-main > .dot { margin-top: 3px; }
   .pane-body { min-width: 0; flex: 1; }
   .pane-phrase-row { display: flex; align-items: baseline; gap: 6px; }
   .pane-phrase { font-size: 12px; color: var(--text); overflow-wrap: anywhere; }
-  .pane-phrase.private-text { color: var(--muted); font-style: italic; }
+  .pane-phrase.private-text, .dialog-phrase.private-text { color: var(--muted); font-style: italic; }
   .phrase-warn { color: var(--amber); cursor: help; font-size: 12px; flex: 0 0 auto; }
   .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
   .chip { display: inline-block; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--border); font-size: 10px; color: var(--muted); text-decoration: none; overflow-wrap: anywhere; max-width: 100%; }
   .chip-cmd { color: var(--text); }
   .chip-state { color: var(--accent); }
+  .chip-loc { color: var(--cyan); border-color: rgba(92,168,160,.35); }
+  .chip-light { display: inline-flex; align-items: center; gap: 4px; }
+  .chip-light .dot { width: 8px; height: 8px; }
   .chip-reason { color: var(--amber); border-color: rgba(245,165,36,.35); }
   .chip-project { color: var(--text); }
   .chip-agent { color: var(--cyan); border-color: rgba(92,168,160,.45); }
   a.chip-agent:hover { color: var(--text); border-color: var(--cyan); }
   .pane-foot { font-size: 10px; color: var(--muted); margin-top: 6px; }
-  .pane-tail { margin: 8px 0 0 20px; padding: 10px; background: #08080A; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; font-size: 11px; line-height: 1.45; color: var(--text); white-space: pre; overflow-x: auto; max-height: 420px; overflow-y: auto; }
+  .pane-tail { margin: 0; padding: 10px; background: #08080A; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; font-size: 11px; line-height: 1.45; color: var(--text); white-space: pre; overflow-x: auto; max-height: 420px; overflow-y: auto; }
   .pane-tail.tail-msg { color: var(--muted); white-space: pre-wrap; }
+
+  .dialog-backdrop {
+    position: fixed; inset: 0; z-index: 100;
+    background: rgba(0, 0, 0, .62);
+    display: flex; align-items: center; justify-content: center;
+    padding: 16px;
+  }
+  .dialog {
+    background: var(--bg2); border: 1px solid var(--border); border-radius: 10px;
+    width: min(700px, 100%); max-height: calc(100vh - 32px); overflow-y: auto;
+    padding: 16px; box-shadow: 0 14px 44px rgba(0, 0, 0, .65);
+  }
+  .dialog:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .dialog-title { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .7px; }
+  .dialog-close { background: transparent; border: 0; border-radius: 4px; color: var(--muted); font: inherit; font-size: 18px; line-height: 1; padding: 1px 6px; cursor: pointer; flex: 0 0 auto; }
+  .dialog-close:hover { color: var(--text); background: var(--bg3); }
+  .dialog-close:focus-visible, .dialog-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .dialog-phrase { font-size: 14px; color: var(--text); overflow-wrap: anywhere; margin-bottom: 12px; }
+  .dialog-section { margin-bottom: 12px; }
+  .dialog-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; margin-bottom: 4px; }
+  .dialog-detail { font-size: 12px; color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; background: var(--bg3); border-radius: 6px; padding: 8px; }
+  .signal-row { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--bg3); font-size: 12px; }
+  .signal-row:last-child { border-bottom: 0; }
+  .signal-label { flex: 0 0 92px; color: var(--muted); font-size: 11px; }
+  .signal-value { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .dialog-chips { margin-top: 0; }
+  .dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .dialog-btn { font: inherit; font-size: 11px; color: var(--text); background: var(--bg3); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+  .dialog-btn:hover { border-color: var(--accent); }
+  .dialog-missing { color: var(--muted); font-style: italic; padding: 8px 0; }
 
   @media (max-width: 600px) {
     nav { padding: 8px 12px; gap: 10px 14px; }
@@ -141,8 +196,10 @@
     .toolbar { padding: 10px 12px; gap: 10px 14px; }
     .filter { margin-left: 0; }
     .server-error { padding: 8px 12px; }
-    main { padding: 12px 12px 28px; }
+    main { padding: 16px 16px 28px; }
     .windows { grid-template-columns: 1fr; }
+    .dialog-backdrop { padding: 10px; }
+    .signal-label { flex-basis: 76px; }
   }
 </style>
 </head>
@@ -172,6 +229,16 @@
 
 <main id="hosts"></main>
 
+<div class="dialog-backdrop" id="dialog-backdrop" hidden>
+  <div class="dialog" id="pane-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1">
+    <div class="dialog-head">
+      <h2 class="dialog-title" id="dialog-title">Detalle del pane</h2>
+      <button type="button" class="dialog-close" id="dialog-close" aria-label="Cerrar detalle">×</button>
+    </div>
+    <div class="dialog-body" id="dialog-body"></div>
+  </div>
+</div>
+
 <script>
 (function () {
   'use strict';
@@ -183,6 +250,9 @@
   var onlyAttention = false;
   var lastDoc = null;
   var tailState = {};
+  var tailReq = {};
+  var dialogState = null;
+  var dialogReturnKey = '';
   var polling = false;
 
   function el(tag, cls, text) {
@@ -231,6 +301,22 @@
     if (/^\/(?!\/)/.test(u)) return u;
     if (/^https?:\/\//i.test(u)) return u;
     return '#';
+  }
+
+  function isCollapsed(key) {
+    try {
+      return localStorage.getItem(key) === '1';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function setCollapsed(key, collapsed) {
+    try {
+      localStorage.setItem(key, collapsed ? '1' : '0');
+    } catch (e) {
+      /* almacenamiento no disponible */
+    }
   }
 
   function setServerError(show) {
@@ -282,48 +368,42 @@
     }
   }
 
-  function renderTail(key) {
-    var st = tailState[key];
-    var pre = el('pre', 'pane-tail');
-    if (!st) return pre;
-    if (st.status === 'loading') {
-      pre.classList.add('tail-msg');
-      pre.textContent = 'Cargando…';
-    } else if (st.status === 'error') {
-      pre.classList.add('tail-msg');
-      pre.textContent = st.message || 'no se pudo leer la cola';
-    } else {
-      pre.textContent = (st.lines || []).join('\n');
-    }
-    return pre;
+  function renderLightSummary(lights) {
+    var box = el('span', 'light-counts');
+    ['rojo', 'ambar', 'verde', 'gris'].forEach(function (key) {
+      var n = 0;
+      lights.forEach(function (l) { if (l === key) n += 1; });
+      var item = el('span', 'light-count');
+      item.appendChild(dot(key));
+      item.appendChild(el('span', 'light-count-num', n));
+      item.title = LIGHT_LABELS[key] + ': ' + n;
+      box.appendChild(item);
+    });
+    return box;
+  }
+
+  function panePhraseText(pane) {
+    if (pane && pane.private === true) return 'oculto por privacidad';
+    if (pane && pane.phrase && String(pane.phrase).trim()) return String(pane.phrase);
+    return 'sin frase todavía';
   }
 
   function renderPane(pane) {
     var key = pane && pane.key ? String(pane.key) : '';
     var priv = !!(pane && pane.private === true);
     var light = normalizeLight(pane ? pane.light : 'gris');
-    var row = el('div', 'pane ' + (priv ? 'is-private' : 'clickable'));
+    var row = el('div', 'pane clickable' + (priv ? ' is-private' : ''));
     row.dataset.key = key;
     row.dataset.private = priv ? '1' : '0';
-    if (!priv) {
-      row.setAttribute('role', 'button');
-      row.setAttribute('tabindex', '0');
-    }
+    row.setAttribute('role', 'button');
+    row.setAttribute('tabindex', '0');
 
     var main = el('div', 'pane-main');
     main.appendChild(dot(light));
 
     var body = el('div', 'pane-body');
     var phraseRow = el('div', 'pane-phrase-row');
-    var phraseText;
-    if (priv) {
-      phraseText = 'oculto por privacidad';
-    } else if (pane && pane.phrase && String(pane.phrase).trim()) {
-      phraseText = String(pane.phrase);
-    } else {
-      phraseText = 'sin frase todavía';
-    }
-    var phrase = el('span', 'pane-phrase' + (priv ? ' private-text' : ''), phraseText);
+    var phrase = el('span', 'pane-phrase' + (priv ? ' private-text' : ''), panePhraseText(pane));
     phraseRow.appendChild(phrase);
     if (!priv && pane && pane.phrase_error) {
       var warn = el('span', 'phrase-warn', '⚠');
@@ -334,6 +414,9 @@
 
     var chips = el('div', 'chips');
     if (pane && pane.command) chips.appendChild(el('span', 'chip chip-cmd', pane.command));
+    if (!priv && pane && pane.location && String(pane.location).trim()) {
+      chips.appendChild(el('span', 'chip chip-loc', String(pane.location)));
+    }
     if (pane && pane.state) chips.appendChild(el('span', 'chip chip-state', pane.state));
     chips.appendChild(el('span', 'chip chip-changed', 'cambió hace ' + fmtAge(pane ? pane.changed_ago_s : null)));
     if (pane && pane.project) chips.appendChild(el('span', 'chip chip-project', pane.project));
@@ -358,7 +441,6 @@
 
     main.appendChild(body);
     row.appendChild(main);
-    if (!priv && tailState[key]) row.appendChild(renderTail(key));
     return row;
   }
 
@@ -377,6 +459,14 @@
     card.appendChild(el('div', 'window-summary', summary || 'sin resumen todavía'));
     card.appendChild(el('div', 'window-age', 'resumen de hace ' + fmtAge(win ? win.summary_age_s : null)));
 
+    var last = win && win.last_activity ? win.last_activity : null;
+    if (last) {
+      var lastCmd = last.command ? String(last.command) : '—';
+      var lastPhrase = last.phrase ? String(last.phrase) : 'sin frase todavía';
+      card.appendChild(el('div', 'window-last',
+        'Última actividad: ' + lastCmd + ' · hace ' + fmtAge(last.changed_ago_s) + ' · ' + lastPhrase));
+    }
+
     var list = el('div', 'panes');
     panes.forEach(function (pane) {
       list.appendChild(renderPane(pane));
@@ -385,53 +475,89 @@
     return card;
   }
 
-  function renderSession(sess) {
+  function renderSession(sess, hostName) {
     var windows = sess && Array.isArray(sess.windows) ? sess.windows : [];
     var visible = [];
+    var lights = [];
     windows.forEach(function (win) {
       var panes = win && Array.isArray(win.panes) ? win.panes : [];
       var shown = onlyAttention ? panes.filter(function (p) { return isAttention(p && p.light); }) : panes;
       if (onlyAttention && !shown.length) return;
+      shown.forEach(function (p) { lights.push(normalizeLight(p && p.light)); });
       visible.push(renderWindow(win, shown));
     });
     if (!visible.length) return null;
+
+    var sessionName = sess && sess.name ? String(sess.name) : '';
+    var storageKey = 'tmux:sess:' + hostName + '/' + sessionName;
+    var collapsed = isCollapsed(storageKey);
+
     var section = el('div', 'session');
-    section.appendChild(el('div', 'session-name', sess && sess.name ? sess.name : '—'));
+    var head = el('button', 'session-name');
+    head.type = 'button';
+    head.dataset.accordionKey = storageKey;
+    head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    head.appendChild(el('span', 'accordion-caret', collapsed ? '▸' : '▾'));
+    head.appendChild(el('span', 'session-label', sessionName || '—'));
+    head.appendChild(renderLightSummary(lights));
+    section.appendChild(head);
+
+    var body = el('div', 'session-body');
+    body.hidden = collapsed;
     var grid = el('div', 'windows');
     visible.forEach(function (card) { grid.appendChild(card); });
-    section.appendChild(grid);
-    return section;
+    body.appendChild(grid);
+    section.appendChild(body);
+    return { node: section, lights: lights };
   }
 
   function renderHost(host) {
-    var section = el('section', 'host');
-    var head = el('div', 'host-head');
-    head.appendChild(el('span', 'host-name', host && host.host ? host.host : '—'));
-    if (host && host.local) head.appendChild(el('span', 'host-tag', 'local'));
+    var hostName = host && host.host ? String(host.host) : '—';
     var status = host && host.status ? String(host.status) : '';
     var ok = status === 'ok';
+    var sessions = host && Array.isArray(host.sessions) ? host.sessions : [];
+
+    var sessionNodes = [];
+    var lights = [];
+    sessions.forEach(function (sess) {
+      var res = renderSession(sess, hostName);
+      if (!res) return;
+      sessionNodes.push(res.node);
+      res.lights.forEach(function (l) { lights.push(l); });
+    });
+
+    var storageKey = 'tmux:host:' + hostName;
+    var collapsed = isCollapsed(storageKey);
+
+    var section = el('section', 'host');
+    var head = el('button', 'host-head');
+    head.type = 'button';
+    head.dataset.accordionKey = storageKey;
+    head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    head.appendChild(el('span', 'accordion-caret', collapsed ? '▸' : '▾'));
+    head.appendChild(el('span', 'host-name', hostName));
+    if (host && host.local) head.appendChild(el('span', 'host-tag', 'local'));
     head.appendChild(el('span', 'host-status ' + (ok ? 'ok' : 'warn'), status || '—'));
+    head.appendChild(renderLightSummary(lights));
     section.appendChild(head);
+
+    var body = el('div', 'host-body');
+    body.hidden = collapsed;
 
     if (!ok) {
       var msg = status || 'sin conexión';
       if (host && host.error) msg += ' — ' + host.error;
-      section.appendChild(el('div', 'host-warning', msg));
+      body.appendChild(el('div', 'host-warning', msg));
     }
 
-    var sessions = host && Array.isArray(host.sessions) ? host.sessions : [];
-    var shown = 0;
-    sessions.forEach(function (sess) {
-      var node = renderSession(sess);
-      if (!node) return;
-      shown += 1;
-      section.appendChild(node);
-    });
+    sessionNodes.forEach(function (node) { body.appendChild(node); });
+
     if (!sessions.length && ok) {
-      section.appendChild(el('div', 'host-empty', 'sin sesiones'));
-    } else if (sessions.length && !shown && onlyAttention) {
-      section.appendChild(el('div', 'host-empty', 'nada requiere atención'));
+      body.appendChild(el('div', 'host-empty', 'sin sesiones'));
+    } else if (sessions.length && !sessionNodes.length && onlyAttention) {
+      body.appendChild(el('div', 'host-empty', 'nada requiere atención'));
     }
+    section.appendChild(body);
     return section;
   }
 
@@ -449,6 +575,340 @@
     });
   }
 
+  function findPane(key) {
+    if (!lastDoc || !Array.isArray(lastDoc.hosts)) return null;
+    var hosts = lastDoc.hosts;
+    for (var i = 0; i < hosts.length; i++) {
+      var sessions = hosts[i] && Array.isArray(hosts[i].sessions) ? hosts[i].sessions : [];
+      for (var j = 0; j < sessions.length; j++) {
+        var windows = sessions[j] && Array.isArray(sessions[j].windows) ? sessions[j].windows : [];
+        for (var k = 0; k < windows.length; k++) {
+          var panes = windows[k] && Array.isArray(windows[k].panes) ? windows[k].panes : [];
+          for (var m = 0; m < panes.length; m++) {
+            if (panes[m] && String(panes[m].key) === String(key)) return panes[m];
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function copyPhraseText(pane) {
+    var text = panePhraseText(pane);
+    if (pane && pane.private !== true && pane.detail && String(pane.detail).trim()) {
+      text += '\n' + String(pane.detail);
+    }
+    return text;
+  }
+
+  function copyTailText(key, priv) {
+    if (priv) return 'oculto por privacidad';
+    var st = tailState[key];
+    if (!st) return '';
+    if (st.status === 'private') return 'oculto por privacidad';
+    if (st.status === 'ok') return (st.lines || []).join('\n');
+    return '';
+  }
+
+  function flashButton(btn, text) {
+    if (!btn) return;
+    var orig = btn.getAttribute('data-orig-label');
+    if (orig === null) {
+      orig = btn.textContent;
+      btn.setAttribute('data-orig-label', orig);
+    }
+    btn.textContent = text;
+    setTimeout(function () {
+      if (btn.isConnected === false) return;
+      btn.textContent = orig;
+    }, 1000);
+  }
+
+  function copyText(text, btn) {
+    if (text === null || text === undefined || text === '') {
+      flashButton(btn, 'sin cola');
+      return;
+    }
+    var value = String(text);
+    var done = function () { flashButton(btn, 'copiado'); };
+    var fallback = function () {
+      var ok = false;
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = value;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        ta.style.left = '-1000px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        try {
+          ok = document.execCommand('copy');
+        } catch (e) {
+          ok = false;
+        }
+        document.body.removeChild(ta);
+      } catch (e) {
+        ok = false;
+      }
+      if (btn && btn.focus) {
+        try { btn.focus(); } catch (e) { /* sin foco */ }
+      }
+      if (ok) done();
+      else flashButton(btn, 'no se pudo copiar');
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        var result = navigator.clipboard.writeText(value);
+        if (result && typeof result.then === 'function') {
+          result.then(done, fallback);
+        } else {
+          done();
+        }
+        return;
+      } catch (e) {
+        fallback();
+        return;
+      }
+    }
+    fallback();
+  }
+
+  function addSignalRow(parent, label, value) {
+    var row = el('div', 'signal-row');
+    row.appendChild(el('span', 'signal-label', label));
+    var val = el('span', 'signal-value');
+    if (value && value.nodeType) {
+      val.appendChild(value);
+    } else {
+      val.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
+    }
+    row.appendChild(val);
+    parent.appendChild(row);
+  }
+
+  function renderDialog() {
+    if (!dialogState) return;
+    var body = document.getElementById('dialog-body');
+    var dialogEl = document.getElementById('pane-dialog');
+    if (!body || !dialogEl) return;
+
+    var active = document.activeElement;
+    var activeInBody = !!(active && body.contains(active));
+    var restoreId = activeInBody && active.id ? active.id : '';
+    var oldTail = body.querySelector('.dialog-tail');
+    var tailScroll = oldTail ? oldTail.scrollTop : 0;
+
+    body.textContent = '';
+
+    var key = dialogState.key;
+    var pane = findPane(key);
+    if (!pane) {
+      body.appendChild(el('div', 'dialog-missing', 'el pane ya no existe'));
+      if (activeInBody) dialogEl.focus();
+      return;
+    }
+
+    var priv = pane.private === true;
+    var light = normalizeLight(pane.light);
+
+    body.appendChild(el('div', 'dialog-phrase' + (priv ? ' private-text' : ''), panePhraseText(pane)));
+
+    if (!priv && pane.detail && String(pane.detail).trim()) {
+      var detailSec = el('section', 'dialog-section');
+      detailSec.appendChild(el('div', 'dialog-label', 'Detalle'));
+      detailSec.appendChild(el('div', 'dialog-detail', String(pane.detail)));
+      body.appendChild(detailSec);
+    }
+
+    var sigSec = el('section', 'dialog-section');
+    sigSec.appendChild(el('div', 'dialog-label', 'Señales'));
+
+    addSignalRow(sigSec, 'Estado', pane.state ? String(pane.state) : '—');
+
+    var lightNode = el('span', 'chip chip-light');
+    lightNode.appendChild(dot(light));
+    lightNode.appendChild(el('span', 'chip-light-lbl', LIGHT_LABELS[light]));
+    addSignalRow(sigSec, 'Luz', lightNode);
+
+    var reasons = Array.isArray(pane.reasons) ? pane.reasons : [];
+    var reasonsBox = el('div', 'chips dialog-chips');
+    reasons.forEach(function (reason) {
+      if (reason === null || reason === undefined || reason === '') return;
+      reasonsBox.appendChild(el('span', 'chip chip-reason', String(reason)));
+    });
+    if (reasonsBox.childNodes.length) addSignalRow(sigSec, 'Motivos', reasonsBox);
+    else addSignalRow(sigSec, 'Motivos', '—');
+
+    addSignalRow(sigSec, 'Ubicación',
+      pane.location && String(pane.location).trim() ? String(pane.location) : '—');
+    addSignalRow(sigSec, 'Comando', pane.command ? String(pane.command) : '—');
+    addSignalRow(sigSec, 'Cambió', 'hace ' + fmtAge(pane.changed_ago_s));
+    addSignalRow(sigSec, 'Frase', 'de hace ' + fmtAge(pane.phrase_age_s));
+
+    var agentValue = '—';
+    if (!priv && pane.agent) {
+      var ag = pane.agent;
+      var link = el('a', 'chip chip-agent');
+      link.setAttribute('href', safeUrl(ag.url));
+      var agName = ag.name ? String(ag.name) : '';
+      var agProvider = ag.provider ? String(ag.provider) : '';
+      link.textContent = agName && agProvider ? agName + ' · ' + agProvider : (agName || agProvider || 'agente');
+      if (ag.status) link.title = String(ag.status);
+      agentValue = link;
+    }
+    addSignalRow(sigSec, 'Agente', agentValue);
+    body.appendChild(sigSec);
+
+    var tailSec = el('section', 'dialog-section');
+    tailSec.appendChild(el('div', 'dialog-label', 'Cola'));
+    var pre = el('pre', 'pane-tail dialog-tail');
+    var st = priv ? { status: 'private' } : tailState[key];
+    if (priv) {
+      pre.classList.add('tail-msg');
+      pre.textContent = 'oculto por privacidad';
+    } else if (!st || st.status === 'loading') {
+      pre.classList.add('tail-msg');
+      pre.textContent = 'Cargando…';
+    } else if (st.status === 'private') {
+      pre.classList.add('tail-msg');
+      pre.textContent = 'oculto por privacidad';
+    } else if (st.status === 'error') {
+      pre.classList.add('tail-msg');
+      pre.textContent = st.message || 'no se pudo leer la cola';
+    } else {
+      pre.textContent = (st.lines || []).join('\n');
+    }
+    tailSec.appendChild(pre);
+    body.appendChild(tailSec);
+
+    var actions = el('div', 'dialog-actions');
+    var btnPhrase = el('button', 'dialog-btn', 'copiar frase y detalle');
+    btnPhrase.type = 'button';
+    btnPhrase.id = 'copy-phrase';
+    btnPhrase.addEventListener('click', function () {
+      var current = findPane(key) || pane;
+      copyText(copyPhraseText(current), btnPhrase);
+    });
+    var btnTail = el('button', 'dialog-btn', 'copiar cola');
+    btnTail.type = 'button';
+    btnTail.id = 'copy-tail';
+    btnTail.addEventListener('click', function () {
+      copyText(copyTailText(key, priv), btnTail);
+    });
+    actions.appendChild(btnPhrase);
+    actions.appendChild(btnTail);
+    body.appendChild(actions);
+
+    if (restoreId) {
+      var target = document.getElementById(restoreId);
+      if (target && body.contains(target)) target.focus();
+    }
+    var newTail = body.querySelector('.dialog-tail');
+    if (newTail && tailScroll) newTail.scrollTop = tailScroll;
+  }
+
+  function fetchTail(key) {
+    tailReq[key] = (tailReq[key] || 0) + 1;
+    var token = tailReq[key];
+    tailState[key] = { status: 'loading', lines: [], message: '' };
+    fetch('/api/tmux/pane?key=' + encodeURIComponent(key), { cache: 'no-store' })
+      .then(function (resp) {
+        return resp.json().then(function (data) {
+          return { ok: resp.ok, data: data };
+        }, function () {
+          return { ok: resp.ok, data: null };
+        });
+      })
+      .then(function (result) {
+        if (tailReq[key] !== token) return;
+        var data = result.data;
+        if (!result.ok) {
+          tailState[key] = { status: 'error', lines: [], message: 'no se pudo leer la cola' };
+        } else if (data && data.private === true) {
+          tailState[key] = { status: 'private', lines: [], message: 'oculto por privacidad' };
+        } else if (data && Array.isArray(data.lines)) {
+          tailState[key] = {
+            status: 'ok',
+            lines: data.lines.map(function (line) { return String(line); }),
+            message: ''
+          };
+        } else {
+          tailState[key] = { status: 'error', lines: [], message: 'respuesta inesperada' };
+        }
+        if (dialogState && dialogState.key === key) renderDialog();
+      })
+      .catch(function () {
+        if (tailReq[key] !== token) return;
+        tailState[key] = { status: 'error', lines: [], message: 'no se pudo leer la cola' };
+        if (dialogState && dialogState.key === key) renderDialog();
+      });
+  }
+
+  function openPane(key) {
+    if (!key) return;
+    var pane = findPane(key);
+    if (!pane) return;
+    dialogState = { key: key };
+    dialogReturnKey = key;
+    var backdrop = document.getElementById('dialog-backdrop');
+    if (backdrop) backdrop.hidden = false;
+    if (pane.private === true) {
+      tailState[key] = { status: 'private', lines: [], message: 'oculto por privacidad' };
+      renderDialog();
+    } else {
+      fetchTail(key);
+      renderDialog();
+    }
+    var dialogEl = document.getElementById('pane-dialog');
+    if (dialogEl) dialogEl.focus();
+  }
+
+  function focusPaneByKey(key) {
+    if (!key) return;
+    var nodes = document.querySelectorAll('.pane');
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].dataset.key === key) {
+        nodes[i].focus();
+        return;
+      }
+    }
+  }
+
+  function closeDialog() {
+    if (!dialogState) return;
+    var key = dialogReturnKey || dialogState.key;
+    dialogState = null;
+    var backdrop = document.getElementById('dialog-backdrop');
+    if (backdrop) backdrop.hidden = true;
+    var body = document.getElementById('dialog-body');
+    if (body) body.textContent = '';
+    focusPaneByKey(key);
+  }
+
+  function updateDialog() {
+    if (!dialogState) return;
+    var backdrop = document.getElementById('dialog-backdrop');
+    if (!backdrop || backdrop.hidden) return;
+    renderDialog();
+  }
+
+  function toggleAccordion(key) {
+    if (!key) return;
+    var next = !isCollapsed(key);
+    setCollapsed(key, next);
+    rerender();
+    var nodes = document.querySelectorAll('[data-accordion-key]');
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].dataset.accordionKey === key) {
+        nodes[i].focus();
+        break;
+      }
+    }
+  }
+
   function renderAll(doc) {
     renderUpdated(doc ? doc.generated_at : null);
     renderCounts(doc ? doc.counts : null);
@@ -460,59 +920,22 @@
     if (!lastDoc) return;
     var y = window.scrollY || document.documentElement.scrollTop || 0;
     renderAll(lastDoc);
+    updateDialog();
     window.scrollTo(0, y);
-  }
-
-  function toggleTail(key) {
-    if (!key) return;
-    if (tailState[key]) {
-      delete tailState[key];
-      rerender();
-      return;
-    }
-    tailState[key] = { status: 'loading', lines: [], message: '' };
-    rerender();
-    fetch('/api/tmux/pane?key=' + encodeURIComponent(key), { cache: 'no-store' })
-      .then(function (resp) {
-        return resp.json().then(function (data) {
-          return { ok: resp.ok, data: data };
-        }, function () {
-          return { ok: resp.ok, data: null };
-        });
-      })
-      .then(function (result) {
-        if (!tailState[key]) return;
-        var data = result.data;
-        if (!result.ok) {
-          tailState[key] = { status: 'error', lines: [], message: 'no se pudo leer la cola' };
-        } else if (data && data.private === true) {
-          tailState[key] = { status: 'error', lines: [], message: 'oculto por privacidad' };
-        } else if (data && Array.isArray(data.lines)) {
-          tailState[key] = {
-            status: 'ok',
-            lines: data.lines.map(function (line) { return String(line); }),
-            message: ''
-          };
-        } else {
-          tailState[key] = { status: 'error', lines: [], message: 'respuesta inesperada' };
-        }
-        rerender();
-      })
-      .catch(function () {
-        if (!tailState[key]) return;
-        tailState[key] = { status: 'error', lines: [], message: 'no se pudo leer la cola' };
-        rerender();
-      });
   }
 
   function onHostsClick(ev) {
     var target = ev.target;
     if (!target || !target.closest) return;
     if (target.closest('a')) return;
+    var toggle = target.closest('[data-accordion-key]');
+    if (toggle) {
+      toggleAccordion(toggle.dataset.accordionKey);
+      return;
+    }
     var pane = target.closest('.pane');
     if (!pane) return;
-    if (pane.dataset.private === '1') return;
-    toggleTail(pane.dataset.key);
+    openPane(pane.dataset.key);
   }
 
   function onHostsKeydown(ev) {
@@ -520,11 +943,11 @@
     var target = ev.target;
     if (!target || !target.closest) return;
     if (target.closest('a')) return;
+    if (target.closest('[data-accordion-key]')) return;
     var pane = target.closest('.pane');
     if (!pane) return;
-    if (pane.dataset.private === '1') return;
     ev.preventDefault();
-    toggleTail(pane.dataset.key);
+    openPane(pane.dataset.key);
   }
 
   function poll() {
@@ -573,6 +996,20 @@
       root.addEventListener('click', onHostsClick);
       root.addEventListener('keydown', onHostsKeydown);
     }
+    var closeBtn = document.getElementById('dialog-close');
+    if (closeBtn) closeBtn.addEventListener('click', closeDialog);
+    var backdrop = document.getElementById('dialog-backdrop');
+    if (backdrop) {
+      backdrop.addEventListener('click', function (ev) {
+        if (ev.target === backdrop) closeDialog();
+      });
+    }
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && dialogState) {
+        ev.preventDefault();
+        closeDialog();
+      }
+    });
     poll();
   }
 

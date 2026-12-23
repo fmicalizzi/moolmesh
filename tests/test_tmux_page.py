@@ -36,6 +36,13 @@ def test_tmux_page_has_contract_strings():
         assert needle in raw, f"missing {needle!r}"
 
 
+def test_tmux_page_has_ui_controls():
+    raw = _html()
+    for needle in ("auto-fill", "aria-expanded", "last_activity", "location",
+                   "detail", "copiar", "Escape", "clipboard"):
+        assert needle in raw, f"missing {needle!r}"
+
+
 def test_tmux_page_never_assigns_html_with_api_data():
     raw = _html()
     # Only an empty-string reset (innerHTML = '') is allowed.
