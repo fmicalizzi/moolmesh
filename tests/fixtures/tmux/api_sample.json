@@ -1,0 +1,202 @@
+{
+ "version": 1,
+ "generated_at": 1800000000.0,
+ "counts": {
+  "rojo": 2,
+  "ambar": 1,
+  "verde": 1,
+  "gris": 2
+ },
+ "llm": {
+  "servers": [
+   {
+    "name": "mac",
+    "ok": true,
+    "inflight": 1,
+    "last_error": ""
+   },
+   {
+    "name": "xeon32",
+    "ok": true,
+    "inflight": 0,
+    "last_error": ""
+   }
+  ],
+  "queue": 2,
+  "requests_per_min": 6.0
+ },
+ "hosts": [
+  {
+   "host": "devbox",
+   "local": true,
+   "status": "ok",
+   "error": "",
+   "scanned_at": 1799999998.0,
+   "sessions": [
+    {
+     "name": "lab",
+     "windows": [
+      {
+       "index": 1,
+       "name": "acme",
+       "id": "@1",
+       "light": "rojo",
+       "summary": "acme: Claude espera permiso; la shell está libre",
+       "summary_age_s": 20,
+       "panes": [
+        {
+         "key": "devbox/%1",
+         "pane_id": "%1",
+         "index": 0,
+         "command": "claude",
+         "project": "acme",
+         "state": "ESPERA",
+         "light": "rojo",
+         "reasons": [
+          "pide permiso"
+         ],
+         "changed_ago_s": 25,
+         "phrase": "Claude espera permiso para ejecutar git push en acme",
+         "phrase_age_s": 20,
+         "phrase_error": "",
+         "private": false,
+         "agent": {
+          "provider": "claude",
+          "session_id": "sess-acme-1",
+          "name": "acme tests",
+          "status": "busy",
+          "url": "/?session=sess-acme-1"
+         }
+        },
+        {
+         "key": "devbox/%2",
+         "pane_id": "%2",
+         "index": 1,
+         "command": "bash",
+         "project": "acme",
+         "state": "QUIETO",
+         "light": "gris",
+         "reasons": [],
+         "changed_ago_s": 3600,
+         "phrase": "Shell inactiva en el repo acme",
+         "phrase_age_s": 900,
+         "phrase_error": "",
+         "private": false,
+         "agent": null
+        }
+       ]
+      },
+      {
+       "index": 2,
+       "name": "globex",
+       "id": "@2",
+       "light": "rojo",
+       "summary": "globex: tests en curso y un build roto",
+       "summary_age_s": 45,
+       "panes": [
+        {
+         "key": "devbox/%3",
+         "pane_id": "%3",
+         "index": 0,
+         "command": "opencode",
+         "project": "globex",
+         "state": "ACTIVO",
+         "light": "verde",
+         "reasons": [
+          "trabajando"
+         ],
+         "changed_ago_s": 5,
+         "phrase": "OpenCode corre la suite de tests de globex",
+         "phrase_age_s": 40,
+         "phrase_error": "",
+         "private": false,
+         "agent": null
+        },
+        {
+         "key": "devbox/%4",
+         "pane_id": "%4",
+         "index": 1,
+         "command": "bash",
+         "project": "globex",
+         "state": "ERROR",
+         "light": "rojo",
+         "reasons": [
+          "error al final"
+         ],
+         "changed_ago_s": 60,
+         "phrase": "El build de globex terminó con un error de importación",
+         "phrase_age_s": 50,
+         "phrase_error": "timeout del servidor; se conserva la frase anterior",
+         "private": false,
+         "agent": null
+        }
+       ]
+      },
+      {
+       "index": 3,
+       "name": "logs",
+       "id": "@3",
+       "light": "ambar",
+       "summary": "",
+       "summary_age_s": null,
+       "panes": [
+        {
+         "key": "devbox/%5",
+         "pane_id": "%5",
+         "index": 0,
+         "command": "tail",
+         "project": "widget-services",
+         "state": "QUIETO",
+         "light": "ambar",
+         "reasons": [
+          "sin salida hace 12 min"
+         ],
+         "changed_ago_s": 720,
+         "phrase": "",
+         "phrase_age_s": null,
+         "phrase_error": "",
+         "private": false,
+         "agent": null
+        },
+        {
+         "key": "devbox/%6",
+         "pane_id": "%6",
+         "index": 1,
+         "command": "bash",
+         "project": "",
+         "state": "QUIETO",
+         "light": "gris",
+         "reasons": [
+          "oculto por privacidad"
+         ],
+         "changed_ago_s": 300,
+         "phrase": "oculto por privacidad",
+         "phrase_age_s": 300,
+         "phrase_error": "",
+         "private": true,
+         "agent": null
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "host": "buildhost",
+   "local": false,
+   "status": "sin conexión",
+   "error": "ssh: tiempo de conexión agotado",
+   "scanned_at": 1799999986.0,
+   "sessions": []
+  },
+  {
+   "host": "lab-mini",
+   "local": false,
+   "status": "sin sesiones",
+   "error": "",
+   "scanned_at": 1799999991.0,
+   "sessions": []
+  }
+ ]
+}
