@@ -532,7 +532,7 @@ With it on, `get_portfolio_production` (MCP) and `/api/workspace/portfolio/produ
 
 ## Tmux observer
 
-A **Tmux** view (`/tmux`) and the `mool tmux` command watch the tmux sessions of this machine and of remote hosts over SSH. Everything is **read-only** — `list-panes` and `capture-pane` only, never a write to a pane — and remote hosts are read with `BatchMode`, one `ssh` command per host and sweep. The observer is documented in [`docs/TMUX.md`](docs/TMUX.md) (español: [`docs/TMUX.es.md`](docs/TMUX.es.md)).
+A **Tmux** view (`/tmux`) and the `mool tmux` command watch the tmux sessions of this machine and of remote hosts over SSH. Everything is **read-only** — `list-panes` and `capture-pane` only, never a write to a pane — and remote hosts are read with `BatchMode`, one `ssh` command per host and sweep. The observer is documented in [`docs/TMUX.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.md) (español: [`docs/TMUX.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.es.md)).
 
 The view shows machine → session → window → pane, with:
 
@@ -966,7 +966,7 @@ MoolMesh started with coding-agent sessions, but the vision is to **observe the 
 | **Shipped** | v1.34 | Days worked next to touches in the rollup views; Qwen active branch; parallel tool results visible again (1.34.1); an outage catch-up counts on its own day and `mool export` is complete (1.34.2); migrations logged in `hub.log` (1.34.3) (#122, #123, #127, #131, #132, #130, #136) |
 | **Shipped** | v1.35 | **Per-contributor breakdown, opt-in** (`[team]`) in the portfolio and digests; **Antigravity desktop app / IDE** read too (#83, #77) |
 | **Shipped** | v1.36 | **Device identity and per-device effort export**, opt-in and deny-by-default (`mool device`, `mool effort export`, [`docs/schema/effort.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/effort.v1.md)); the snapshot always names its zone (1.36.1) (#140, #146) |
-| **In branch / unreleased** | — | **Tmux observer:** read-only local/SSH tmux panes with traffic lights, category-shaped cards, per-category Spanish phrases and window summaries from a configurable OpenAI-compatible LLM, exact/probable agent mapping, redacted tails and a live activity panel (`/api/tmux/activity`); [`docs/TMUX.md`](docs/TMUX.md) / [`docs/TMUX.es.md`](docs/TMUX.es.md) |
+| **In branch / unreleased** | — | **Tmux observer:** read-only local/SSH tmux panes with traffic lights, category-shaped cards, per-category Spanish phrases and window summaries from a configurable OpenAI-compatible LLM, exact/probable agent mapping, redacted tails and a live activity panel (`/api/tmux/activity`); [`docs/TMUX.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.md) / [`docs/TMUX.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.es.md) |
 | **Next** | — | **mool-ops engine**, a companion package in its own repo (`fmicalizzi/mool-ops`, private until its first release) that reads MoolMesh only through `mool snapshot export` and `mool effort export` (#84); built and validated on real repos, its first release is the owner's call ([Relation to mool-ops](#relation-to-mool-ops)). The container split (#30) was closed as won't-do for now. Org-scale team visibility stays deferred to `v2.x`; core offers only the opt-in `[team]` breakdown. |
 | **Future** | v2.x | Workspace Phase D (cross-machine, opt-in); autonomous agents; org-scale observability |
 
