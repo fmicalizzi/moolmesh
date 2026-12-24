@@ -12,12 +12,7 @@ from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_RED,
                             STATE_ACTIVE, STATE_IDLE, STATE_WAITING,
                             HostStatus, PaneRaw, Phrase, Signals)
 from hub.tmux.store import TmuxStore
-from tests import test_tmux_attention_stub as attention_stub
 
-
-@pytest.fixture(autouse=True)
-def _attention_stub(monkeypatch):
-    monkeypatch.setitem(sys.modules, "hub.tmux.attention", attention_stub)
 
 
 def _raw(pid="%1", host="devbox", session="lab", widx=0, pidx=0,

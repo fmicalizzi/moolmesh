@@ -10,16 +10,12 @@ import hub.tmux.service as service_module
 from hub.cache.event_store import EventStore
 from hub.config import HubConfig
 from hub.tmux.model import (CAT_AGENT, CAT_SERVER, LIGHT_AMBER, LIGHT_GREEN,
+                            LIGHT_GREY,
                             LIGHT_RED, STATE_ACTIVE, STATE_IDLE, STATE_WAITING,
                             AgentLink, HostStatus, PaneRaw, Phrase, Signals)
 from hub.tmux.service import TmuxService
 from hub.tmux.store import TmuxStore
-from tests import test_tmux_attention_stub as attention_stub
 
-
-@pytest.fixture(autouse=True)
-def _attention_stub(monkeypatch):
-    monkeypatch.setattr(service_module, "attention", attention_stub)
 
 
 def _raw(pid="%1", host="devbox", session="lab", widx=0, wname="w",
@@ -356,7 +352,8 @@ def test_summary_fallback_when_llm_fails(tmp_path, monkeypatch):
         saved = store.load_summaries()["devbox/lab/@1"]
         assert saved.text == "resumen fallback"
         assert fake_llm.fallback_calls
-        assert fake_llm.fallback_calls[0] == [(STATE_IDLE, LIGHT_AMBER)]
+        # First sight of a quiet agent: no finish was seen, so it is grey.
+        assert fake_llm.fallback_calls[0] == [(STATE_IDLE, LIGHT_GREY)]
     finally:
         store.close()
 
@@ -783,6 +780,25 @@ def test_muted_window_skips_llm_but_keeps_needs(tmp_path, monkeypatch):
         store.close()
 
 
+def _work_then_finish(service, collector, clock, pids):
+    """Sweeps that show the panes working and then finished (amber).
+
+    Returns the moment they finished."""
+    collector.local = [_raw(pid, pidx=i, content="building… esc to interrupt")
+                       for i, pid in enumerate(pids)]
+    service.sweep_local()
+    clock.now += 135
+    collector.local = [_raw(pid, pidx=i, content="done")
+                       for i, pid in enumerate(pids)]
+    service.sweep_local()
+    clock.now += 125
+    service.sweep_local()
+    finished = clock.now
+    clock.now += 15
+    service.sweep_local()
+    return finished
+
+
 def test_mark_seen_turns_amber_grey_and_records_store(tmp_path, monkeypatch):
     config = HubConfig()
     store = TmuxStore(tmp_path / "tmux.db")
@@ -791,19 +807,20 @@ def test_mark_seen_turns_amber_grey_and_records_store(tmp_path, monkeypatch):
                        _scheduler_module()[0])
         monkeypatch.setattr(service_module, "load_claude_sessions",
                             lambda d: {})
-        collector = FakeCollector(local=[_raw("%1", content="done")])
+        collector = FakeCollector()
+        clock = Clock(1000.0)
         service = TmuxService(config, store=store, local_host="devbox",
                               collector=collector, llm_client=FakeClient(),
-                              clock=Clock(1500.0))
-        service.sweep_local()
+                              clock=clock)
+        finished = _work_then_finish(service, collector, clock, ["%1"])
         pane = service.document()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
         assert pane["light"] == "ambar"
         assert pane["attention"] == "para_revisar"
-        assert pane["seen"] is False and pane["finished_ago_s"] == 500
+        assert pane["seen"] is False and pane["finished_ago_s"] == 15
 
         marked = service.mark_seen(["devbox/%1"], now=1600.0)
         assert marked == 1
-        assert store.load_seen()["devbox/%1"] == 1000.0
+        assert store.load_seen()["devbox/%1"] == finished
         source = store._conn.execute(
             "SELECT source FROM tmux_seen WHERE pane_key = 'devbox/%1'"
         ).fetchone()[0]
@@ -830,13 +847,12 @@ def test_mark_window_seen_and_muted_key_validation(tmp_path, monkeypatch):
                        _scheduler_module()[0])
         monkeypatch.setattr(service_module, "load_claude_sessions",
                             lambda d: {})
-        collector = FakeCollector(local=[
-            _raw("%1", content="done"),
-            _raw("%2", pidx=1, content="done")])
+        collector = FakeCollector()
+        clock = Clock(1000.0)
         service = TmuxService(config, store=store, local_host="devbox",
                               collector=collector, llm_client=FakeClient(),
-                              clock=Clock(1500.0))
-        service.sweep_local()
+                              clock=clock)
+        _work_then_finish(service, collector, clock, ["%1", "%2"])
         assert service.mark_window_seen("devbox:lab:w") == 2
         assert service.mark_window_seen("devbox:lab:other") == 0
         assert service.mark_window_seen("devbox/%1") == 0

@@ -131,12 +131,10 @@ def activity_payload(service, query: str = "", now: float | None = None) -> dict
         lower = (since if since is not None else moment - 1800.0) - 6 * 3600.0
         rows = store.load_history(lower)
     muted = service.muted_keys() if hasattr(service, "muted_keys") else set()
-    try:
-        return activity_document(rows, views, moment, since=since, muted=muted)
-    except TypeError as exc:
-        if "muted" not in str(exc):
-            raise
-        return activity_document(rows, views, moment, since=since)
+    hide = bool(getattr(getattr(service, "config", None),
+                        "hide_project_names", False))
+    return activity_document(rows, views, moment, since=since, muted=muted,
+                             hide_project_names=hide)
 
 
 def _handler_for(service: TmuxService):

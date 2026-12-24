@@ -18,12 +18,7 @@ from hub.tmux.http import activity_payload
 from hub.tmux.model import HostStatus, PaneRaw
 from hub.tmux.service import TmuxService
 from hub.tmux.store import TmuxStore
-from tests import test_tmux_attention_stub as attention_stub
 
-
-@pytest.fixture(autouse=True)
-def _attention_stub(monkeypatch):
-    monkeypatch.setattr(service_module, "attention", attention_stub)
 
 GHP = "ghp_" + ("Ab12" * 9)
 SK = "sk-" + ("Ab12Cd34" * 5)

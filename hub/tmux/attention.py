@@ -266,7 +266,9 @@ class AttentionTracker:
             else:
                 desired = LIGHT_GREY
 
-            light = self._shown_light(st, desired, now)
+            # A seen mark is the user's own action: it clears amber at once.
+            light = self._shown_light(st, desired, now,
+                                      immediate=seen_current and desired == LIGHT_GREY)
             out[key] = PaneAttention(
                 activity=activity,
                 attention=attention,
@@ -280,7 +282,8 @@ class AttentionTracker:
         self._state = new_states
         return out
 
-    def _shown_light(self, st: _PaneState, desired: str, now: float) -> str:
+    def _shown_light(self, st: _PaneState, desired: str, now: float,
+                     immediate: bool = False) -> str:
         if st.shown_light is None:
             st.shown_light = desired
             st.pending_light = None
@@ -290,7 +293,7 @@ class AttentionTracker:
             st.pending_light = None
             st.pending_since = None
             return st.shown_light
-        if desired in (LIGHT_RED, LIGHT_GREEN):
+        if immediate or desired in (LIGHT_RED, LIGHT_GREEN):
             st.shown_light = desired
             st.pending_light = None
             st.pending_since = None

@@ -143,16 +143,15 @@ def _finished_review(tracker):
     return raw, pa
 
 
-def test_manual_seen_clears_the_review_after_debounce():
+def test_manual_seen_clears_the_review_at_once():
     tracker = AttentionTracker(Params.for_sweep(5))
     raw, pa = _finished_review(tracker)
     sig = _sig(raw, content_hash="same", agent=_event(0, session_id="s"))
     seen = {"devbox/%1": pa.finished_at}
     got = _sweep(tracker, raw, sig, 130.0, seen)
     assert got.attention == ATT_NONE and got.seen is True
-    assert got.light == LIGHT_AMBER  # grey still holds color_entry
-    after = _sweep(tracker, raw, sig, 140.0, seen)
-    assert after.light == LIGHT_GREY and after.reason == "quieto"
+    # A seen mark is the user's own action: no color_entry wait.
+    assert got.light == LIGHT_GREY and got.reason == "quieto"
 
 
 def test_auto_seen_when_client_was_active_after_finished():

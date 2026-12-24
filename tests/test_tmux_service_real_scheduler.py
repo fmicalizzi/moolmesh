@@ -11,12 +11,7 @@ from hub.tmux.llm import LLMServer, QwenClient
 from hub.tmux.model import PaneRaw
 from hub.tmux.service import TmuxService
 from hub.tmux.store import TmuxStore
-from tests import test_tmux_attention_stub as attention_stub
 
-
-@pytest.fixture(autouse=True)
-def _attention_stub(monkeypatch):
-    monkeypatch.setattr(service_module, "attention", attention_stub)
 
 
 class _Collector:
