@@ -7,6 +7,7 @@ import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 CONFIG_DIR = Path.home() / ".moolmesh"
 
@@ -212,7 +213,7 @@ class HubConfig:
     tmux_denylist_file: str = "~/.moolmesh/privacy-denylist.txt"
     tmux_dashboard_url: str = ""
     tmux_ssh_options: list[str] = field(default_factory=list)
-    tmux_llm_servers: list[dict[str, str]] = field(default_factory=list)
+    tmux_llm_servers: list[dict[str, Any]] = field(default_factory=list)
     tmux_muted: list[str] = field(default_factory=list)
 
     # --- Vista efectiva cliente/exclusiones (issue #95): local + registro ---
@@ -576,8 +577,17 @@ def _serialize_toml(config: HubConfig) -> str:
         lines.append("")
         for server in config.tmux_llm_servers:
             lines.append("[[tmux.llm_servers]]")
-            for key in ("name", "url", "model", "key_file", "key_var"):
+            for key in ("name", "url", "model", "key_file", "key_var",
+                        "key_env"):
                 lines.append(f'{key} = "{_toml_escape(str(server.get(key, "")))}"')
+            if server.get("timeout") is not None:
+                lines.append(f'timeout = {float(server["timeout"])!r}')
+            if server.get("max_concurrent") is not None:
+                lines.append(
+                    f'max_concurrent = {int(server["max_concurrent"])}')
+            if server.get("local") is not None:
+                lines.append(
+                    f'local = {str(bool(server["local"])).lower()}')
             lines.append("")
 
     # Sección [[repos]] - array de tablas
@@ -678,22 +688,42 @@ def _tmux_str_list(value, default: list[str], key: str) -> list[str]:
     return out
 
 
-def _tmux_llm_servers(value) -> list[dict[str, str]]:
+def _tmux_llm_servers(value) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         _tmux_warn("llm_servers")
         return []
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
     for item in value:
         if not isinstance(item, dict):
             _tmux_warn("llm_servers")
             return []
-        server: dict[str, str] = {}
-        for key in ("name", "url", "model", "key_file", "key_var"):
+        server: dict[str, Any] = {}
+        for key in ("name", "url", "model", "key_file", "key_var", "key_env"):
             raw = item.get(key, "")
             if not isinstance(raw, str):
                 _tmux_warn("llm_servers")
                 return []
             server[key] = raw
+        if "timeout" in item:
+            raw = item["timeout"]
+            if (isinstance(raw, bool) or not isinstance(raw, (int, float))
+                    or raw <= 0):
+                _tmux_warn("llm_servers")
+                return []
+            server["timeout"] = float(raw)
+        if "max_concurrent" in item:
+            raw = item["max_concurrent"]
+            if (isinstance(raw, bool) or not isinstance(raw, int)
+                    or raw <= 0):
+                _tmux_warn("llm_servers")
+                return []
+            server["max_concurrent"] = raw
+        if "local" in item:
+            raw = item["local"]
+            if not isinstance(raw, bool):
+                _tmux_warn("llm_servers")
+                return []
+            server["local"] = raw
         out.append(server)
     return out
 

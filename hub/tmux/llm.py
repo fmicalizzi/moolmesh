@@ -6,12 +6,14 @@ never logged, returned in an error or stored in a ``repr``.
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import os
 import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,8 +44,12 @@ class LLMServer:
     name: str
     url: str
     model: str
-    key_file: str
-    key_var: str
+    key_file: str = ""
+    key_var: str = ""
+    key_env: str = ""
+    timeout: float | None = None
+    max_concurrent: int | None = None
+    local: bool = False
 
 
 def read_key(path: str, var: str) -> str:
@@ -71,6 +77,56 @@ def read_key(path: str, var: str) -> str:
             raw = raw[1:-1]
         value = raw
     return value
+
+
+def resolve_key(server: LLMServer) -> str:
+    """Key for ``server``: ``key_env`` first, then ``key_file``/``key_var``."""
+    if server.key_env:
+        value = os.environ.get(server.key_env, "").strip()
+        if value:
+            return value
+    return read_key(server.key_file, server.key_var)
+
+
+_LOCAL_NETWORKS = tuple(ipaddress.ip_network(cidr) for cidr in (
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+    "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10",
+))
+
+
+def _url_host(url: str) -> str:
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "//" + raw
+    try:
+        return (urllib.parse.urlsplit(raw).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+
+
+def _host_is_local(host: str) -> bool:
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    if host.endswith(".local") or host.endswith(".ts.net"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_private:
+        return True
+    return any(ip.version == net.version and ip in net
+               for net in _LOCAL_NETWORKS)
+
+
+def server_is_local(server: LLMServer) -> bool:
+    """True when the server runs on this machine or a private/Tailscale net."""
+    return bool(getattr(server, "local", False)) or _host_is_local(
+        _url_host(getattr(server, "url", "")))
 
 
 def _default_transport(url: str, headers: dict[str, str], body: bytes,
@@ -103,10 +159,13 @@ class QwenClient:
                                      tuple[int, bytes]] | None = None,
                  timeout: float = 120, max_per_server: int = 2):
         self.servers = list(servers)
-        # At most ``max_per_server`` requests in flight to each server, also
-        # when failover sends a request on to the next one.
-        self._slots = [threading.BoundedSemaphore(max(1, int(max_per_server)))
-                       for _ in self.servers]
+        # At most ``max_per_server`` (or the server's own ``max_concurrent``)
+        # requests in flight to each server, also when failover sends a
+        # request on to the next one.
+        self._slots = [
+            threading.BoundedSemaphore(
+                max(1, int(server.max_concurrent or max_per_server)))
+            for server in self.servers]
         self._states = [_ServerState() for _ in self.servers]
         self._transport = transport or _default_transport
         self._timeout = timeout
@@ -142,13 +201,15 @@ class QwenClient:
             body = dict(payload_template)
             body["model"] = server.model
             body_bytes = json.dumps(body).encode("utf-8")
-            key = read_key(server.key_file, server.key_var)
+            key = resolve_key(server)
             headers = {
                 "Content-Type": "application/json",
                 "User-Agent": USER_AGENT,
             }
             if key:
                 headers["Authorization"] = f"Bearer {key}"
+            timeout = (server.timeout if server.timeout
+                       and server.timeout > 0 else self._timeout)
             url = f"{server.url.rstrip('/')}/chat/completions"
             slot.acquire()
             now = time.time()
@@ -157,7 +218,8 @@ class QwenClient:
                 self._record_attempt(state, now)
             reason = ""
             try:
-                status, raw = self._transport(url, headers, body_bytes, self._timeout)
+                status, raw = self._transport(url, headers, body_bytes,
+                                              timeout)
             except (TimeoutError, socket.timeout):
                 status, raw = 0, b""
                 reason = "timeout"
@@ -223,6 +285,7 @@ class QwenClient:
                     "ok": state.ok,
                     "inflight": state.inflight,
                     "last_error": state.last_error,
+                    "cloud": not server_is_local(server),
                 }
                 for server, state in zip(self.servers, self._states)
             ]

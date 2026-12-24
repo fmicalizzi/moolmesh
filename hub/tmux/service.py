@@ -1076,7 +1076,28 @@ class TmuxService:
         lines = _context_module().tail_lines(raw.content or "", 40)
         return {"key": key, "lines": lines}
 
+    def _warn_cloud_servers(self) -> None:
+        servers = getattr(self.llm_client, "servers", None)
+        if not servers:
+            return
+        try:
+            llm_mod = _llm_module()
+            is_local = llm_mod.server_is_local
+        except Exception:
+            return
+        for server in servers:
+            try:
+                if is_local(server):
+                    continue
+            except Exception:
+                continue
+            log.warning(
+                "[tmux] el servidor LLM %s no es local: se le manda "
+                "contenido redactado de los panes fuera de esta máquina "
+                "(opt-in)", getattr(server, "name", "?"))
+
     def start(self) -> None:
+        self._warn_cloud_servers()
         self._stop.clear()
         self._threads = []
         self._start_thread("tmux-local",
