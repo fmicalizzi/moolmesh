@@ -30,19 +30,20 @@ class FakeRunner:
 def _row(session="lab", widx=0, wname="work", wid="@1", pid="%1", pidx=0,
          ppid=100, cmd="bash", path="/tmp/acme", active=1, dead=0,
          activity=1000, width=80, height=24, title="title", top=0, left=0,
-         wactive=0, attached=0):
+         wactive=0, attached=0, role=""):
     return "\t".join(str(x) for x in (
         session, widx, wname, wid, pid, pidx, top, left, ppid, cmd, path,
-        active, dead, activity, width, height, wactive, attached, title))
+        active, dead, activity, width, height, wactive, attached, role, title))
 
 
 def test_list_format_order_and_title_last():
     fields = LIST_FORMAT.split("\t")
     assert fields[0] == "#{session_name}" and fields[-1] == "#{pane_title}"
-    assert fields[4] == "#{pane_id}" and len(fields) == 19
+    assert fields[4] == "#{pane_id}" and len(fields) == 20
     assert fields[6] == "#{pane_top}" and fields[7] == "#{pane_left}"
     assert fields[16] == "#{window_active}"
     assert fields[17] == "#{session_attached}"
+    assert fields[18] == "#{@mool-role}"
     assert all(f.startswith("#{") and f.endswith("}") for f in fields)
 
 
@@ -289,3 +290,9 @@ def test_collect_remote_host_statuses():
 @pytest.mark.parametrize("field", ["send-keys", "kill", "new-session"])
 def test_remote_script_has_no_write_commands(field):
     assert field not in remote_script(300)
+
+
+def test_parse_list_panes_reads_the_user_role_option():
+    panes = parse_list_panes(_row(pid="%3", role="Silencioso") + "\n"
+                             + _row(pid="%4") + "\n", "devbox")
+    assert [p.role for p in panes] == ["silencioso", ""]

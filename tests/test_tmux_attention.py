@@ -43,11 +43,11 @@ def test_params_for_sweep_floors_and_multiples():
     p5 = Params.for_sweep(5)
     assert (p5.sweep_s, p5.green_exit, p5.color_entry, p5.stuck,
             p5.error_red, p5.review_expires, p5.typing_idle) == (
-        5, 120, 10, 600, 600, 8 * 3600, 15)
+        5, 120, 10, 600, 600, 3600, 15)
     p30 = Params.for_sweep(30)
     assert (p30.sweep_s, p30.green_exit, p30.color_entry, p30.stuck,
             p30.error_red, p30.review_expires, p30.typing_idle) == (
-        30, 720, 60, 3600, 3600, 8 * 3600, 90)
+        30, 720, 60, 3600, 3600, 3600, 90)
     p1 = Params.for_sweep(1)
     assert (p1.green_exit, p1.color_entry, p1.stuck, p1.error_red,
             p1.typing_idle) == (120, 10, 600, 600, 15)
@@ -450,3 +450,66 @@ def test_input_sent_at_counts_one_shot_injected_text_without_typing():
     pa = _sweep(tracker, raw, sig, 5.0)
     assert pa.typing is False and pa.last_typing_at is None
     assert pa.input_sent_at == 5.0
+
+
+
+def _finish(tracker, raw, origins=None):
+    """Work for 0..130 s (events), then quiet: returns the last attention."""
+    pa = None
+    for t in range(0, 131, 5):
+        sig = _sig(raw, content_hash="same", agent=_event(0, session_id="s"))
+        pa = tracker.update([(raw, sig)], float(t), None, origins)["devbox/%1"]
+    return pa
+
+
+def test_rule_a_automatic_instruction_finishes_grey():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    pa = _finish(tracker, _raw(), {"devbox/%1": "automática"})
+    assert pa.attention == ATT_NONE and pa.light == LIGHT_GREY
+    assert tracker.pending_reviews() == {}
+
+
+def test_rule_a_yours_or_unknown_finishes_amber_and_is_pending():
+    for origins in ({"devbox/%1": "tuya"}, None):
+        tracker = AttentionTracker(Params.for_sweep(5))
+        pa = _finish(tracker, _raw(), origins)
+        assert pa.attention == ATT_REVIEW and pa.light == LIGHT_AMBER
+        assert tracker.pending_reviews() == {"devbox/%1": pa.finished_at}
+
+
+def test_role_option_overrides_rule_a():
+    raw = _raw()
+    raw.role = "supervisado"
+    tracker = AttentionTracker(Params.for_sweep(5))
+    assert _finish(tracker, raw, {"devbox/%1": "automática"}).attention == ATT_REVIEW
+    raw = _raw()
+    raw.role = "silencioso"
+    tracker = AttentionTracker(Params.for_sweep(5))
+    assert _finish(tracker, raw, {"devbox/%1": "tuya"}).attention == ATT_NONE
+
+
+def test_review_expires_after_one_hour_by_default():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    raw = _raw()
+    pa = _finish(tracker, raw)
+    sig = _sig(raw, content_hash="same", agent=_event(0, session_id="s"))
+    assert _sweep(tracker, raw, sig, pa.finished_at + 3599).attention == ATT_REVIEW
+    assert _sweep(tracker, raw, sig, pa.finished_at + 3601).attention == ATT_NONE
+
+
+def test_restored_review_survives_a_restart():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    tracker.restore_reviews({"devbox/%1": 1000.0})
+    raw = _raw()
+    sig = _sig(raw, content_hash="same", category="agente")
+    pa = _sweep(tracker, raw, sig, 1600.0)
+    assert pa.attention == ATT_REVIEW and pa.light == LIGHT_AMBER
+    assert pa.finished_at == 1000.0
+    # Seen already: the restored finish stays grey.
+    tracker = AttentionTracker(Params.for_sweep(5))
+    tracker.restore_reviews({"devbox/%1": 1000.0})
+    assert _sweep(tracker, raw, sig, 1600.0, {"devbox/%1": 1000.0}).attention == ATT_NONE
+    # Too old: dropped.
+    tracker = AttentionTracker(Params.for_sweep(5))
+    tracker.restore_reviews({"devbox/%1": 1000.0})
+    assert _sweep(tracker, raw, sig, 1000.0 + 3700).attention == ATT_NONE

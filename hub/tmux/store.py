@@ -96,6 +96,10 @@ CREATE TABLE IF NOT EXISTS tmux_seen (
     source TEXT NOT NULL,
     PRIMARY KEY (pane_key, finished_at)
 );
+CREATE TABLE IF NOT EXISTS tmux_review (
+    pane_key TEXT PRIMARY KEY,
+    finished_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tmux_muted (
     key TEXT PRIMARY KEY,
     muted_at REAL NOT NULL
@@ -488,6 +492,23 @@ class TmuxStore:
                    FROM tmux_seen GROUP BY pane_key""").fetchall()
         return {str(row["pane_key"]): float(row["finished_at"])
                 for row in rows if row["finished_at"] is not None}
+
+    def save_reviews(self, pending: dict[str, float]) -> None:
+        """Replace the pending 'para revisar' set (pane key -> finished_at),
+        so a restart does not lose them."""
+        with self._lock:
+            self._conn.execute("DELETE FROM tmux_review")
+            self._conn.executemany(
+                "INSERT INTO tmux_review (pane_key, finished_at) VALUES (?, ?)",
+                [(str(k), float(v)) for k, v in pending.items()])
+            self._conn.commit()
+
+    def load_reviews(self) -> dict[str, float]:
+        """The pending 'para revisar' set saved by the last sweep."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT pane_key, finished_at FROM tmux_review").fetchall()
+        return {str(row["pane_key"]): float(row["finished_at"]) for row in rows}
 
     def prune_seen(self, now: float) -> int:
         """Drop tmux_seen rows seen more than two days ago."""

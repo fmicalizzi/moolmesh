@@ -208,6 +208,7 @@ class HubConfig:
     tmux_max_per_server: int = 2
     tmux_history_days: int = 7
     tmux_feed_hours: int = 24
+    tmux_review_expires_minutes: int = 60
     tmux_denylist_file: str = "~/.moolmesh/privacy-denylist.txt"
     tmux_dashboard_url: str = ""
     tmux_ssh_options: list[str] = field(default_factory=list)
@@ -553,6 +554,10 @@ def _serialize_toml(config: HubConfig) -> str:
         tmux_lines.append(f"history_days = {int(config.tmux_history_days)}")
     if config.tmux_feed_hours != tmux_defaults.tmux_feed_hours:
         tmux_lines.append(f"feed_hours = {int(config.tmux_feed_hours)}")
+    if (config.tmux_review_expires_minutes
+            != tmux_defaults.tmux_review_expires_minutes):
+        tmux_lines.append("review_expires_minutes = "
+                          f"{int(config.tmux_review_expires_minutes)}")
     if config.tmux_denylist_file != tmux_defaults.tmux_denylist_file:
         tmux_lines.append(
             f'denylist_file = "{_toml_escape(config.tmux_denylist_file)}"')
@@ -866,6 +871,11 @@ def load_config() -> HubConfig:
                 config.tmux_feed_hours = _tmux_positive_int(
                     tmux["feed_hours"], defaults.tmux_feed_hours,
                     "feed_hours")
+            if "review_expires_minutes" in tmux:
+                config.tmux_review_expires_minutes = _tmux_positive_int(
+                    tmux["review_expires_minutes"],
+                    defaults.tmux_review_expires_minutes,
+                    "review_expires_minutes")
             if config.tmux_history_days * 24 < config.tmux_feed_hours:
                 _tmux_warn("feed_hours")
                 config.tmux_feed_hours = config.tmux_history_days * 24

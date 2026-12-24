@@ -217,7 +217,15 @@ class TmuxService:
             clock=clock, local_hosts={self.local_host})
         att_mod = _attention_module()
         self._attention_tracker = att_mod.AttentionTracker(
-            att_mod.Params.for_sweep(getattr(config, "tmux_local_interval", 5.0)))
+            att_mod.Params.for_sweep(
+                getattr(config, "tmux_local_interval", 5.0),
+                review_expires=60.0 * float(
+                    getattr(config, "tmux_review_expires_minutes", 60) or 60)))
+        if hasattr(self.store, "load_reviews"):
+            self._attention_tracker.restore_reviews(self.store.load_reviews())
+        self._saved_reviews: dict[str, float] | None = None
+        # Origin of the last instruction per pane ("tuya" / "automática"), for rule A.
+        self._last_origin: dict[str, str] = {}
         self._lock = threading.RLock()
         self._raws: dict[str, PaneRaw] = {}
         self._signals: dict[str, Signals] = {}
@@ -436,9 +444,10 @@ class TmuxService:
                         times.append(msg_ts)
                         if len(times) > 20:
                             del times[:-20]
+                        origin = self._indication_origin(att, msg_ts)
+                        self._last_origin[key] = origin
                         if window_key in muted:
                             continue
-                        origin = self._indication_origin(att, msg_ts)
                         text = self._indication_text(raw, sig, origin, msg_text)
                         events.append((msg_ts, key, "indicacion", text,
                                        window_key, sig.category, tmux_id))
@@ -495,6 +504,7 @@ class TmuxService:
                     last_typing is not None
                     and abs(sent_at - float(last_typing)) <= INDICATION_TYPING_WINDOW
                 ) else "automática"
+                self._last_origin[key] = origin
                 text = self._indication_text(raw, sig, origin, None)
                 events.append((sent_at, key, "indicacion", text,
                                mute_key(raw), sig.category,
@@ -536,7 +546,14 @@ class TmuxService:
         items = [(raw, signals[raw.key]) for raw in raws.values()
                  if raw.key in signals]
         self._attention = self._attention_tracker.update(
-            items, now, self._seen)
+            items, now, self._seen, self._last_origin)
+        pending_fn = getattr(self._attention_tracker, "pending_reviews", None)
+        pending = dict(pending_fn() or {}) if pending_fn is not None else {}
+        if pending != self._saved_reviews and hasattr(self.store, "save_reviews"):
+            # Only this host's sweep reaches here with every pane; saving the
+            # whole set keeps the table equal to what is pending now.
+            self.store.save_reviews(pending)
+            self._saved_reviews = pending
         drain = getattr(self._attention_tracker, "drain_auto_seen", None)
         auto_seen = drain() if drain is not None else {}
         auto_seen = dict(auto_seen or {})

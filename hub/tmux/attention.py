@@ -16,6 +16,10 @@ from hub.tmux.model import (CAT_AGENT, CAT_OTHER, CAT_SHELL_RUNNING,
 from hub.tmux.signals import fingerprint
 
 ACT_WORKING, ACT_IDLE, ACT_DEAD = "trabajando", "quieto", "muerto"
+# Optional per-pane role, only from a tmux user option the user sets
+# (``@mool-role``); nothing is inferred from names or folders.
+ROLE_AUTO, ROLE_SUPERVISED, ROLE_SILENT = "auto", "supervisado", "silencioso"
+ORIGIN_YOURS, ORIGIN_AUTOMATIC = "tuya", "automática"
 ATT_NEEDS, ATT_REVIEW, ATT_NONE = "te_necesita", "para_revisar", "nada"
 
 
@@ -30,7 +34,7 @@ class Params:
     typing_idle: float = 15.0
 
     @classmethod
-    def for_sweep(cls, s: float) -> "Params":
+    def for_sweep(cls, s: float, review_expires: float = 3600.0) -> "Params":
         s = float(s)
         return cls(
             sweep_s=s,
@@ -38,7 +42,7 @@ class Params:
             color_entry=max(2.0 * s, 10.0),
             stuck=max(120.0 * s, 600.0),
             error_red=max(120.0 * s, 600.0),
-            review_expires=8.0 * 3600.0,
+            review_expires=float(review_expires),
             typing_idle=max(3.0 * s, 15.0),
         )
 
@@ -73,6 +77,7 @@ class _PaneState:
     prev_input_hash: str | None = None
     typing: bool = False
     typing_changed_at: float | None = None
+    review_wanted: bool = True    # whether the current finish asks for a review (rule A / role)
     last_typing_at: float | None = None
     input_sent_at: float | None = None
 
@@ -104,6 +109,17 @@ def _finished_matches(seen_at, finished_at: float | None) -> bool:
         return False
 
 
+def _wants_review(role: str, origin: str | None) -> bool:
+    """Rule A: a finished turn asks for review unless its instruction was
+    automatic. A ``@mool-role`` set by the user overrides it."""
+    role = (role or "").strip().lower()
+    if role == ROLE_SILENT:
+        return False
+    if role == ROLE_SUPERVISED:
+        return True
+    return origin != ORIGIN_AUTOMATIC   # yours or unknown: review
+
+
 def _minutes(now: float, then: float) -> int:
     return max(0, int(max(0.0, now - then) // 60))
 
@@ -115,6 +131,16 @@ class AttentionTracker:
         self.params = params
         self._state: dict[str, _PaneState] = {}
         self._auto_pending: dict[str, float] = {}
+        self._restored: dict[str, float] = {}
+        self._pending_reviews: dict[str, float] = {}
+
+    def restore_reviews(self, pending: dict[str, float]) -> None:
+        """Pending reviews saved before a restart (key -> finished_at)."""
+        self._restored = {str(k): float(v) for k, v in (pending or {}).items()}
+
+    def pending_reviews(self) -> dict[str, float]:
+        """Turn-finished reviews pending now (key -> finished_at), to persist."""
+        return dict(self._pending_reviews)
 
     def drain_auto_seen(self) -> dict[str, float]:
         """Seen marks detected automatically since the last drain."""
@@ -123,10 +149,15 @@ class AttentionTracker:
         return out
 
     def update(self, items: list[tuple[PaneRaw, Signals]], now: float,
-               seen: dict[str, float] | None = None
+               seen: dict[str, float] | None = None,
+               origins: dict[str, str] | None = None
                ) -> dict[str, PaneAttention]:
+        """``origins``: pane key -> origin of its last instruction
+        (``"tuya"`` / ``"automática"``); a pane without one is unknown."""
         now = float(now)
         seen = seen or {}
+        origins = origins or {}
+        pending: dict[str, float] = {}
         out: dict[str, PaneAttention] = {}
         new_states: dict[str, _PaneState] = {}
         for raw, sig in items:
@@ -135,6 +166,9 @@ class AttentionTracker:
             first = st is None
             if st is None:
                 st = _PaneState()
+                restored = self._restored.pop(key, None)
+                if restored is not None and now - restored < self.params.review_expires:
+                    st.finished_at = restored
             prev_hash = st.last_hash
             prev_event = st.last_event_at
             was_working = st.working
@@ -219,6 +253,8 @@ class AttentionTracker:
                     st.finished_at = None
             elif was_working and st.error_since is None:
                 st.finished_at = now
+                st.review_wanted = _wants_review(
+                    getattr(raw, "role", ""), origins.get(key))
 
             if error_now:
                 if st.error_since is None:
@@ -284,11 +320,13 @@ class AttentionTracker:
                     st.error_since is not None
                     and abs(st.error_since - st.finished_at) < 1e-6)
                 cat = _category(raw, sig)
-                eligible = error_origin or cat in (CAT_AGENT,
-                                                   CAT_SHELL_RUNNING)
+                eligible = error_origin or (
+                    cat in (CAT_AGENT, CAT_SHELL_RUNNING) and st.review_wanted)
                 fresh = (now - st.finished_at) < self.params.review_expires
                 if eligible and fresh:
                     attention = ATT_REVIEW
+                    if not error_origin:
+                        pending[key] = st.finished_at
                     reason = (f"para revisar: terminó hace "
                               f"{_minutes(now, st.finished_at)} min")
             if not reason:
@@ -325,6 +363,7 @@ class AttentionTracker:
             )
             new_states[key] = st
         self._state = new_states
+        self._pending_reviews = pending
         return out
 
     def _shown_light(self, st: _PaneState, desired: str, now: float,

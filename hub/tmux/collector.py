@@ -23,7 +23,7 @@ LIST_FORMAT = "\t".join("#{%s}" % name for name in [
     "pane_index", "pane_top", "pane_left", "pane_pid", "pane_current_command",
     "pane_current_path", "pane_active", "pane_dead", "window_activity",
     "pane_width", "pane_height", "window_active", "session_attached",
-    "pane_title",
+    "@mool-role", "pane_title",
 ])
 _CLIENTS_FORMAT = "#{client_session}\t#{client_activity}"
 _CLIENTS_MARKER = "@@MOOL-CLIENTS@@"
@@ -177,8 +177,9 @@ def parse_list_panes(text: str, host: str) -> list[PaneRaw]:
     """Parse ``tmux list-panes -a -F LIST_FORMAT`` output into raw rows.
 
     A malformed line is skipped with a warning; the remaining rows survive.
-    The title is the last field and split with ``maxsplit=18`` because it may
-    contain tabs.  Rows in the older 17-field format (without
+    The title is the last field and split with ``maxsplit=19`` because it may
+    contain tabs (the 20-field format carries ``@mool-role`` before it).  Rows
+    in the older 19-field format (without the role), the 17-field format (without
     ``window_active``/``session_attached``) and the 15-field format (without
     positions either) are accepted with the missing values as 0/False.
     """
@@ -186,8 +187,14 @@ def parse_list_panes(text: str, host: str) -> list[PaneRaw]:
     for line in (text or "").splitlines():
         if not line.strip():
             continue
-        parts = line.split("\t", 18)
-        if len(parts) == 19:
+        parts = line.split("\t", 19)
+        role = ""
+        if len(parts) == 20:
+            (session, window_index, window_name, window_id, pane_id,
+             pane_index, pane_top, pane_left, pane_pid, command, path,
+             active, dead, activity, width, height, win_active,
+             sess_attached, role, title) = parts
+        elif len(parts) == 19:
             (session, window_index, window_name, window_id, pane_id,
              pane_index, pane_top, pane_left, pane_pid, command, path,
              active, dead, activity, width, height, win_active,
@@ -229,6 +236,7 @@ def parse_list_panes(text: str, host: str) -> list[PaneRaw]:
                 content="",
                 window_active=bool(_int_or_zero(win_active)),
                 session_attached=_int_or_zero(sess_attached),
+                role=role.strip().lower(),
             ))
         except ValueError:
             log.warning("list-panes: línea mal formada (%s), se salta", pane_id)

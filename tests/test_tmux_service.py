@@ -1209,7 +1209,7 @@ def test_typing_feed_event_on_false_to_true_only(tmp_path, monkeypatch):
             def __init__(self):
                 self.typing = False
 
-            def update(self, items, now, seen=None):
+            def update(self, items, now, seen=None, origins=None):
                 return {
                     raw.key: SimpleNamespace(
                         activity="trabajando" if self.typing else "quieto",
@@ -1388,7 +1388,7 @@ class _FakeAttentionTracker:
     def set(self, key, **values):
         self.by_key.setdefault(key, {}).update(values)
 
-    def update(self, items, now, seen=None):
+    def update(self, items, now, seen=None, origins=None):
         out = {}
         for raw, _sig in items:
             props = dict(self.default)
@@ -1769,5 +1769,34 @@ def test_user_messages_query_once_per_sweep_for_mapped_sessions(
         service._clock = Clock(now + 5.0)
         service.sweep_local()
         assert len(calls) == 2
+    finally:
+        store.close()
+
+
+def test_pending_review_survives_a_service_restart(tmp_path, monkeypatch):
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        collector = FakeCollector()
+        clock = Clock(1000.0)
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=clock)
+        finished = _work_then_finish(service, collector, clock, ["%1"])
+        assert store.load_reviews() == {"devbox/%1": finished}
+
+        clock.now += 60
+        again = TmuxService(config, store=store, local_host="devbox",
+                            collector=collector, llm_client=FakeClient(),
+                            clock=clock)
+        again.sweep_local()
+        pane = again.document()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert pane["attention"] == "para_revisar" and pane["light"] == "ambar"
+        assert again.mark_seen(["devbox/%1"]) == 1
+        assert store.load_reviews() == {}
     finally:
         store.close()
