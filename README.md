@@ -51,7 +51,7 @@ Everything runs on your machine; nothing is sent anywhere.
 | What | What you see | Where to look |
 |------|--------------|---------------|
 | **Dashboard** | The four views above, live (Server-Sent Events) | `mool daemon start`, then <http://localhost:5200> ([Start](#start)) |
-| **Tmux** | Every tmux pane, local or on your SSH hosts, with a two-axis status (activity + attention), its category shape, a short LLM phrase, exact/probable agent mapping, a live activity panel and its redacted tail on click | The `/tmux` view (`[tmux] enabled = true`) or `mool tmux serve` ([Tmux observer](#tmux-observer)) |
+| **Tmux** | Every tmux pane, local or on your SSH hosts, with a two-axis status (activity + attention), rule A amber with review expiry, optional `@mool-role`, its category shape, a short LLM phrase (local or opt-in cloud), exact/probable agent mapping, a resizable live activity panel and its redacted tail on click | The `/tmux` view (`[tmux] enabled = true`), `mool tmux serve` or `mool tmux demo` ([Tmux observer](#tmux-observer)) |
 | **Portfolio** | Every workspace your agents, the filesystem or git touched, hot first, with delivery candidates (a candidate, never a fact) | The `/portfolio` view of the dashboard, or `mool workspace portfolio` ([Workspace](#workspace-observe-the-work-not-just-the-sessions)) |
 | **`mool` CLI** | Sessions, transcripts, repos, snapshots and JSON for scripts and agents | `mool --help`, `mool <command> --help` ([CLI Reference](#cli-reference)) |
 | **MCP** | The same data as tools for other agents (read-only) | `mool mcp setup claude-code` (or another target) ([MCP Server](#mcp-server-inter-agent-api)) |
@@ -295,6 +295,8 @@ MCP server applied it. A first start that is busy with such a backup can take a
 while; `daemon start`/`restart` wait for it (see [Start](#start)). Each
 version's upgrade notes are in [CHANGELOG.md](https://github.com/fmicalizzi/moolmesh/blob/main/CHANGELOG.md).
 
+**If you come from 1.36.x, tmux observer:** the observer stays **off by default**. Turn it on with `[tmux] enabled = true` in `config.toml` and run `mool daemon restart` (without an LLM it still works with programmatic phrases). The pattern file `~/.moolmesh/tmux-patterns.toml` is optional. A cloud LLM server is **opt-in**: it receives redacted pane content outside this machine, contradicting the zero-cloud default, and the service logs a warning at start. Open agent sessions keep their old MCP server until restarted, so restart them to load the new code. The tmux demo is `mool tmux demo` (delete it with `mool tmux demo --stop`).
+
 **Coming from an older version** — only what still needs an action. Each item
 applies if the version you are upgrading *from* is older than the one named:
 
@@ -536,26 +538,30 @@ A **Tmux** view (`/tmux`) and the `mool tmux` command watch the tmux sessions of
 
 The view shows machine → session → window → pane, with:
 
-- a **two-axis status per pane** — **activity** (`trabajando` / `quieto` / `muerto`) and **attention** (`te_necesita` / `para_revisar` / `nada`) combine into the colour (red when it needs you: permission, `(y/n)`, error at the bottom, dead process or stuck; green when working; amber when finished and waiting for review; grey otherwise), with hysteresis so noisy sweeps do not flicker. Each window shows its activity dot, `🔴 n` / `🟡 n` badges, a dot strip in pane order, and a red border only when something needs you; the live panel's **seen** state clears amber immediately (automatically from attached client activity, or with the **marcar visto** button / `POST /api/tmux/seen`). Windows can be muted with 🔕 (`POST /api/tmux/mute`): muted windows are collapsed, hidden from the live panel and never sent to the LLM;
+- a **two-axis status per pane** — **activity** (`trabajando` / `quieto` / `muerto`) and **attention** (`te_necesita` / `para_revisar` / `nada`) combine into the colour (red when it needs you: permission, `(y/n)`, a question for the user — `te necesita: te hizo una pregunta` —, an error at the bottom, dead process or stuck; green when working; amber when finished and waiting for review; grey otherwise), with hysteresis so noisy sweeps do not flicker. **Rule A** decides whether a finished turn turns amber: only if the last instruction was yours (typing was seen in that pane before it was sent); an automatic indication leaves it grey, and an unknown origin counts as yours (conservative). An amber `para_revisar` **expires after 1 h** (`review_expires_minutes`). The optional tmux user option `@mool-role` (`supervisado` always asks for review, `silencioso` never, `auto` follows rule A) is read from the pane, window or session only and never inferred. Each window shows its activity dot, `🔴 n` / `🟡 n` badges, a dot strip in pane order, and a red border only when something needs you; **seen** clears amber immediately (automatically from attached client activity or typing, opening the pane's popover, the **marcar visto** button / `POST /api/tmux/seen`). Windows can be muted with 🔕 (`POST /api/tmux/mute`): muted windows are collapsed, hidden from the live panel and never sent to the LLM;
 - **pane categories** — `agente`, `monitor_sistema`, `monitor_flujo`, `servidor`, `shell_ejecutando`, `shell_inactiva`, `editor`, `ssh` or `otro`, deduced from its command, its child process names (base names only, never stored) and its title, and correctable by the LLM until the command or its processes change. Each category has its own shape: the agent is a full card (provider, highlighted phrase, concrete detail, location, session link), monitors and servers are single lines, the running shell is medium, the idle shell is a minimal `tmux_id · shell · location` row, and editor/ssh/other are compact;
-- a **short phrase in Spanish per pane** (with its own hint and character cap per category) and a summary per window, generated by an OpenAI-compatible LLM endpoint you configure, with failover between servers, at most 2 concurrent requests per server, and only for panes whose content changed; idle shells get a programmatic `shell · <location>` phrase and private panes get a metadata-only phrase, without requesting the LLM;
+- a **short phrase in Spanish per pane** (with its own hint and character cap per category) and a summary per window, generated by configurable OpenAI-compatible LLM servers with failover, per-server `timeout`, `max_concurrent` and `local`, and only for panes whose content changed; idle shells get a programmatic `shell · <location>` phrase and private panes get a metadata-only phrase, without requesting the LLM. A server is local when `local = true` or its URL points to localhost/a private network; everything else is **cloud**, which is **opt-in**: a cloud server receives redacted pane content **outside this machine**, contradicting MoolMesh's zero-cloud default — the service logs an explicit warning at start and the API status marks it `cloud: true`. Without servers the view works with programmatic phrases only. Keys are read at run time from `key_env` (environment variable), or `key_file` + `key_var`; never written to the config;
 - **every agent provider mapped** to its MoolMesh session: Claude is exact through its own registry; the rest are mapped as `probable` from provider, folder/project tree and recent activity, with timing to break ties, and left unmapped when still ambiguous. Each mapped agent carries its `confidence` and last-event age;
-- the **programmatic signals** — command, state, "cambió hace X" from the normalized screen fingerprint (spinners, clocks, counters and durations are ignored), project, category, location, the mapped agent session with its link — and the age of each phrase; clicking a pane opens its **redacted tail** (and its detail when available) and, for `para_revisar` panes, the **marcar visto** action;
-- a **live panel** fixed on the right with deterministic colour project labels (FNV-1a → 12 tones that avoid the traffic-light colours), **“Ahora”** (active panes or panes changed in the last 60 s; first 6 words of the phrase) and **“Actividad”** (two-axis transitions from the history: started working, finished, needs you, seen; newest first), fed every 5 s by `/api/tmux/activity`; clicking an entry opens the pane's accordions, scrolls to it and highlights it. Filters live in `localStorage` only: category chips (monitor de flujo and monitor del sistema off by default), project chips (click hides, Alt/double click shows only that one, **mostrar todos** resets) and **solo lo que te necesita o está para revisar**. The top counters are **te necesitan / para revisar / trabajando / quietos**, and the tab title counts `(n) Terminales` with a canvas favicon (red / amber / grey);
+- **the programmatic signals** — command, state, "cambió hace X" from the normalized screen fingerprint (spinners, clocks, counters and durations are ignored), project, category, location, the mapped agent session with its link — and the age of each phrase; clicking a pane opens its **redacted tail** (and its detail when available) and, for `para_revisar` panes, the **marcar visto** action. Agent detection and permission/working/error patterns come from a **TOML registry**: defaults ship inside the package, and an optional user file `~/.moolmesh/tmux-patterns.toml` is merged on top (a list replaces a default list; a `*_extra` key appends to it; invalid TOML or regex logs a warning and falls back to the defaults). An agent is detected by command name or by child-process arguments (for example `node …/codex`), including `agy`/`antigravity`, so new agents and prompt wordings can be added without touching code;
+- a **live panel** fixed on the right with deterministic colour project labels (FNV-1a → 12 tones that avoid the traffic-light colours), **“Ahora”** (active panes, panes changed in the last 60 s and panes where **you are typing** — `tú escribiendo` —; first 6 words of the phrase) and **“Actividad”** (the last **24 h**, configurable with `feed_hours`, merging two-axis transitions with phrase, `escribiendo` and **📨 indicación** events — `recibió indicación (tuya|automática): …`; newest first), fed every 5 s by `/api/tmux/activity`. The panel is **resizable** (drag its left edge, double click to reset) and collapsible; clicking an entry opens the pane's accordions, scrolls to it and highlights it. Filters live in `localStorage` and are applied **server-side** (`hide_cats`, `hide_labels`, `only_label`, `attention`, `kinds`): category chips (monitor de flujo and monitor del sistema off by default), project chips (click hides, Alt/double click shows only that one, **mostrar todos** resets), **solo lo que te necesita o está para revisar** and the indications chip. The top counters are **te necesitan / para revisar / trabajando / quietos**, and the tab title counts `(n) Terminales` with a canvas favicon (red / amber / grey);
+- **custom tab order** — drag the ⠿ handle of a card (or use the keyboard/buttons) to reorder windows within a session; the order is saved on the server with `POST /api/tmux/order` (`tmux_order`), so it is the same in every browser. It is visual only: tmux numbering, pane order inside a card and the live panel do not change;
 - the **MCP tool `get_tmux_overview`**, which reads the same snapshot from `tmux.db` read-only (never collects tmux, calls an LLM or includes screen text).
 
-**Privacy.** Before anything is sent to the LLM, secrets are redacted: tokens (`sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`), `Bearer`, JWT, private keys, lines `KEY=` / `TOKEN=` / `SECRET=` / `PASSWORD=` and long hex/base64 strings. A pane whose directory matches the `privacy-denylist` sends no content and shows "oculto por privacidad"; `hide_project_names` is respected. The API key never goes in the config: it is read at run time from a file (`key_file`) and a variable (`key_var`).
+**Privacy.** Before anything is sent to the LLM, secrets are redacted: tokens (`sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`), `Bearer`, JWT, private keys, lines `KEY=` / `TOKEN=` / `SECRET=` / `PASSWORD=` and long hex/base64 strings. A pane whose directory matches the `privacy-denylist` sends no content and shows "oculto por privacidad". `[workspace] hide_project_names` (default `false`) masks project and window names on the visible surface (API, view, live panel and events) and serves hashed window keys (`host:session:#<sha1(name)[:10]>`), resolving them back on writes. The API key never goes in the config: it is read at run time from `key_env`, or from a file (`key_file`) and a variable (`key_var`).
 
-**State.** A new, separate SQLite database — `~/.moolmesh/tmux.db` — holds the current snapshot, history with retention, `tmux_seen` (seen marks, pruned at 2 days) and `tmux_muted` (muted windows). `POST /api/tmux/seen` and `POST /api/tmux/mute` are JSON-only, application/json, same-origin checked, and only write those two tables in `tmux.db`; they never touch tmux, `events.db`, `workspace.db`, `github.db` or provider data. `events.db`, `workspace.db` and `github.db` are not touched by the observer, and screen text is never stored.
+**State.** A new, separate SQLite database — `~/.moolmesh/tmux.db` — holds the current snapshot, history with retention, `tmux_seen` (seen marks, pruned at 2 days), `tmux_muted` (muted windows), `tmux_order` (custom tab order per session), `tmux_feed` (already redacted phrase, `tú escribiendo` and 📨 indication events — never the typed text or the screen) and `tmux_review` (pending `para_revisar` completions, restored across restarts while fresh). `POST /api/tmux/seen`, `POST /api/tmux/mute` and `POST /api/tmux/order` are JSON-only, application/json, same-origin checked, and only write this state in `tmux.db`; they never touch tmux, `events.db`, `workspace.db`, `github.db` or provider data. `events.db`, `workspace.db` and `github.db` are not touched by the observer, and screen text is never stored.
 
-**Off by default.** `[tmux] enabled = true` in `config.toml` turns the observer on inside the daemon/dashboard; pair it with a configurable OpenAI-compatible endpoint in `[[tmux.llm_servers]]` (`name`, `url`, `model`, `key_file`, `key_var`). The commands:
+**Off by default.** `[tmux] enabled = true` in `config.toml` turns the observer on inside the daemon/dashboard; pair it with configurable OpenAI-compatible endpoints in `[[tmux.llm_servers]]` (`name`, `url`, `model`, `key_env`, `key_file`, `key_var`, optional `timeout`, `max_concurrent`, `local`). The commands:
 
 ```bash
 mool tmux status [--json]              # one line per pane, or the /api/tmux JSON document
-mool tmux serve [--host H] [--port P]  # tmux-only server: /tmux, /api/tmux, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute
+mool tmux serve [--host H] [--port P]  # tmux-only server: /tmux, /api/tmux, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute, /api/tmux/order
+mool tmux demo [--stop]                # disposable fake mool-demo session; --stop kills it
 ```
 
-`mool tmux serve` runs without the daemon's watchers, so you can try the view next to a daemon already running. The tmux-only server listens on localhost (`127.0.0.1`) by default; expose it with `--host 0.0.0.0` only on trusted networks (for example a tailnet). All configuration is optional:
+`mool tmux serve` runs without the daemon's watchers, so you can try the view next to a daemon already running. The tmux-only server listens on localhost (`127.0.0.1`) by default; expose it with `--host 0.0.0.0` only on trusted networks (for example a tailnet). `mool tmux demo` creates a throwaway local tmux session named `mool-demo` with fake scripts (working spinner, permission prompt, finished agent, shell error, system monitor, log server and idle shell — no real agents, network or LLM) for trying `/tmux`, screenshots and onboarding; it does not reproduce anybody's workstation, and `--stop` deletes it.
+
+All configuration is optional:
 
 ```toml
 [tmux]
@@ -568,18 +574,32 @@ max_chars = 6000                 # max characters sent to the LLM per pane (the 
 agent_max_chars = 3000           # last messages of the pane's agent session, when mapped
 max_per_server = 2
 history_days = 7
+feed_hours = 24                  # live-panel history window
+review_expires_minutes = 60      # rule A amber expires after 1 h
 denylist_file = "~/.moolmesh/privacy-denylist.txt"
 dashboard_url = ""               # base of the agent session link
 ssh_options = []
 muted = []                       # window keys host:session:window hidden from LLM and live panel
 
+# Local LLM (Ollama; no key needed)
 [[tmux.llm_servers]]
-name = "primary"
-url = "https://llm.example.internal/v1"
-model = "qwen-chat"
-key_file = "~/.config/acme/llm.env"
-key_var = "LLM_API_KEY"
+name = "ollama"
+url = "http://localhost:11434/v1"
+model = "qwen2.5:14b"
+# timeout = 30
+# max_concurrent = 2
+
+# Cloud LLM (opt-in): receives redacted pane content outside this machine.
+[[tmux.llm_servers]]
+name = "openrouter"
+url = "https://openrouter.ai/api/v1"
+model = "openai/gpt-4o-mini"
+key_env = "OPENROUTER_API_KEY"
+timeout = 60
+max_concurrent = 4
 ```
+
+`hide_project_names` lives in the `[workspace]` section of `config.toml`. The pattern registry file `~/.moolmesh/tmux-patterns.toml` is optional; details of merge rules, per-agent patterns and every field are in [`docs/TMUX.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.md).
 
 ---
 
@@ -768,7 +788,8 @@ Commands:
                          rollup, classify, portfolio, delivery, root add|list|remove
   tmux status [--json]   One line per pane, or the /api/tmux JSON document with --json
   tmux serve [--host H] [--port P]
-                         Standalone tmux-only server: /tmux, /api/tmux, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute
+                         Standalone tmux-only server: /tmux, /api/tmux, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute, /api/tmux/order
+  tmux demo [--stop]     Create or remove a disposable fake tmux session
   mcp setup [TARGET]     Configure MCP server (claude-code|claude-desktop|cursor|codex|qwen|opencode|antigravity|json)
   query events           Recent events as JSON
   query sessions         Active sessions as JSON
@@ -967,7 +988,7 @@ MoolMesh started with coding-agent sessions, but the vision is to **observe the 
 | **Shipped** | v1.34 | Days worked next to touches in the rollup views; Qwen active branch; parallel tool results visible again (1.34.1); an outage catch-up counts on its own day and `mool export` is complete (1.34.2); migrations logged in `hub.log` (1.34.3) (#122, #123, #127, #131, #132, #130, #136) |
 | **Shipped** | v1.35 | **Per-contributor breakdown, opt-in** (`[team]`) in the portfolio and digests; **Antigravity desktop app / IDE** read too (#83, #77) |
 | **Shipped** | v1.36 | **Device identity and per-device effort export**, opt-in and deny-by-default (`mool device`, `mool effort export`, [`docs/schema/effort.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/effort.v1.md)); the snapshot always names its zone (1.36.1) (#140, #146) |
-| **In branch / unreleased** | — | **Tmux observer:** read-only local/SSH tmux panes with two-axis statuses (activity + attention), category-shaped cards, per-category Spanish phrases and window summaries from a configurable OpenAI-compatible LLM, exact/probable agent mapping, redacted tails and a live activity panel (`/api/tmux/activity`); [`docs/TMUX.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.md) / [`docs/TMUX.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.es.md) |
+| **Shipped** | v1.37 | **Tmux observer:** read-only local/SSH tmux panes with two-axis statuses (activity + attention), rule A amber (review expires after 1 h) and optional `@mool-role`, question detection, a TOML per-agent pattern registry (`~/.moolmesh/tmux-patterns.toml`), category-shaped cards, per-category Spanish phrases and window summaries from configurable OpenAI-compatible LLM servers (local or opt-in cloud with `key_env`, `timeout`, `max_concurrent`, `local`), exact/probable agent mapping, typing and 📨 indication events, a 24 h live panel with server-side filters, custom tab order (`POST /api/tmux/order`), redacted tails and `mool tmux demo`; [`docs/TMUX.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.md) / [`docs/TMUX.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.es.md) |
 | **Next** | — | **mool-ops engine**, a companion package in its own repo (`fmicalizzi/mool-ops`, private until its first release) that reads MoolMesh only through `mool snapshot export` and `mool effort export` (#84); built and validated on real repos, its first release is the owner's call ([Relation to mool-ops](#relation-to-mool-ops)). The container split (#30) was closed as won't-do for now. Org-scale team visibility stays deferred to `v2.x`; core offers only the opt-in `[team]` breakdown. |
 | **Future** | v2.x | Workspace Phase D (cross-machine, opt-in); autonomous agents; org-scale observability |
 
