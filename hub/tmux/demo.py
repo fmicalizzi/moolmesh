@@ -168,6 +168,10 @@ def create_demo(runner=subprocess.run, which=None) -> Path:
         if value is not None:
             target = (getattr(result, "stdout", "") or "").strip() or fallback
             sends.append((target, value))
+            if value == scripts["fake-agent-done.sh"]:
+                # Shows the optional role: this pane always asks for review.
+                _run_tmux(runner, ["tmux", "set-option", "-p", "-t", target,
+                                   "@mool-role", "supervisado"])
     for target, value in sends:
         result = _run_tmux(
             runner, ["tmux", "send-keys", "-t", target,

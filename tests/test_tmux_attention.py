@@ -528,3 +528,15 @@ def test_question_for_the_user_turns_red_until_seen():
     # The question goes away (the user answered): no red.
     pa = tracker.update([(raw, sig)], 410.0, None, None, {})["devbox/%1"]
     assert pa.attention != "te_necesita"
+
+
+def test_supervised_role_makes_any_pane_reviewable():
+    raw = _raw(command="bash")
+    raw.role = "supervisado"
+    tracker = AttentionTracker(Params.for_sweep(5))
+    pa = None
+    for t in range(0, 131, 5):
+        sig = _sig(raw, content_hash="same", agent=_event(0, session_id="s"),
+                   category="shell_inactiva")
+        pa = _sweep(tracker, raw, sig, float(t))
+    assert pa.attention == ATT_REVIEW

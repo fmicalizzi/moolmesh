@@ -336,7 +336,10 @@ class AttentionTracker:
                     st.error_since is not None
                     and abs(st.error_since - st.finished_at) < 1e-6)
                 cat = _category(raw, sig)
-                eligible = error_origin or (
+                supervised = ((getattr(raw, "role", "") or "").strip().lower()
+                              == ROLE_SUPERVISED)
+                # An explicit "supervisado" role makes any pane reviewable.
+                eligible = error_origin or supervised or (
                     cat in (CAT_AGENT, CAT_SHELL_RUNNING) and st.review_wanted)
                 fresh = (now - st.finished_at) < self.params.review_expires
                 if eligible and fresh:

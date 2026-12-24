@@ -190,3 +190,10 @@ def test_demo_cli_stop(monkeypatch, capsys):
     cli.main()
     assert called == {"stopped": True}
     assert "borrada" in capsys.readouterr().out
+
+
+def test_demo_marks_the_finishing_agent_as_supervised(tmp_path, monkeypatch):
+    runner, _ = _create(tmp_path, monkeypatch)
+    roles = [c for c in runner.calls if c[1] == "set-option"]
+    assert roles == [["tmux", "set-option", "-p", "-t", "mool-demo:agentes.2",
+                      "@mool-role", "supervisado"]]
