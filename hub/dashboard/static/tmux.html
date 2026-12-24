@@ -662,6 +662,7 @@
   var activityRequestSeq = 0;
   var activityPollTimer = null;
   var ACTIVITY_LIMIT = 100;
+  var feedGroupExpanded = {};
   var flashKey = '';
   var flashTimer = null;
   var faviconLink = null;
@@ -1671,11 +1672,12 @@
     }
     bodyWrap.appendChild(compactSummaryLine(win));
 
+    var searchActive = searchNeedle() !== '';
     var list = el('div', 'panes panes-compact');
     var visiblePanes = [];
     var quietPanes = [];
     panes.forEach(function (pane) {
-      if (isQuietPane(pane)) quietPanes.push(pane);
+      if (!searchActive && isQuietPane(pane)) quietPanes.push(pane);
       else visiblePanes.push(pane);
     });
     visiblePanes.forEach(function (pane) {
@@ -1714,11 +1716,11 @@
 
     var bodyWrap = el('div', 'window-body window-body-min');
     bodyWrap.hidden = muted;
-    var dots = windowDots(win, fullPanes);
+    var dots = panes.map(function (pane) { return normalizeLight(pane && pane.light); });
     var meta = el('div', 'window-min-meta');
     var dotsRow = el('div', 'window-dots window-dots-min');
     dots.forEach(function (dotLight, idx) {
-      var pane = fullPanes[idx];
+      var pane = panes[idx];
       var key = pane && pane.key ? String(pane.key) : '';
       var btn = el('button', 'pane min-pane-dot', '');
       btn.type = 'button';
@@ -2260,7 +2262,12 @@
           var panes = windows[k] && Array.isArray(windows[k].panes) ? windows[k].panes : [];
           for (var m = 0; m < panes.length; m++) {
             if (panes[m] && String(panes[m].key) === String(key)) {
-              return { pane: panes[m], win: windows[k] };
+              return {
+                pane: panes[m],
+                win: windows[k],
+                host: hosts[i] && hosts[i].host !== undefined && hosts[i].host !== null ? String(hosts[i].host) : '',
+                session: sessions[j] && sessions[j].name !== undefined && sessions[j].name !== null ? String(sessions[j].name) : ''
+              };
             }
           }
         }
@@ -2376,6 +2383,7 @@
     var dialogEl = document.getElementById('pane-dialog');
     if (!body || !dialogEl) return;
 
+    var dialogScroll = dialogEl.scrollTop;
     var active = document.activeElement;
     var activeInBody = !!(active && body.contains(active));
     var restoreId = activeInBody && active.id ? active.id : '';
@@ -2525,6 +2533,7 @@
     }
     var newTail = body.querySelector('.dialog-tail');
     if (newTail && tailScroll) newTail.scrollTop = tailScroll;
+    dialogEl.scrollTop = dialogScroll;
   }
 
   function fetchTail(key) {
@@ -2701,6 +2710,7 @@
     var activePane = focusedPaneElement();
     var current = -1;
     for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].closest && nodes[i].closest('.window-card.muted')) continue;
       var mark = nodes[i].querySelector('.dot');
       if (!mark || !mark.classList || !mark.classList.contains(cls)) continue;
       if (nodes[i] === activePane) current = matches.length;
@@ -3068,22 +3078,32 @@
     moveWindowKey(hostName, sessionName, key, ev.key === 'ArrowUp' ? -1 : 1);
   }
 
+  function pickDropTarget(rects, clientX, clientY) {
+    var list = Array.isArray(rects) ? rects : [];
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i];
+      if (!r) continue;
+      if (clientX >= r.left && clientX <= r.left + r.width &&
+          clientY >= r.top && clientY <= r.top + r.height) {
+        return { item: r, before: clientX < r.left + r.width / 2 };
+      }
+    }
+    return null;
+  }
+
   function updateDropPlaceholder(clientX, clientY) {
     if (!dragState) return;
-    if (typeof document.elementFromPoint !== 'function') return;
-    var node = document.elementFromPoint(clientX, clientY);
-    var card = node && node.closest ? node.closest('.window-card') : null;
+    var picked = pickDropTarget(dragState.rects, clientX, clientY);
+    if (!picked) return;
+    var card = picked.item.card;
     if (!card || card === dragState.card) return;
     if (card.parentNode !== dragState.grid) return;
-    if (String(card.dataset.host) !== String(dragState.host) ||
-        String(card.dataset.session) !== String(dragState.session)) return;
-    var rect = card.getBoundingClientRect ? card.getBoundingClientRect() : { left: 0, width: 0 };
-    var before = clientX < (rect.left + rect.width / 2);
+    var before = picked.before;
     var placeholder = dragState.placeholder;
     if (placeholder.parentNode) placeholder.parentNode.removeChild(placeholder);
     if (before) dragState.grid.insertBefore(placeholder, card);
     else dragState.grid.insertBefore(placeholder, card.nextSibling);
-    dragState.dropTargetKey = String(card.dataset.muteKey || '');
+    dragState.dropTargetKey = String(picked.item.key || card.dataset.muteKey || '');
     dragState.dropBefore = before;
   }
 
@@ -3159,6 +3179,20 @@
     }
     var placeholder = el('div', 'window-drop-slot', 'soltar acá');
     placeholder.setAttribute('aria-hidden', 'true');
+    var rects = [];
+    var gridCards = card.parentNode.querySelectorAll('.window-card');
+    for (var r = 0; r < gridCards.length; r++) {
+      var rect = gridCards[r].getBoundingClientRect ? gridCards[r].getBoundingClientRect() : null;
+      if (!rect) continue;
+      rects.push({
+        card: gridCards[r],
+        key: String(gridCards[r].dataset.muteKey || ''),
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height
+      });
+    }
     dragState = {
       card: card,
       handle: handle,
@@ -3168,6 +3202,7 @@
       key: key,
       originalOrder: order,
       placeholder: placeholder,
+      rects: rects,
       dropTargetKey: '',
       dropBefore: false
     };
@@ -4060,9 +4095,12 @@
     btn.appendChild(el('span', 'side-entry-label', sideEntryText(entry) || '—'));
     btn.appendChild(el('span', 'side-entry-sep', '·'));
     btn.appendChild(el('span', 'side-entry-when', 'hace ' + fmtAge(ago)));
-    btn.setAttribute('aria-expanded', 'false');
+    var groupId = String(entry && entry.key !== undefined && entry.key !== null ? entry.key : '') +
+      '|' + String(entry && entry.ts !== undefined && entry.ts !== null ? entry.ts : '');
+    var expanded = feedGroupExpanded[groupId] === true;
+    btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     var children = el('div', 'side-feed-grouped-children');
-    children.hidden = true;
+    children.hidden = !expanded;
     var originals = Array.isArray(entry.entries) ? entry.entries : [];
     originals.forEach(function (original) {
       children.appendChild(renderSideEntry(original));
@@ -4072,8 +4110,10 @@
         ev.preventDefault();
         ev.stopPropagation();
       }
+      var expand = children.hidden;
       children.hidden = !children.hidden;
-      btn.setAttribute('aria-expanded', children.hidden ? 'false' : 'true');
+      feedGroupExpanded[groupId] = expand;
+      btn.setAttribute('aria-expanded', expand ? 'true' : 'false');
     });
     wrap.appendChild(btn);
     wrap.appendChild(children);
@@ -4475,7 +4515,19 @@
   function focusPaneFromActivity(key) {
     if (!key) return;
     var pane = paneElementByKey(key);
-    if (!pane) return;
+    if (!pane) {
+      var info = findPaneEntry(key);
+      if (!info) return;
+      if (density === 'compacta' && isQuietPane(info.pane)) {
+        var quietKey = windowMuteKey(info.win, info.host || '', info.session || '');
+        if (!quietExpanded[quietKey]) {
+          quietExpanded[quietKey] = true;
+          rerender();
+        }
+        pane = paneElementByKey(key);
+      }
+      if (!pane) return;
+    }
     var changed = false;
     var host = pane.closest('.host');
     if (host) {
@@ -4563,6 +4615,61 @@
     openPendingHashPane();
   }
 
+  function captureHostsFocus() {
+    var active = document.activeElement;
+    if (!active || !active.closest) return null;
+    if (active.closest('#hosts')) {
+      var pane = active.closest('.pane');
+      if (pane && pane.dataset.key) return { type: 'pane', key: String(pane.dataset.key) };
+      if (active.dataset && active.dataset.accordionKey) {
+        return { type: 'accordion', key: String(active.dataset.accordionKey) };
+      }
+      var card = active.closest('.window-card');
+      if (card && active.classList) {
+        if (active.classList.contains('quiet-toggle')) {
+          return { type: 'quiet', muteKey: String(card.dataset.muteKey || '') };
+        }
+        if (active.classList.contains('window-drag-handle')) {
+          return { type: 'handle', muteKey: String(card.dataset.muteKey || '') };
+        }
+      }
+    }
+    if (active.id && active.closest('#live-filters')) return { type: 'id', id: String(active.id) };
+    return null;
+  }
+
+  function restoreHostsFocus(desc) {
+    if (!desc) return;
+    var target = null;
+    if (desc.type === 'pane') {
+      target = paneElementByKey(desc.key);
+    } else if (desc.type === 'accordion') {
+      var nodes = document.querySelectorAll('[data-accordion-key]');
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].dataset.accordionKey === desc.key) {
+          target = nodes[i];
+          break;
+        }
+      }
+    } else if (desc.type === 'quiet' || desc.type === 'handle') {
+      var cards = document.querySelectorAll('.window-card');
+      for (var j = 0; j < cards.length; j++) {
+        if (cards[j].dataset.muteKey === desc.muteKey) {
+          target = cards[j].querySelector(desc.type === 'quiet' ? '.quiet-toggle' : '.window-drag-handle');
+          break;
+        }
+      }
+    } else if (desc.type === 'id') {
+      target = document.getElementById(desc.id);
+    }
+    if (!target || !target.focus) return;
+    try {
+      target.focus({ preventScroll: true });
+    } catch (e) {
+      try { target.focus(); } catch (e2) { return; }
+    }
+  }
+
   function rerender() {
     if (!lastDoc) return;
     if (dragState) {
@@ -4570,9 +4677,14 @@
       return;
     }
     var y = window.scrollY || document.documentElement.scrollTop || 0;
+    var focusDesc = captureHostsFocus();
+    var sideBody = document.getElementById('side-panel-body');
+    var sideScroll = sideBody ? sideBody.scrollTop : null;
     renderAll(lastDoc);
     updateDialog();
     window.scrollTo(0, y);
+    if (sideBody && sideScroll !== null) sideBody.scrollTop = sideScroll;
+    restoreHostsFocus(focusDesc);
   }
 
   function onHostsClick(ev) {
