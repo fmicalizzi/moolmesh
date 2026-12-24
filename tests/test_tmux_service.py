@@ -1771,3 +1771,39 @@ def test_user_messages_query_once_per_sweep_for_mapped_sessions(
         assert len(calls) == 2
     finally:
         store.close()
+
+
+def test_startup_warns_only_for_cloud_llm_servers(tmp_path, monkeypatch,
+                                                  caplog):
+    import logging
+
+    config = HubConfig(tmux_llm_servers=[
+        {"name": "local-ollama", "url": "http://localhost:11434/v1",
+         "model": "m"},
+        {"name": "local-flag", "url": "https://api.openai.com/v1",
+         "model": "m", "local": True},
+        {"name": "cloud-api", "url": "https://openrouter.ai/api/v1",
+         "model": "m"},
+    ])
+    store = TmuxStore(tmp_path / "tmux.db")
+    monkeypatch.setattr(service_module, "load_claude_sessions", lambda d: {})
+    service = TmuxService(config, store=store, local_host="devbox",
+                          collector=FakeCollector(), llm_client=None)
+    monkeypatch.setattr(service, "_start_thread", lambda *a, **k: None)
+    try:
+        with caplog.at_level(logging.WARNING, logger="hub.tmux.service"):
+            service.start()
+        warnings = [r.getMessage() for r in caplog.records
+                    if "no es local" in r.getMessage()]
+        assert warnings == [
+            "[tmux] el servidor LLM cloud-api no es local: se le manda "
+            "contenido redactado de los panes fuera de esta máquina "
+            "(opt-in)"]
+        doc = service.document()
+        by_name = {s["name"]: s for s in doc["llm"]["servers"]}
+        assert by_name["local-ollama"]["cloud"] is False
+        assert by_name["local-flag"]["cloud"] is False
+        assert by_name["cloud-api"]["cloud"] is True
+    finally:
+        service.stop()
+        store.close()

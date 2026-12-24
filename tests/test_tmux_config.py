@@ -185,3 +185,31 @@ def test_tmux_strings_are_escaped(tmp_path, monkeypatch):
     assert loaded.tmux_dashboard_url == 'http://x/"q"'
     assert loaded.tmux_llm_servers[0]["name"] == "a\\b"
     assert loaded.tmux_llm_servers[0]["key_file"] == 'C:\\key "a"'
+
+
+def test_tmux_llm_servers_new_fields_round_trip(tmp_path, monkeypatch):
+    path = _use_tmp_config(tmp_path, monkeypatch)
+    path.write_text('[tmux]\n[[tmux.llm_servers]]\nname = "cloud"\nurl = "https://openrouter.ai/api/v1"\nmodel = "m"\nkey_env = "OPENROUTER_KEY"\ntimeout = 30\nmax_concurrent = 4\nlocal = false\n', encoding="utf-8")
+    config = load_config()
+    server = config.tmux_llm_servers[0]
+    assert server["key_env"] == "OPENROUTER_KEY"
+    assert server["timeout"] == 30.0
+    assert server["max_concurrent"] == 4
+    assert server["local"] is False
+    save_config(config)
+    assert load_config().tmux_llm_servers == config.tmux_llm_servers
+
+
+def test_tmux_llm_servers_invalid_optional_fields_fall_back(
+        tmp_path, monkeypatch):
+    bad_entries = [
+        'timeout = 0', 'timeout = "slow"', 'max_concurrent = 0',
+        'max_concurrent = 1.5', 'local = "yes"',
+    ]
+    path = _use_tmp_config(tmp_path, monkeypatch)
+    for extra in bad_entries:
+        path.write_text(
+            '[tmux]\n[[tmux.llm_servers]]\nname = "s"\n'
+            'url = "http://localhost:1"\nmodel = "m"\n' + extra + "\n",
+            encoding="utf-8")
+        assert load_config().tmux_llm_servers == [], extra

@@ -6,16 +6,16 @@ import pytest
 from hub.tmux.llm import (CATEGORY_LIMITS, KIND_HINTS, LLMServer,
                           LLMUnavailable, QwenClient, fallback_summary,
                           pane_kind, phrase_for_pane, read_key,
-                          summary_for_window)
+                          resolve_key, server_is_local, summary_for_window)
 from hub.tmux.model import (CAT_AGENT, CAT_EDITOR, CAT_FLOW_MONITOR,
                             CAT_OTHER, CAT_SERVER, CAT_SHELL_IDLE,
                             CAT_SHELL_RUNNING, CAT_SSH, CAT_SYSTEM_MONITOR)
 
 
 def _server(name="s1", url="http://fake.local/v1", model="qwen",
-            key_file="", key_var="KEY"):
+            key_file="", key_var="KEY", **kwargs):
     return LLMServer(name=name, url=url, model=model,
-                     key_file=key_file, key_var=key_var)
+                     key_file=key_file, key_var=key_var, **kwargs)
 
 
 def _ok_body(content):
@@ -74,7 +74,7 @@ def test_qwen_client_payload_and_success(tmp_path):
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
     st = client.status()
     assert st["servers"] == [{"name": "s1", "ok": True, "inflight": 0,
-                              "last_error": ""}]
+                              "last_error": "", "cloud": False}]
     assert st["requests_per_min"] == 1.0
 
 
@@ -364,3 +364,117 @@ def test_llm_semaforo_is_ignored():
     assert got is not None and got[0] == "CPU 40 %"
     fake = _FakeLLM(['{"frase": "CPU 40 %", "semaforo": "rojo"}'])
     assert phrase_for_pane(fake, "ctx", "x").light is None
+
+
+def test_key_env_wins_over_key_file_and_no_key_has_no_header(
+        tmp_path, monkeypatch):
+    key_path = _key_file(tmp_path, text="TEST_KEY=file-value\n")
+    monkeypatch.setenv("ENV_KEY_NAME", "env-value")
+    headers_seen = []
+
+    def transport(url, headers, body, timeout):
+        headers_seen.append(headers.get("Authorization"))
+        return 200, _ok_body("ok")
+
+    client = QwenClient([_server(key_env="ENV_KEY_NAME", key_file=key_path,
+                                 key_var="TEST_KEY")], transport=transport)
+    client.complete("s", "u")
+    monkeypatch.delenv("ENV_KEY_NAME", raising=False)
+    client.complete("s", "u")
+    client = QwenClient([_server(key_env="MISSING_ENV", key_file="",
+                                 key_var="")], transport=transport)
+    client.complete("s", "u")
+    assert headers_seen == ["Bearer env-value", "Bearer file-value", None]
+
+
+def test_resolve_key_never_returns_missing_values(monkeypatch):
+    monkeypatch.delenv("NO_SUCH_KEY_VAR", raising=False)
+    assert resolve_key(_server(key_env="NO_SUCH_KEY_VAR", key_file="",
+                               key_var="X")) == ""
+    monkeypatch.setenv("NO_SUCH_KEY_VAR", "  spaced  ")
+    assert resolve_key(_server(key_env="NO_SUCH_KEY_VAR")) == "spaced"
+
+
+def test_server_local_vs_cloud_classification():
+    local_urls = [
+        "http://localhost:11434/v1",
+        "http://127.0.0.1:1234/v1",
+        "http://10.0.0.5:8000/v1",
+        "http://172.16.0.1:8000/v1",
+        "http://192.168.1.20:8000/v1",
+        "http://100.101.102.103:11434/v1",
+        "http://[::1]:11434/v1",
+        "http://mac.local:8080/v1",
+        "https://box.ts.net/v1",
+    ]
+    for url in local_urls:
+        assert server_is_local(_server(url=url)) is True, url
+    assert server_is_local(_server(url="https://api.openai.com/v1")) is False
+    assert server_is_local(_server(url="https://openrouter.ai/api/v1")) is False
+    assert server_is_local(
+        _server(url="https://api.openai.com/v1", local=True)) is True
+
+
+def test_status_marks_only_cloud_servers():
+    client = QwenClient([
+        _server("local", "http://localhost:11434/v1"),
+        _server("cloud", "https://api.openai.com/v1"),
+    ])
+    by_name = {s["name"]: s for s in client.status()["servers"]}
+    assert by_name["local"]["cloud"] is False
+    assert by_name["cloud"]["cloud"] is True
+
+
+def test_per_server_timeout_and_default_timeout():
+    seen = {}
+
+    def transport(url, headers, body, timeout):
+        host = url.split("//", 1)[1].split("/", 1)[0]
+        seen[host] = timeout
+        if host.startswith(("a.", "b.")):
+            return 503, b""
+        return 200, _ok_body("ok")
+
+    servers = [
+        _server("a", "http://a.example/v1", timeout=3),
+        _server("b", "http://b.example/v1", timeout=9.5),
+        _server("c", "http://c.example/v1"),
+    ]
+    client = QwenClient(servers, transport=transport, timeout=120)
+    assert client.complete("s", "u") == ("ok", "c")
+    assert seen == {"a.example": 3.0, "b.example": 9.5, "c.example": 120}
+
+
+def test_per_server_max_concurrent_overrides_max_per_server():
+    import threading
+    import time as _time
+
+    lock = threading.Lock()
+    inflight = {"s": 0}
+    peak = {"s": 0}
+    overlap = threading.Event()
+
+    def transport(url, headers, body, timeout):
+        with lock:
+            inflight["s"] += 1
+            peak["s"] = max(peak["s"], inflight["s"])
+            if inflight["s"] >= 2:
+                overlap.set()
+        with lock:
+            current = inflight["s"]
+        if current == 1:
+            overlap.wait(0.5)
+        _time.sleep(0.02)
+        with lock:
+            inflight["s"] -= 1
+        return 200, _ok_body("ok")
+
+    server = _server("s", "http://localhost:11434/v1", max_concurrent=2)
+    client = QwenClient([server], transport=transport, max_per_server=1)
+    threads = [threading.Thread(target=client.complete, args=("s", "u"))
+               for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak["s"] == 2
