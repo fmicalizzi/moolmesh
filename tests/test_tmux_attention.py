@@ -53,6 +53,23 @@ def test_params_for_sweep_floors_and_multiples():
             p1.typing_idle) == (120, 10, 600, 600, 15)
 
 
+def test_light_changed_at_tracks_the_shown_light():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    raw = _raw(command="opencode")
+    red = Signals(state=STATE_WAITING, light=LIGHT_RED, reasons=[],
+                  content_hash="a", changed_at=0.0, category="otro")
+    pa = tracker.update([(raw, red)], 50.0)["devbox/%1"]
+    assert pa.light == LIGHT_RED and pa.light_changed_at == 50.0
+    pa = tracker.update([(raw, red)], 80.0)["devbox/%1"]
+    assert pa.light_changed_at == 50.0
+    grey = Signals(state=STATE_IDLE, light=LIGHT_GREY, reasons=[],
+                   content_hash="a", changed_at=0.0, category="otro")
+    pa = tracker.update([(raw, grey)], 90.0)["devbox/%1"]
+    assert pa.light == LIGHT_RED and pa.light_changed_at == 50.0
+    pa = tracker.update([(raw, grey)], 100.0)["devbox/%1"]
+    assert pa.light == LIGHT_GREY and pa.light_changed_at == 100.0
+
+
 def test_claude_busy_and_shell_stay_working_green_without_screen_changes():
     for status in ("busy", "shell"):
         tracker = AttentionTracker(Params.for_sweep(5))

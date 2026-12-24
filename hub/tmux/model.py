@@ -145,6 +145,8 @@ class Signals:
     category: str = "otro"    # one of CATEGORIES (programmatic; the LLM may correct it)
     private: bool = False     # path falls in a privacy-denylisted project: no content goes anywhere
     agent: AgentLink | None = None
+    provider: str = ""        # provider identified by the agent pattern (e.g. "claude")
+    unchanged_since: float | None = None  # epoch first seen with this unchanged screen
 
 
 @dataclass
@@ -247,7 +249,9 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                             "left", "command", "category", "project",
                             "location", "detail", "state", "activity",
                             "attention", "typing", "light", "reason", "reasons",
+                            "provider", "state_since_s",
                             "finished_ago_s", "seen", "changed_ago_s",
+                            "unchanged_since_s",
                             "phrase", "phrase_age_s", "phrase_error",
                             "private", "agent": null | {"provider",
                             "session_id", "name", "status", "confidence",
@@ -256,6 +260,12 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
     ``light`` on a pane is the attention tracker's light (``gris`` without
     attention); the window ``light`` equals its ``activity``: ``verde`` if
     any pane works, else ``ambar`` if any is for review, else ``gris``.
+    ``provider`` is the agent provider named by the pattern registry (empty
+    when no agent pattern matched). ``state_since_s`` is seconds since the
+    attention light last changed (``None`` without attention). ``changed_ago_s``
+    is ``None`` when the screen never changed since the daemon started;
+    ``unchanged_since_s`` is seconds since the pane was first seen with its
+    current unchanged screen (``None`` without data).
     ``dots`` are the pane lights in tmux index order. ``counts`` carries the
     Model B counters plus the colour counters for compatibility. When a
     session has a saved ``orders`` entry (``custom_order`` true), its
@@ -288,6 +298,10 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
         attention = getattr(att, "attention", "nada") if att is not None else "nada"
         typing = bool(getattr(att, "typing", False)) if att is not None else False
         finished_at = getattr(att, "finished_at", None) if att is not None else None
+        state_since_at = (getattr(att, "light_changed_at", None)
+                          if att is not None else None)
+        state_since_s = (int(max(0.0, now - state_since_at))
+                         if state_since_at is not None else None)
         seen = bool(getattr(att, "seen", False)) if att is not None else False
         if attention == "te_necesita":
             counts["te_necesita"] += 1
@@ -339,9 +353,13 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
             "light": light, "reason": mask(getattr(att, "reason", "") or "")
             if att is not None else "",
             "reasons": [mask(r) for r in sig.reasons],
+            "provider": sig.provider,
+            "state_since_s": state_since_s,
             "finished_ago_s": _age(now, finished_at),
             "seen": seen,
             "changed_ago_s": _age(now, sig.changed_at),
+            "unchanged_since_s": (int(max(0.0, now - sig.unchanged_since))
+                                  if sig.unchanged_since is not None else None),
             "phrase": mask(ph.text) if ph else "",
             "phrase_age_s": _age(now, ph.generated_at) if ph else None,
             "phrase_error": mask(ph.error) if ph else "",

@@ -171,6 +171,29 @@ def test_api_document_orders_windows_by_saved_order_and_keeps_index():
         "w1", "w2", "w3"]
 
 
+def test_api_document_exposes_provider_state_and_unchanged_age():
+    raw = _raw("%1")
+    sig = Signals("QUIETO", LIGHT_GREY, provider="claude",
+                  changed_at=0.0, unchanged_since=1000.0)
+    att = _att("quieto", "nada", LIGHT_GREY, "quieto")
+    att.light_changed_at = 1040.0
+    doc = api_document([HostStatus("devbox", True)],
+                       [PaneView(raw, sig, attention=att)], {}, {}, 1120.0)
+    pane = doc["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+    assert pane["provider"] == "claude"
+    assert pane["changed_ago_s"] is None
+    assert pane["unchanged_since_s"] == 120
+    assert pane["state_since_s"] == 80
+
+    plain = api_document([HostStatus("devbox", True)],
+                         [PaneView(_raw("%2"), Signals("QUIETO", LIGHT_GREY))],
+                         {}, {}, 1120.0)
+    pane = plain["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+    assert pane["provider"] == ""
+    assert pane["unchanged_since_s"] is None
+    assert pane["state_since_s"] is None
+
+
 def test_pane_light_comes_from_attention_not_phrase():
     sig = Signals(state="ACTIVO", light="verde", reasons=[], content_hash="new",
                   changed_at=0.0)

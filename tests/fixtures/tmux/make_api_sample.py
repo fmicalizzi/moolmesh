@@ -56,6 +56,8 @@ for view, cat in zip(views, ["agente", "shell_inactiva", "agente", "shell_ejecut
 views[2].signals.agent = AgentLink("opencode", "ses-globex-7", "globex tests", "",
                                    confidence="probable", last_event_at=NOW - 12)
 views[0].signals.agent.last_event_at = NOW - 30
+views[0].signals.provider = "claude"
+views[2].signals.provider = "opencode"
 for view, loc in zip(views, ["proyecto acme", "proyecto acme", "proyecto globex",
                               "proyecto globex", "proyecto widget-services", ""]):
     view.signals.location = loc
@@ -65,22 +67,28 @@ views[3].phrase.detail = "ImportError: cannot import name 'Client' from 'globex.
 for view, att in zip(views, [
         SimpleNamespace(activity="quieto", attention="te_necesita", light="rojo",
                         reason="pide permiso", finished_at=None,
-                        last_activity_at=None, seen=False),
+                        last_activity_at=None, seen=False,
+                        light_changed_at=NOW - 25),
         SimpleNamespace(activity="quieto", attention="nada", light="gris",
                         reason="inactiva", finished_at=None,
-                        last_activity_at=None, seen=False),
+                        last_activity_at=None, seen=False,
+                        light_changed_at=NOW - 3600),
         SimpleNamespace(activity="trabajando", attention="nada", light="verde",
                         reason="trabajando", finished_at=None,
-                        last_activity_at=NOW - 5, seen=False),
+                        last_activity_at=NOW - 5, seen=False,
+                        light_changed_at=NOW - 5),
         SimpleNamespace(activity="quieto", attention="te_necesita", light="rojo",
                         reason="error al final", finished_at=None,
-                        last_activity_at=None, seen=False),
+                        last_activity_at=None, seen=False,
+                        light_changed_at=NOW - 60),
         SimpleNamespace(activity="quieto", attention="para_revisar", light="ambar",
                         reason="terminó, para revisar", finished_at=NOW - 720,
-                        last_activity_at=None, seen=False),
+                        last_activity_at=None, seen=False,
+                        light_changed_at=NOW - 720),
         SimpleNamespace(activity="quieto", attention="nada", light="gris",
                         reason="oculto por privacidad", finished_at=None,
-                        last_activity_at=None, seen=False)]):
+                        last_activity_at=None, seen=False,
+                        light_changed_at=NOW - 300)]):
     view.attention = att
 hosts = [HostStatus("devbox", True, "ok", "", NOW - 2),
          HostStatus("buildhost", False, "sin conexión", "ssh: tiempo de conexión agotado", NOW - 14),

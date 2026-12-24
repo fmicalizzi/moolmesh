@@ -338,6 +338,65 @@ def test_tmux_page_host_filter_chips_and_project_host_abbrev():
     assert host_row_at < cat_row_at < proj_at
 
 
+def test_tmux_page_live_panel_layout_respects_side_panel_at_1023():
+    raw = _html()
+    assert "@media (max-width: 1023px)" in raw
+    assert "max-width: 899px" not in raw
+    assert "matchMedia('(max-width: 1023px)')" in raw
+    assert "nav, header, .toolbar, .server-error, .legend, .category-filters { margin-right: var(--side-width); transition: margin-right .15s ease; }" in raw
+    assert "body.side-collapsed .category-filters { margin-right: 28px; }" in raw
+    assert "main { margin-right: 0; }" not in raw  # the media query resets every block
+
+
+def test_tmux_page_live_filters_collapsible_and_windows_on_demand():
+    raw = _html()
+    for needle in ("LIVE_FILTERS_OPEN_KEY = 'tmux:live-filters-open'",
+                   "var liveFiltersOpen = false;", "var liveWindowsOpen = false;",
+                   "loadLiveFiltersOpen", "saveLiveFiltersOpen",
+                   "countActiveLiveFilters", "DEFAULT_LIVE_HIDDEN_CATS",
+                   "Filtros (' + activeCount + ' activos)",
+                   "windowFilterLabelCount", " ventanas (' + windowCount + ')",
+                   "side-filters-toggle", "side-filters-body",
+                   "filter-windows-body"):
+        assert needle in raw, f"missing {needle!r}"
+    assert "'▸' : '▾'" in raw or "(liveFiltersOpen ? '▾' : '▸')" in raw
+
+
+def test_tmux_page_card_provider_changed_and_state_age():
+    raw = _html()
+    for needle in ("agentProviderLabel", "paneChangedText",
+                   "sin cambios hace ≥ ", "paneStateAgeChip",
+                   "paneStateLabel", "chip-state-age", "agesCoincide",
+                   "rojo", "para revisar", "trabajando", "quieto"):
+        assert needle in raw, f"missing {needle!r}"
+    provider = _js_function(raw, "agentProviderLabel")
+    assert "ag.provider" in provider and "pane.provider" in provider
+    assert "pane.command" in provider and r"/^\d+(\.\d+)+$/" in provider
+    assert "return 'agente'" in provider
+    agent = _js_function(raw, "renderAgentPane")
+    assert "agentProviderLabel(pane)" in agent
+    assert "paneStateAgeChip(pane)" in agent
+    assert "paneChangedText(pane)" in agent
+    assert "cambió hace ' + fmtAge(pane.changed_ago_s)" not in raw
+    inline = _js_function(raw, "renderInlinePane")
+    assert "paneStateAgeChip(pane)" in inline
+    medium = _js_function(raw, "renderMediumPane")
+    assert "paneStateAgeChip(pane)" in medium
+    minimal = _js_function(raw, "renderMinimalPane")
+    assert "paneStateAgeChip(pane)" in minimal
+
+
+def test_tmux_page_popover_single_motive_row():
+    raw = _html()
+    assert "'Motivos'" not in raw
+    assert raw.count("addSignalRow(sigSec, 'Motivo'") == 1
+    dialog = _js_function(raw, "renderDialog")
+    assert "motivoNode" in dialog
+    assert "'Motivo'" in dialog
+    assert "'Sin cambios'" in dialog
+    assert "'hace ' + fmtAge(pane.changed_ago_s)" not in dialog
+
+
 def test_tmux_page_saved_filters_mute_and_order_keys_are_host_scoped():
     raw = _html()
     for needle in ("'tmux:sess:' + hostName + '/' + sessionName",
