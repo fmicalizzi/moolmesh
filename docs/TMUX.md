@@ -8,9 +8,9 @@ This document explains what MoolMesh's tmux observer does, with the rules and nu
 
 MoolMesh watches the tmux panes of this machine and of remote hosts over SSH, computes two axes for each pane —activity and attention— and from them its colour (the two-axis traffic light) and, if an LLM server is configured, asks it for a short phrase in Spanish; it stores the current snapshot and a history in `~/.moolmesh/tmux.db`.
 
-What it **does not** do: it never writes to tmux. It only reads from tmux with `list-panes`, `list-clients` and `capture-pane`; it does not send keys or create or kill sessions, windows or panes. Raw screen text is not stored on disk either. The only writes are MoolMesh's own state in `tmux.db` (seen and mute); the write surface never touches tmux, `events.db` or provider data.
+What it **does not** do: the observer never writes to tmux. It only reads from tmux with `list-panes`, `list-clients` and `capture-pane`; it does not send keys or create or kill sessions, windows or panes. The only exception is the explicit `mool tmux demo` command (section 11), which creates its own throwaway `mool-demo` session with fake scripts for trying the view. Raw screen text is not stored on disk either. The only writes are MoolMesh's own state in `tmux.db` (seen, mute, order, pending reviews); the write surface never touches tmux, `events.db` or provider data.
 
-Source: `hub/tmux/__init__.py` (package docstring), `hub/tmux/collector.py` (module docstring, `collect_local`, `collect_remote`), `hub/tmux/store.py` (module docstring).
+Source: `hub/tmux/__init__.py` (package docstring), `hub/tmux/collector.py` (module docstring, `collect_local`, `collect_remote`), `hub/tmux/store.py` (module docstring), `hub/tmux/demo.py` (`create_demo`, `stop_demo`).
 
 ## 2. What is read from tmux and how often
 
@@ -22,7 +22,7 @@ It runs:
 tmux list-panes -a -F '<format>'
 ```
 
-`-a` asks for all panes of all sessions. The format has **19 fields** separated by tabs. In this order:
+`-a` asks for all panes of all sessions. The format has **20 fields** separated by tabs. In this order:
 
 1. `session_name` — name of the tmux session.
 2. `window_index` — number of the window inside the session.
@@ -42,9 +42,24 @@ tmux list-panes -a -F '<format>'
 16. `pane_height` — pane height in rows.
 17. `window_active` — `1` if the pane's window is the active window of its session, `0` otherwise.
 18. `session_attached` — number of clients attached to the pane's session.
-19. `pane_title` — pane title.
+19. `@mool-role` — optional tmux user option for the pane; empty unless the user set it (section "Optional role").
+20. `pane_title` — pane title.
 
-The line is split with at most **18 separators**, so the title (which may contain tabs) stays whole as the last field. Rows using the older **17-field** format (without `window_active` or `session_attached`: they become `False` and `0`) and the old **15-field** format (without `pane_top`, `pane_left`, `window_active` or `session_attached`: positions become 0 and those two become `False`/`0`) are also accepted. A line that does not have 19, 17 or 15 fields, or whose numbers cannot be parsed, is skipped with a warning in the log; the rest keep going.
+The line is split with at most **19 separators**, so the title (which may contain tabs) stays whole as the last field. Rows using the older **19-field** format (without `@mool-role`: role stays empty), the **17-field** format (without `window_active` or `session_attached`: they become `False` and `0`) and the old **15-field** format (without `pane_top`, `pane_left`, `window_active` or `session_attached`: positions become 0 and those two become `False`/`0`) are also accepted. A line that does not have 20, 19, 17 or 15 fields, or whose numbers cannot be parsed, is skipped with a warning in the log; the rest keep going.
+
+### Optional role: `@mool-role`
+
+The role is read **only** from the tmux user option `@mool-role` (field 19 of `list-panes`); it is never inferred from names, folders or commands. tmux inherits user options, so it can be set on a pane, a window or a session:
+
+```bash
+tmux set-option -p @mool-role silencioso   # one pane
+tmux set-option -w @mool-role silencioso   # a window
+tmux set-option -s @mool-role silencioso   # a session
+```
+
+The value is trimmed and lowercased. `auto` (the default when empty) follows rule A of section 5; `supervisado` makes every finished turn of that pane ask for review (`para_revisar`), whatever its category, subject to the expiry; `silencioso` makes no finished turn ask for review. Any other value behaves like `auto`. A role only changes the finished-turn review decision of rule A; it does not silence red attention conditions such as permission, question, error, stuck or dead.
+
+Source: `hub/tmux/collector.py` (`LIST_FORMAT`, `parse_list_panes`), `hub/tmux/attention.py` (`ROLE_AUTO`, `ROLE_SUPERVISED`, `ROLE_SILENT`, `_wants_review`), `hub/tmux/model.py` (`PaneRaw.role`).
 
 ### The client list: `list-clients`
 
@@ -91,10 +106,11 @@ If `capture-pane` fails for a pane, a warning is logged and that pane keeps empt
 - **Where they are read from:** locally, after `list-panes`, it runs `ps -eo pid=,ppid=,comm=,args=` (timeout **10 seconds**). Remotely, the same `ps` runs inside the single `ssh` command, after the captures and the `@@MOOL-PROCS@@` marker. Each `ps` line is read as `pid`, `ppid` (parent pid), `comm` and `args`.
 - **What is taken from each process:** starting at `pane_pid`, the child tree is walked by `ppid` (direct children first, then theirs, in order) and only the **base name** (`comm` without a path) is kept, with no arguments. Repeated names are kept once. It stops at **20 names**.
 - **Interpreters:** if a process is `bash`, `sh`, `zsh`, `python`, `python3` or `node`, the base name of the script it runs is also kept: `args` is split into words (as a shell would), options starting with `-` are skipped, and `-c`, `-m`, `-e` or `--eval` stop the search (there is no script to record). Full arguments are never kept, only the script's base name.
+- **`process_args` needles:** the pattern registry (section 4) defines `process_args` substrings per agent. From the descendants' `args`, the collector keeps only those configured needles that appear as case-insensitive substrings (`descendant_proc_args`): unique, in agent order, at most **20**, in memory (`proc_args`); complete arguments are never kept. This recognises agents running inside `node` or another interpreter (for example `node …/codex`).
 - If `ps` fails or returns nothing, a warning is logged and panes keep no process list; capture goes on as before.
-- **What this is not used for:** process names live only in memory during the sweep; they are not stored in `tmux.db` and do not leave through the API. They are used for the category and for agent mapping.
+- **What this is not used for:** process names, `args` and the matched `proc_args` live only in memory during the sweep; they are not stored in `tmux.db` and do not leave through the API. They are used for the category and for agent mapping.
 
-Source: `hub/tmux/collector.py` (`descendant_procs`, `parse_ps`, `_script_basename`, `_local_ps`, `collect_local`, `remote_script`, `parse_remote_output`, `collect_remote`).
+Source: `hub/tmux/collector.py` (`descendant_procs`, `descendant_proc_args`, `parse_ps`, `_script_basename`, `_local_ps`, `collect_local`, `remote_script`, `parse_remote_output`, `collect_remote`), `hub/tmux/patterns.py` (`load_patterns`, `process_arg_needles`).
 
 ### How often
 
@@ -139,7 +155,7 @@ Each host has a state (`status`) and an optional error text (`error`):
 
 A failing host does not stop the others: each host has its own thread and its state is saved in the database and in the API document. The state and error are shown as a notice in the view.
 
-Source: `hub/tmux/collector.py` (`LIST_FORMAT`, `parse_list_panes`, `parse_ps`, `descendant_procs`, `_script_basename`, `_local_ps`, `capture_args`, `collect_local`, `remote_script`, `parse_remote_output`, `collect_remote`), `hub/tmux/service.py` (`TmuxService.start`, `TmuxService._loop`, `TmuxService.sweep_local`, `TmuxService.sweep_remote`), `hub/tmux/model.py` (`HostStatus`).
+Source: `hub/tmux/collector.py` (`LIST_FORMAT`, `parse_list_panes`, `parse_ps`, `descendant_procs`, `descendant_proc_args`, `_script_basename`, `_local_ps`, `capture_args`, `collect_local`, `remote_script`, `parse_remote_output`, `collect_remote`), `hub/tmux/service.py` (`TmuxService.start`, `TmuxService._loop`, `TmuxService.sweep_local`, `TmuxService.sweep_remote`), `hub/tmux/model.py` (`HostStatus`).
 
 ## 3. What is stored and what is not
 
@@ -216,7 +232,14 @@ A row is added to `history` when a pane appears for the first time or when its `
 - `pane_key`: the pane (`<host>/<pane_id>`).
 - `finished_at`: the completion time of the activity that was marked seen (epoch). The primary key is `(pane_key, finished_at)`: each distinct completion has its own mark.
 - `seen_at`: when it was marked seen (epoch).
-- `source`: how it was marked: `tmux` (automatic from client activity) or `web` (manual button on the page).
+- `source`: how it was marked: `tmux` (automatic from client activity or typing) or `web` (manual button or opening the popover on the page).
+
+**`tmux_review`** — pending "for review" completions that survive a restart:
+
+- `pane_key`: the pane (`<host>/<pane_id>`); primary key, so there is one pending completion per pane.
+- `finished_at`: completion time of the turn waiting for review (epoch).
+
+Whenever the pending set changes, `save_reviews` replaces the whole table (`DELETE` + insert); on startup `load_reviews` feeds `AttentionTracker.restore_reviews`. A restored completion is used only if it is fresher than `review_expires` (default 60 min, section 5); an already seen completion (`tmux_seen`) stays seen and an expired one is dropped. The table mirrors the current pending set: it shrinks or empties when panes are marked seen, are no longer eligible, expire or disappear.
 
 **`tmux_muted`** — windows muted from the page:
 
@@ -240,47 +263,43 @@ A row is added to `history` when a pane appears for the first time or when its `
 - `tmux_id`: `window.pane` at event time.
 - Index `idx_tmux_feed_ts` on `ts` for time ordering and paging.
 
-`tmux_feed` stores the already redacted content of a phrase, the fact that someone is typing or a received indication (`save_indication_event`), **never** the text typed in the box or the screen; it respects the denylist (a private pane contributes its metadata phrase and indications carry no text) and `hide_project_names`. Indications for the same pane within 10 s collapse into a single row. The new tables are MoolMesh's own state: they live only in `tmux.db`. They are not screen text, they are never touched from tmux and have nothing to do with `events.db`, `workspace.db` or `github.db`. Nor are `tmux_seen`, `tmux_muted`, `tmux_order` or `tmux_feed` modified when reading provider data.
+`tmux_feed` stores the already redacted content of a phrase, the fact that someone is typing or a received indication (`save_indication_event`), **never** the text typed in the box or the screen; it respects the denylist (a private pane contributes its metadata phrase and indications carry no text) and `hide_project_names`. Indications for the same pane within 10 s collapse into a single row. The new tables are MoolMesh's own state: they live only in `tmux.db`. They are not screen text, they are never touched from tmux and have nothing to do with `events.db`, `workspace.db` or `github.db`. Nor are `tmux_seen`, `tmux_review`, `tmux_muted`, `tmux_order` or `tmux_feed` modified when reading provider data.
 
 ### Retention and permissions
 
-- `prune(days, now)` deletes rows from `history` and `tmux_feed` whose `ts` is earlier than `now - days * 86400` (86400 seconds per day). `history_days` defaults to **7** and `feed_hours` is capped at `history_days * 24`. In the same call, `prune_seen(now)` deletes rows from `tmux_seen` whose `seen_at` is earlier than `now - 2 * 86400` (two days). `tmux_muted` and `tmux_order` are never pruned: a muted window stays muted until it is reactivated or its row is removed, and a saved order keeps keys of absent windows.
+- `prune(days, now)` deletes rows from `history` and `tmux_feed` whose `ts` is earlier than `now - days * 86400` (86400 seconds per day). `history_days` defaults to **7** and `feed_hours` is capped at `history_days * 24`. In the same call, `prune_seen(now)` deletes rows from `tmux_seen` whose `seen_at` is earlier than `now - 2 * 86400` (two days). `tmux_muted` and `tmux_order` are never pruned: a muted window stays muted until it is reactivated or its row is removed, and a saved order keeps keys of absent windows. `tmux_review` is not pruned by age either; it is replaced whenever the pending set changes and restored entries are only honoured while fresher than `review_expires`.
 - Pruning is attempted at most once per hour (when **3600 seconds** have passed since the last one), from the thread that refreshes phrases.
 - The database file is left with `0600` permissions: only its owner can read or write it. If the permission cannot be changed, a warning is logged.
-- When saving a sweep, `hosts` and `panes` are updated, and panes of that host that no longer appear are deleted from `panes`. Phrases and summaries are saved when generated; seen and mute marks are saved when they happen (automatically or manually).
+- When saving a sweep, `hosts` and `panes` are updated, and panes of that host that no longer appear are deleted from `panes`. Phrases and summaries are saved when generated; seen, review and mute marks are saved when they happen (automatically or manually).
 
 ### What is never stored
 
 - **Screen text** captured by `capture-pane` has no column in any table and is not stored on disk. When loading views from the database, each pane's content is empty. The tail shown by `/api/tmux/pane` is built in memory from the latest capture and redacted; if the process restarts, it is lost until the next sweep.
 - **Text typed in the input box** never leaves `screen.py`: the collector keeps only its SHA-1 hash in `input_hash` (in memory) for typing detection; `screen.normalize` removes the box text (leaving only `❯` or `┃`, no marker). It is not stored in `tmux_feed` or any other table, does not leave through the API and does not go to Qwen; `tmux_feed` stores only the already redacted phrase, the fixed fact `tú escribiendo` or an indication event.
-- **Child process names** (`descendant_procs`) live only in memory during the sweep; they have no database column and do not leave through the API.
-- The LLM API key is not stored in `tmux.db` or `config.toml`: it is read on the fly from `key_file` and `key_var` (section 7).
+- **Child process names and arguments** (`descendant_procs`, `descendant_proc_args`) live only in memory during the sweep; they have no database column and do not leave through the API.
+- The LLM API key is not stored in `tmux.db` or `config.toml`: it is read on the fly from `key_env`, `key_file` and `key_var` (section 7).
 - Metadata such as the path (`path`), title (`title`), command (`command`), project name (`project`) and category (`category`) is stored; none of it is "screen text".
 
-Source: `hub/tmux/store.py` (`_SCHEMA`, `TmuxStore.__init__`, `save_sweep`, `save_phrase`, `clear_llm_category`, `save_summary`, `load_views`, `mark_seen`, `load_seen`, `prune_seen`, `set_muted`, `load_muted`, `add_feed_event`, `save_indication_event`, `load_feed`, `load_feed_phrase_times`, `prune`), `hub/tmux/model.py` (`PaneRaw`, `Phrase`, `AgentLink`), `hub/tmux/service.py` (`TmuxService._phrases_loop`, `TmuxService.refresh_phrases`, `TmuxService._apply_categories`), `hub/tmux/context.py` (`tail_lines`), `hub/tmux/collector.py` (`descendant_procs`).
+Source: `hub/tmux/store.py` (`_SCHEMA`, `TmuxStore.__init__`, `save_sweep`, `save_phrase`, `clear_llm_category`, `save_summary`, `load_views`, `mark_seen`, `load_seen`, `save_reviews`, `load_reviews`, `prune_seen`, `set_muted`, `load_muted`, `add_feed_event`, `save_indication_event`, `load_feed`, `load_feed_phrase_times`, `prune`), `hub/tmux/model.py` (`PaneRaw`, `Phrase`, `AgentLink`), `hub/tmux/attention.py` (`AttentionTracker.restore_reviews`, `AttentionTracker.pending_reviews`), `hub/tmux/service.py` (`TmuxService.__init__`, `TmuxService._update_attention_locked`, `TmuxService._phrases_loop`, `TmuxService.refresh_phrases`, `TmuxService._apply_categories`), `hub/tmux/context.py` (`tail_lines`), `hub/tmux/collector.py` (`descendant_procs`, `descendant_proc_args`).
 
 ## 4. A pane's states
 
-The possible states are **ESPERA, ACTIVO, QUIETO, ERROR, MUERTO and TRABADO**. They are evaluated in order and the first matching rule wins:
+The possible states are **ESPERA, ACTIVO, QUIETO, ERROR, MUERTO and TRABADO**. They are evaluated in order and the first matching rule wins. The text patterns come from the pattern registry (section "Pattern registry" below): `[general]` applies to every pane and `[agents.<name>]` adds the detected agent's own patterns.
 
 1. **MUERTO** — tmux says the pane is dead (`pane_dead` = 1). Reason: `proceso terminado`.
-2. **ESPERA** — it asks for permission or a question. The last **15 non-empty lines** of the capture are checked and one must match this pattern (a regular expression: a text template):
-   `Permission required|Allow once|Allow always|Do you want to|\(y/n\)|\[y/N\]|\[Y/n\]`.
-   Reason: `pide permiso`.
-3. **ERROR** — only if the pane's current command (trimmed) is a shell from this list: `bash`, `zsh`, `sh`, `fish`, `dash`. The last **6 non-empty lines** are checked and one must match:
-   `Traceback \(most recent call last\)|^\s*\w*Error:|^error[:\[]|FAILED|command not found|Segmentation fault`.
-   Reason: `error al final`. If the command is not a shell, this rule is not evaluated.
-4. **ACTIVO / TRABADO** — the last **15 non-empty lines** are checked and one must match, case-insensitively, `esc (to )?interrupt` (for example "esc to interrupt"). If it matches:
-   - if `now - changed_at < 600` seconds (**10 minutes**), the state is **ACTIVO**;
-   - if `now - changed_at >= 600` seconds (**10 minutes**), the state is **TRABADO** and the reason is `sin cambios hace N min`, where N is the whole minutes (`(now - changed_at) // 60`).
+2. **ESPERA** — it asks for permission or a question. The last **15 non-empty lines** of the capture are checked against `[general] needs_you` plus the detected agent's `needs_you` regexes. The default generic patterns are `\(y/n\)`, `\[y/N\]`, `\[Y/n\]`; the per-agent defaults are in the table below (for example `Permission required`, `Allow once`, `Allow always`, `Do you want to`). Reason: `pide permiso`.
+3. **ERROR** — the last **6 non-empty lines** are checked against `[shell] error` (only when the command is a shell from `[categories] shells`) plus the detected agent's `error` regexes. Default shell patterns: `Traceback \(most recent call last\)|^\s*\w*Error:|^error[:\[]|FAILED|command not found|Segmentation fault`; agent `error` lists are empty by default. Reason: `error al final`. If neither a shell nor an agent with error patterns is detected, this rule is not evaluated.
+4. **ACTIVO / TRABADO** — the last **15 non-empty lines** are checked against `[general] working` plus the agent's `working` regexes (default `esc (to )?interrupt`, case-insensitive; Gemini and Qwen also include `esc (to )?cancel`). If one matches:
+   - if `now - since < 600` seconds (**10 minutes**), the state is **ACTIVO**;
+   - if `now - since >= 600` seconds (**10 minutes**), the state is **TRABADO** and the reason is `sin cambios hace N min`, where N is the whole minutes (`(now - since) // 60`).
 5. **QUIETO** — it is the default state (idle). It has several cases:
-   - If the command is an agent — `claude`, `opencode`, `codex`, `qwen`, `gemini`, `cursor-agent`, `pi` — and `now - changed_at < 7200` seconds (**120 minutes**, 2 hours): state QUIETO, amber colour, reason `terminó, espera instrucción`. If 7200 seconds or more have passed, no other rule applies: it stays QUIETO and grey, with no reason.
-   - If the command is **not** a shell (and not an agent, because that branch was already taken): if `now - changed_at >= 600` seconds (**10 minutes**) it stays QUIETO, amber colour, reason `sin salida hace N min`; if less time passed, QUIETO, green colour, reason `trabajando`.
-   - If the command is a shell and no previous signal appeared: QUIETO, grey colour, no reason.
+   - If the pane is an **agent** according to the pattern registry (`commands`, child process base names or `process_args`; defaults: `claude`, `opencode`, `codex`, `gemini`, `qwen`, `pi`, `cursor-agent`, `cursor`, `agy`/`antigravity`) and `now - since < 7200` seconds (**120 minutes**, 2 hours): state QUIETO, amber colour, reason `terminó, espera instrucción`. If 7200 seconds or more have passed, no other rule applies: it stays QUIETO and grey, with no reason.
+   - If it is **not** a shell (and not an agent, because that branch was already taken): if `now - since >= 600` seconds (**10 minutes**) it stays QUIETO, amber colour, reason `sin salida hace N min`; if less time passed, QUIETO, green colour, reason `trabajando`.
+   - If it is a shell (`[categories] shells`) and no previous signal appeared: QUIETO, grey colour, no reason.
 
-`now` is the current time and `changed_at` is the moment of the last detected screen change (explained in section 6). If the pane's path is private, the reason `oculto por privacidad` is also added and the project is left empty, without changing the state or the colour.
+`now` is the current time, `changed_at` is the moment of the last detected screen change (section 6) and `since` is the start of the current unchanged stretch. If the pane's path is private, the reason `oculto por privacidad` is also added and the project is left empty, without changing the state or the colour.
 
-Source: `hub/tmux/signals.py` (`SignalTracker._evaluate`, `bottom`, `AGENT_COMMANDS`, `SHELLS`, `_WAITING_RE`, `_ACTIVE_RE`, `_ERROR_RE`, `_minutes`), `hub/tmux/model.py` (`STATES`).
+Source: `hub/tmux/signals.py` (`SignalTracker._evaluate`, `bottom`, `_normalized_screen`, `_minutes`), `hub/tmux/patterns.py` (`Patterns.find_agent`, `Patterns.is_shell`, `load_patterns`), `hub/tmux/model.py` (`STATES`).
 
 ### Where each pane stands (location)
 
@@ -296,17 +315,17 @@ Source: `hub/tmux/location.py` (`describe`), `hub/tmux/signals.py` (`SignalTrack
 
 ### Pane categories
 
-Each pane gets a programmatic category (no LLM) with `categorize(command, procs, title)`, looking at the command, the child process names and the title. Everything is compared in lowercase and without accents; from each name only the last segment after `/` is taken. They are evaluated in this order and the first matching rule wins:
+Each pane gets a programmatic category (no LLM) with `categorize(command, procs, title, proc_args=None, patterns=None)`, looking at the command, the child process names and the title; the vocabulary and default lists come from `[categories]` in the pattern registry. Everything is compared in lowercase and without accents; from each name only the last segment after `/` is taken. They are evaluated in this order and the first matching rule wins:
 
 | Category | How it is detected (in order) | How it looks on the page |
 |---|---|---|
-| `agente` | Some name is in `claude`, `opencode`, `codex`, `qwen`, `gemini`, `cursor-agent`, `pi`, `antigravity`. | Full card: `tmux_id`, provider, highlighted phrase, `detail` up to 3 lines with "ver más" that opens the popover, location and link to the session. If confidence is `probable` it shows the `probable` chip (tooltip: "mapeo por carpeta y actividad"); if there is a last event, "último evento hace X". |
-| `monitor_sistema` | Some name is in `htop`, `btop`, `top`, `nvtop`, `glances`, `atop`, `sensors`, `nvidia-smi`. | A single monospaced line: `tmux_id`, colour dot and phrase; no visible detail. |
-| `monitor_flujo` | Some name contains `monitor`, `vigia`, `status`, `estado`, `dashboard` or `watch`, or the title contains one of those words. | A single short line: `tmux_id`, dot and phrase, in smaller type. |
-| `servidor` | Some name is in `tail`, `journalctl`, `less`, `lnav`, or contains `log`, `serve`, `server` or `daemon`, or is in `uvicorn`, `gunicorn`, `node`; or something contains `http.server` (name, command or title); or there is `npm`, `pnpm` or `yarn` with `dev` or `start` among the names or command words. | One line: `tmux_id`, dot, command and phrase. |
-| `editor` | Some name is in `vim`, `nvim`, `nano`, `emacs`, `hx`. | Compact: one line. |
-| `ssh` | Some name is in `ssh`, `mosh`. | Compact: one line. |
-| `shell_inactiva` | The base command is a shell (`bash`, `zsh`, `sh`, `fish`, `dash`) and all known child processes are shells too (or there are no processes). | Minimal: a small row or chip `tmux_id · shell · <ubicación>`, in dim grey. |
+| `agente` | The pattern registry finds an agent by the command, a child process name or a `process_args` match (`patterns.find_agent`; the service's programmatic call passes command, processes and title, so a `node` agent matched only by `process_args` is detected by `SignalTracker` for states and by `categorize` when given `proc_args`). Default agents: `claude`, `opencode`, `codex`, `gemini`, `qwen`, `pi`, `cursor-agent`/`cursor`, `antigravity`/`agy`. | Full card: `tmux_id`, provider, highlighted phrase, `detail` up to 3 lines with "ver más" that opens the popover, location and link to the session. If confidence is `probable` it shows the `probable` chip (tooltip: "mapeo por carpeta y actividad"); if there is a last event, "último evento hace X". |
+| `monitor_sistema` | Some name is in `system_monitors`: `htop`, `btop`, `top`, `nvtop`, `glances`, `atop`, `sensors`, `nvidia-smi` by default. | A single monospaced line: `tmux_id`, colour dot and phrase; no visible detail. |
+| `monitor_flujo` | Some name contains a word from `flow_words` (`monitor`, `status`, `dashboard`, `watch` by default), or the title contains one of those words. | A single short line: `tmux_id`, dot and phrase, in smaller type. |
+| `servidor` | Some name is in `log_commands` (`tail`, `journalctl`, `less`, `lnav`) or contains a word from `server_words` (`log`, `serve`, `server`, `daemon`), or is in `server_commands` (`uvicorn`, `gunicorn`, `node`); or something contains `http.server` (name, command or title); or there is a `package_runners` name (`npm`, `pnpm`, `yarn`) with `dev` or `start` among the names or command words. | One line: `tmux_id`, dot, command and phrase. |
+| `editor` | Some name is in `editors`: `vim`, `nvim`, `nano`, `emacs`, `hx`. | Compact: one line. |
+| `ssh` | Some name is in `ssh`: `ssh`, `mosh`. | Compact: one line. |
+| `shell_inactiva` | The base command is in `shells` (`bash`, `zsh`, `sh`, `fish`, `dash`) and all known child processes are shells too (or there are no processes). | Minimal: a small row or chip `tmux_id · shell · <ubicación>`, in dim grey. |
 | `shell_ejecutando` | The base command is not empty and did not fall into any previous category (for example, a shell with a non-shell child process or any other command). | Medium: `tmux_id`, command and phrase in one or two lines. |
 | `otro` | There was no base command. | Compact: one line. |
 
@@ -314,7 +333,41 @@ All cards are stacked in one column inside the tab card, in pane-index order, an
 
 **LLM correction (`categoria`):** the JSON may carry the corrected category. If it is text and, lowercased and trimmed, matches one of the nine categories, `phrase_for_pane` stores it in `llm_category`; otherwise it stays empty. The service applies it only if it differs from the programmatic one and signs it with `llm_category_cmd`: command with no surrounding spaces and, if there are processes, `|` followed by the sorted, unique process names. That correction is reused while the signature does not change; if the command or processes change, it is discarded and erased from `phrases` (`clear_llm_category`). If the corrected category matches the programmatic one or is invalid, it is not stored as a correction.
 
-Source: `hub/tmux/category.py` (`categorize`, `_fold`, `_base`, `_is_server`, `_AGENTS`, `_SYSTEM_MONITORS`, `_FLOW_WORDS`, `_LOG_COMMANDS`, `_SERVER_WORDS`, `_SERVER_COMMANDS`, `_PACKAGE_RUNNERS`, `_EDITORS`, `_SSH`, `_SHELLS`), `hub/tmux/service.py` (`_category_signature`, `_programmatic_category`, `_apply_categories`, `_resolve_category`, `_clear_stored_category`), `hub/tmux/llm.py` (`_llm_category`, `_validated_phrase`, `phrase_for_pane`), `hub/tmux/store.py` (`clear_llm_category`, `_SCHEMA`), `hub/dashboard/static/tmux.html` (`renderPane` and `pane-cat-*` styles).
+Source: `hub/tmux/category.py` (`categorize`, `_fold`, `_base`, `_is_server`), `hub/tmux/patterns.py` (`Categories`, `Patterns.find_agent`, `load_patterns`), `hub/tmux/service.py` (`_category_signature`, `_programmatic_category`, `_apply_categories`, `_resolve_category`, `_clear_stored_category`), `hub/tmux/llm.py` (`_llm_category`, `_validated_phrase`, `phrase_for_pane`), `hub/tmux/store.py` (`clear_llm_category`, `_SCHEMA`), `hub/dashboard/static/tmux.html` (`renderPane` and `pane-cat-*` styles).
+
+### Pattern registry: defaults and user overrides
+
+Agent detection and the text patterns come from a TOML registry, read with Python's stdlib `tomllib` (no extra dependency). The defaults ship inside the package in `hub/tmux/patterns_default.toml`; an optional user file at `~/.moolmesh/tmux-patterns.toml` (or `DEFAULT_USER_PATH`) is merged on top. Results are cached per user path and modification time (and size); `clear_cache()` drops the cache.
+
+**Structure.** The file has these tables and keys:
+
+- `version = 1`.
+- `[general]`: `needs_you`, `working` — regex lists added to every pane whatever runs in it.
+- `[agents.<name>]`: `commands` (executable or basename aliases), `process_args` (substrings of descendant arguments), `needs_you`, `working`, `error` (regex lists) and `verificado` (boolean).
+- `[shell]`: `error` — regex list for the last lines of a shell pane (section 4).
+- `[question]`: `asks` (decision phrases) and `options` (option-line regex); `hub/tmux/question.py` uses the first `options` pattern and requires at least two matching lines (section 5).
+- `[categories]`: `flow_words`, `system_monitors`, `log_commands`, `server_words`, `server_commands`, `package_runners`, `editors`, `ssh`, `shells` — the vocabulary for the pane categories above.
+
+**Merge rule**, per table and per key: a list from the user **replaces** the default list of that key; a key ending in `_extra` **appends** its list to the default list (for example `needs_you_extra` or `flow_words_extra`); a scalar (`verificado`) replaces the default value; a new `[agents.<name>]` table adds a new agent. Unknown tables or keys are logged and ignored. An unparseable TOML file, a non-list value or an invalid regex logs a warning and falls back to the built-in defaults; it never raises.
+
+**Detection.** `patterns.find_agent(command, procs, proc_args)` checks the lowercased basename of the command against each agent's `commands`, then each child process basename, then each `process_args` substring against the matched descendant arguments (case-insensitive); the first match in file order wins. `patterns.is_shell(command)` uses `[categories] shells`. Regexes are Python `re` patterns compiled as written (use inline `(?i)` for case-insensitive matching); `process_args` are plain substrings, not regexes.
+
+**What is detected today per agent** (defaults in `patterns_default.toml`; `verificado = true` means those real screens were observed on the development machine, the rest are best-effort defaults):
+
+| Agent | `commands` | `process_args` | `needs_you` (regex, case-insensitive where noted) | `working` | `verificado` |
+|---|---|---|---|---|---|
+| `claude` | `claude` | — | `Permission required`, `Allow once`, `Allow always`, `Do you want to` | `(?i)esc (to )?interrupt` | `true` |
+| `opencode` | `opencode` | `/opencode`, `opencode-ai` | same as Claude | `(?i)esc (to )?interrupt` | `true` |
+| `codex` | `codex` | `/codex`, `@openai/codex`, `codex-cli` | `(?i)\ballow (once|always|for this session)\b`, `(?i)do you want to`, `(?i)would you like to run` | `(?i)esc (to )?interrupt` | `false` |
+| `gemini` | `gemini` | `gemini-cli`, `@google/gemini-cli` | `(?i)\ballow (once|always|for this session)\b`, `(?i)do you want to`, `(?i)permission required` | `(?i)esc (to )?(interrupt|cancel)` | `false` |
+| `qwen` | `qwen` | `qwen-cli`, `@qwen/qwen-code`, `/qwen` | same as Gemini | `(?i)esc (to )?(interrupt|cancel)` | `false` |
+| `pi` | `pi` | `@mariozechner/pi-coding-agent`, `pi-coding-agent` | same as Gemini | `(?i)esc (to )?interrupt` | `false` |
+| `cursor-agent` | `cursor-agent`, `cursor` | `cursor-agent` | same as Gemini | `(?i)esc (to )?interrupt` | `false` |
+| `agy` | `agy`, `antigravity` | `/agy`, `antigravity` | same as Gemini | `(?i)esc (to )?interrupt` | `false` |
+
+`[general]` defaults: `needs_you = ['\\(y/n\\)', '\\[y/N\\]', '\\[Y/n\\]']`, `working = ['(?i)esc (to )?interrupt']`. `[shell] error` defaults are the six patterns listed in section 4. `[categories]` defaults are the lists in the table above. `[question] asks` defaults include Spanish decision phrases (`¿autorizo…?`, `¿querés que…?`, `elegí cuál…`, `decime si…`) and English ones (`should i`, `shall i`, `do you want me to`, `would you like me to`, `want me to`, `which option/one do/would you`, `can i proceed`, `may i proceed`, `ok to proceed`, `let me know which/if you want`); `[question] options` defaults to `^\s*(\(?[1-9][.)]|[a-d][.)]|[-*•]\s*\(?[1-9][.)])\s+\S`.
+
+Source: `hub/tmux/patterns.py` (`DEFAULT_USER_PATH`, `AgentPatterns`, `Categories`, `Patterns`, `load_patterns`, `clear_cache`, `_merge_user`, `_merge_section`, `_build_patterns`, `_compile_list`), `hub/tmux/patterns_default.toml`, `hub/tmux/collector.py` (`descendant_proc_args`), `hub/tmux/signals.py` (`SignalTracker._evaluate`), `hub/tmux/question.py` (`registry_rules`), `hub/tmux/category.py` (`categorize`).
 
 ## 5. The traffic light, rule by rule
 
@@ -337,17 +390,37 @@ On a pane's first sweep the progress clock is initialised (`last_progress_at = n
 | 2 | Pane state is `ESPERA` (asks permission or a question) | `te_necesita` | `te necesita: pide permiso` |
 | 3 | `TRABADO`: the work marker is still on screen, not Claude idle/busy, and `stuck` passed without progress | `te_necesita` | `te necesita: trabado` |
 | 4 | Error at the end (`ERROR` state) and less than `error_red` passed since the error began | `te_necesita` | `te necesita: error al final` |
-| 5 | Finished (`finished_at` non-null), not seen, and eligible for review: an error in progress or category `agente` or `shell_ejecutando`, and less than `review_expires` (8 h) passed | `para_revisar` | `para revisar: terminó hace N min` (whole minutes) |
-| 6 | None of the above | `nada` | — |
+| 5 | Quiet agent whose last message after the user's ends with a question for the user, and it is not seen | `te_necesita` | `te necesita: te hizo una pregunta` |
+| 6 | Finished (`finished_at` non-null), not seen, and eligible for review: rule A allows it, the category is `agente` or `shell_ejecutando` or an error is in progress, and less than `review_expires` passed | `para_revisar` | `para revisar: terminó hace N min` (whole minutes) |
+| 7 | None of the above | `nada` | — |
 
 The reason is always shown in words: if no attention condition set a reason, it is `trabajando` when activity is `trabajando` and `quieto` otherwise. On a private pane the screen reason is replaced by `oculto por privacidad`.
 
-**Error at the end.** The error starts when the pane state is `ERROR`; `error_since` is set the first time and so is `finished_at`. While `now - error_since < error_red`, attention is `te_necesita` for the error. The error clears when the pane works again or when the screen fingerprint changes (if it works again, `finished_at` is also cleared). If the error remains as the origin of a completion, the later review enters rule 5 even when the category is not an agent or shell.
+**Rule A: when a finished turn asks for review.** When a pane stops working (and there is no active error) `finished_at = now` is recorded, and the tracker decides whether that finish wants review with `_wants_review(role, origin)`:
 
-**Automatic and manual seen.** "Seen" clears the amber of `para_revisar` at once. A pane counts as seen when:
+- **Role (`@mool-role`, optional):** `silencioso` never asks for review; `supervisado` always asks; `auto` (the default, also for an empty or unknown value) follows the origin rule. The role is read from the tmux user option only (section 2) and is never inferred.
+- **Origin of the last instruction:** `tuya` when that pane had `typing` within the previous **30 s** (`INDICATION_TYPING_WINDOW`; for indication events this uses `last_typing_at` and the input-sent fallback within the same window), otherwise `automática`. A pane with no detected instruction has **unknown** origin, which counts as `tuya`: conservative, it asks for review.
+- So a finished turn is amber (`para_revisar`) only if the last instruction was yours or of unknown origin. If the instruction was automatic (for example injected with `send-keys` or another process, with no typing within 30 s), the finish stays **grey**. Automatic instructions still enter the activity history as `indicacion` events.
+- It is only eligible when there is an error in progress or the pane category is `agente` or `shell_ejecutando`, and while `now - finished_at < review_expires`. `review_expires` is `[tmux] review_expires_minutes` × 60; the default is **60 minutes** (**3,600 s**, 1 h).
+- **Persistence:** the tracker exposes `pending_reviews()` (pane key → `finished_at` of each `para_revisar` pending now, except error-origin reviews). When that set changes, the service saves it whole to `tmux_review` (`save_reviews`); on start it loads the table (`load_reviews`) and calls `restore_reviews`. A restored completion is honoured only while fresher than `review_expires`; `tmux_seen` marks still clear it if it was already seen, and marking it seen removes it from the pending set and the table.
+
+Questions detected in the agent's last message are red regardless of the role; they are not review.
+
+**Error at the end.** The error starts when the pane state is `ERROR`; `error_since` is set the first time and so is `finished_at`. While `now - error_since < error_red`, attention is `te_necesita` for the error. The error clears when the pane works again or when the screen fingerprint changes (if it works again, `finished_at` is also cleared). If the error remains as the origin of a completion, the later review enters rule 6 even when the category is not an agent or shell.
+
+**Question for the user.** A quiet agent whose last message (after the last user message) ends with a question for the user turns red with reason `te necesita: te hizo una pregunta`:
+
+- **Where it comes from:** only local mapped agents with a session in `~/.moolmesh/events.db` (read-only). `last_agent_turns(session_ids, db_path)` runs two queries for all sessions and, per session, takes the last `assistant` event only if its id is greater than the last `user` event id (sessions whose last word is the user's are skipped). The text is `event_content.full_text`, or `events.summary` if there is no content, cut to the last **2,000** characters (`max_chars`). The service recomputes it at most every **15 s** (`EVENT_TIMES_TTL`) or when the set of session ids changes (`TmuxService._refresh_questions`).
+- **What is inspected:** only the **last paragraph** of that text — the last block of non-empty lines. If that block is an options list, the block just above it is included too (that is where the question usually sits). A rhetorical question in the middle of the text does not count.
+- **Strong (`fuerte`)** — either at least **2** option lines match `[question] options` (default `^\s*(\(?[1-9][.)]|[a-d][.)]|[-*•]\s*\(?[1-9][.)])\s+\S`) and the inspected text contains `?` or matches an ask phrase; or any `[question] asks` decision phrase matches (case-insensitive). Default asks cover Spanish `¿autorizo…?`, `¿querés que…?`, `elegí cuál…`, `decime si…`, `¿cuál preferís…?` and English `should I`, `shall I`, `do you want me to`, `would you like me to`, `want me to`, `which option/one do/would you`, `can I proceed`, `may I proceed`, `ok to proceed`, `let me know which/if you want`.
+- **Weak (`debil`)** — after stripping trailing markup (`*_`)"'»”`), the inspected text ends with `?`.
+- **When it applies:** the pane must be quiet (`activity != trabajando`), not dead, and its category `agente`. The question moment (`asked_at`) becomes the pane's `finished_at`, so a seen mark has to match that moment. It stays red until it is **seen** (the popover, "marcar todo visto", typing, or a client activity mark for that moment) or the question goes away: a **new instruction** (new user message in `events.db`, or an indication) makes the user the last word, so the session no longer yields a question; another later question gives a new unseen moment and turns red again.
+- **Today both strong and weak questions turn the pane red:** when in doubt, red. LLM confirmation of doubtful questions is **pending**; no LLM call is made for this rule today.
+
+**Automatic and manual seen.** "Seen" clears the amber of `para_revisar` (and any question whose moment matches the seen mark) at once. A pane counts as seen when:
 
 - **Automatic (`source = tmux`):** there is a `finished_at` and either (a) the pane is active (`pane_active` and `window_active`), the session has attached clients (`session_attached > 0`) and the latest client activity (`client_activity`, from `list-clients`) is later than `finished_at`; or (b) the pane is in `typing` (section "You are typing"). At that moment the mark `(pane_key, finished_at)` is stored in `tmux_seen` and recorded as seen.
-- **Manual (`source = web`):** from the page, "marcar visto" in the popover (or "marcar todo visto" on the window) calls `POST /api/tmux/seen`. The service marks the current `finished_at` of each requested pane; if a pane has no completion or was already seen, nothing is marked. The mark is stored in `tmux_seen` and amber clears immediately.
+- **Manual (`source = web`):** from the page, "marcar visto" in the popover (or "marcar todo visto" on the window) calls `POST /api/tmux/seen`. The service marks the current `finished_at` of each requested pane; if a pane has no completion or was already seen, nothing is marked. The mark is stored in `tmux_seen` and amber clears immediately. **Opening the popover of a pane whose attention is `para_revisar` also counts as seen:** the page sends `POST /api/tmux/seen` with `{"keys": [key]}` once per opening and refreshes.
 
 A `tmux_seen` mark only covers the completion with that `finished_at` (compared with 1e-6 tolerance); if the pane finishes again later, the old mark does not cover it. Marks are pruned after two days; muted windows do not affect seen.
 
@@ -390,7 +463,7 @@ The collector keeps only `input_hash = SHA-1(typed_text)` on the pane (in memory
 | `color_entry` | `max(2 * s, 10)` | 10 s | Hysteresis for entering/leaving `ámbar` or `gris` |
 | `stuck` | `max(120 * s, 600)` | 600 s (10 min) | No progress before `te_necesita: trabado` |
 | `error_red` | `max(120 * s, 600)` | 600 s (10 min) | How long `te_necesita: error al final` lasts |
-| `review_expires` | `8 * 3600` | 28,800 s (8 h) | How long a `para_revisar` lasts without being marked seen |
+| `review_expires` | `review_expires_minutes * 60` | 3,600 s (1 h) | How long a `para_revisar` lasts without being marked seen |
 | `typing_idle` | `max(3 * s, 15)` | 15 s | No input changes before leaving `tú escribiendo` |
 
 ### Window colour and counters
@@ -400,7 +473,7 @@ The collector keeps only `input_hash = SHA-1(typed_text)` on the pane (in memory
 - `mool tmux status` prints per window the activity and the `🔴 needs` / `🟡 review` badges, and per pane both axes; at the end it prints the four Model B counters.
 - In the MCP tool with `only_attention=true`, only panes with colour `rojo` or `ámbar` remain, empty windows and sessions are pruned, and the colour counters are recalculated from the remaining panes.
 
-Source: `hub/tmux/attention.py` (`Params.for_sweep`, `AttentionTracker.update`, `AttentionTracker._shown_light`, `_finished_matches`, `last_typing_at`, `input_sent_at`), `hub/tmux/screen.py` (`typed_text`, `normalize`), `hub/tmux/collector.py` (`_input_hash`), `hub/tmux/service.py` (`TmuxService._collect_typing_events_locked`, `TmuxService._record_phrase_event`, `TmuxService._update_attention_locked`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`, `TmuxService._apply_sweep`), `hub/tmux/model.py` (`api_document`, `PaneView.light`), `hub/tmux/store.py` (`tmux_seen`, `tmux_muted`, `mark_seen`, `load_seen`, `set_muted`, `load_muted`), `hub/tmux/collector.py` (`parse_client_activity`), `hub/cli.py` (`cmd_tmux_status`), `hub/mcp_server.py` (`_get_tmux_overview`).
+Source: `hub/tmux/attention.py` (`Params.for_sweep`, `AttentionTracker.update`, `AttentionTracker._shown_light`, `AttentionTracker._wants_review`, `AttentionTracker.restore_reviews`, `AttentionTracker.pending_reviews`, `_finished_matches`, `ROLE_AUTO`, `ROLE_SUPERVISED`, `ROLE_SILENT`, `ORIGIN_YOURS`, `ORIGIN_AUTOMATIC`, `last_typing_at`, `input_sent_at`), `hub/tmux/question.py` (`classify`, `last_paragraph`, `_tail_block`, `QuestionRules`, `registry_rules`, `STRONG`, `WEAK`), `hub/tmux/screen.py` (`typed_text`, `normalize`), `hub/tmux/collector.py` (`_input_hash`), `hub/tmux/agents.py` (`last_agent_turns`), `hub/tmux/service.py` (`EVENT_TIMES_TTL`, `TmuxService.__init__`, `TmuxService._refresh_questions`, `TmuxService._update_attention_locked`, `TmuxService._indication_origin`, `TmuxService._collect_typing_events_locked`, `TmuxService._record_phrase_event`, `TmuxService._collect_indication_events_locked`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`, `TmuxService._apply_sweep`), `hub/tmux/model.py` (`api_document`, `PaneView.light`, `PaneRaw.role`), `hub/tmux/store.py` (`tmux_seen`, `tmux_review`, `tmux_muted`, `mark_seen`, `load_seen`, `save_reviews`, `load_reviews`, `set_muted`, `load_muted`), `hub/tmux/collector.py` (`parse_client_activity`), `hub/dashboard/static/tmux.html` (`openPane`), `hub/cli.py` (`cmd_tmux_status`), `hub/mcp_server.py` (`_get_tmux_overview`).
 
 ## 6. "Cambió hace X"
 
@@ -497,9 +570,9 @@ Source: `hub/tmux/agents.py` (`map_other_agents`, `last_event_times`, `_ACTIVITY
   - In what is sent to Qwen, window and folder names are replaced by their alias in the signal-summary location (`proyecto hidden:…` / `carpeta hidden:…`), in the window name of the summary request and in the pane phrases being summarised (`_summarize` and `_record_phrase_event`); the screen context carries nothing from the input box (neither text nor marker) and the API key is never stored.
   - `path`, `title` and `command` are not masked in the database (`path` and `title` do not leave through the API; `command` is served as is).
 - **What is never sent to the LLM**: the full raw capture (only the cleaned, redacted, capped tail goes); nothing from a private pane (there is no request); messages from a remote or unmapped agent session (only mapped local sessions are read); the API key; unredacted secrets (all screen and agent text goes through `redact` before leaving). The signal summary attached to the request includes `categoría`, `comando`, `estado`, `luz`, `motivos` and `ubicación`; it does not include `path`, `title` or `project`.
-- **The LLM key**: it is read on every call with `read_key(key_file, key_var)`: `.env`-style file (lines `NOMBRE=valor`, `#` comments, optional `export`, single or double quotes around the value, the last occurrence wins). If there is no file or variable, the request goes out without `Authorization`. It is never stored in `config.toml` or `tmux.db`, nor printed in logs or errors.
+- **The LLM key**: it is read on every call with `resolve_key(server)`: if `key_env` is set, the value of that environment variable is used (trimmed, when non-empty); otherwise `read_key(key_file, key_var)` reads it from a `.env`-style file (lines `NOMBRE=valor`, `#` comments, optional `export`, single or double quotes around the value, the last occurrence wins). If there is no matching variable or file value, the request goes out without `Authorization`. It is never stored in `config.toml` or `tmux.db`, nor printed in logs or errors.
 
-Source: `hub/tmux/context.py` (`clean`, `build`, `tail_lines`, `AGENT_SECTION`), `hub/tmux/screen.py` (`normalize`, `typed_text`), `hub/tmux/collector.py` (`_input_hash`), `hub/tmux/model.py` (`mask_visible_names`, `served_window_key`), `hub/tmux/redact.py` (`redact`, `_PRIVATE_KEY_RE`, `_JWT_RE`, `_PROVIDER_KEY_RE`, `_BEARER_RE`, `_ENV_LINE_RE`, `_LONG_TOKEN_RE`, `REDACTED`), `hub/tmux/agents.py` (`load_claude_sessions`, `map_other_agents`, `provider_of`, `last_messages`, `session_counts`), `hub/tmux/signals.py` (`is_private`, `load_denylist`, `SignalTracker._evaluate`), `hub/config.py` (`masked_label`), `hub/tmux/llm.py` (`read_key`), `hub/tmux/service.py` (`TmuxService.refresh_phrases`, `private_phrase`, `TmuxService._apply_sweep`, `TmuxService.pane_tail`).
+Source: `hub/tmux/context.py` (`clean`, `build`, `tail_lines`, `AGENT_SECTION`), `hub/tmux/screen.py` (`normalize`, `typed_text`), `hub/tmux/collector.py` (`_input_hash`), `hub/tmux/model.py` (`mask_visible_names`, `served_window_key`), `hub/tmux/redact.py` (`redact`, `_PRIVATE_KEY_RE`, `_JWT_RE`, `_PROVIDER_KEY_RE`, `_BEARER_RE`, `_ENV_LINE_RE`, `_LONG_TOKEN_RE`, `REDACTED`), `hub/tmux/agents.py` (`load_claude_sessions`, `map_other_agents`, `provider_of`, `last_messages`, `session_counts`), `hub/tmux/signals.py` (`is_private`, `load_denylist`, `SignalTracker._evaluate`), `hub/config.py` (`masked_label`), `hub/tmux/llm.py` (`read_key`, `resolve_key`, `LLMServer`), `hub/tmux/service.py` (`TmuxService.refresh_phrases`, `private_phrase`, `TmuxService._apply_sweep`, `TmuxService.pane_tail`).
 
 ## 8. The literal prompt
 
@@ -591,13 +664,57 @@ Source: `hub/tmux/llm.py` (`SYSTEM_PANE`, `SYSTEM_SUMMARY`, `CATEGORY_LIMITS`, `
 
 ### Servers and order (failover)
 
-Servers come from `[[tmux.llm_servers]]`, in config order. Each one has `name`, `url`, `model`, `key_file` and `key_var`. `QwenClient.complete` walks the servers in that order and tries the first one; if it fails, it moves to the next one (failover):
+Servers come from `[[tmux.llm_servers]]`, in config order. Each one has `name`, `url`, `model`, `key_file`, `key_var`, `key_env`, and optionally `timeout` (seconds, positive number), `max_concurrent` (positive integer) and `local` (boolean). `QwenClient.complete` walks the servers in that order and tries the first one; if it fails, it moves to the next one (failover):
 
-- At most `max_per_server` simultaneous requests per server (default **2**). It is enforced by a per-server slot counter in the client; the scheduler also limits its phrase jobs to `max_per_server × number of servers`.
-- For each attempt: it waits for a slot, adds 1 to in-flight requests, records the attempt for the per-minute rate, reads the key at that moment and sends a `POST` to `<url without trailing />/chat/completions` with a maximum time of **120 seconds** (the client default; the service does not change it). If there is a key, it sends `Authorization: Bearer <key>`.
+- **Key:** on each attempt `resolve_key(server)` reads the key: `key_env` (that environment variable, trimmed, when non-empty) first, then `key_file` + `key_var` (section 7). If there is a key, it sends `Authorization: Bearer <key>`.
+- **Concurrency:** `max_concurrent` of the server if set, otherwise `[tmux] max_per_server` (default **2**), is enforced by a per-server slot counter in the client; the scheduler also limits its phrase jobs to `max_per_server × number of servers`.
+- **Timeout:** `timeout` of the server if set and positive, otherwise the client default of **120 seconds**.
+- **Classification local/cloud:** a server is local when `local = true` is set, or when its URL host is `localhost`, `*.localhost`, `*.local`, `*.ts.net`, a loopback or private IP, or inside `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`, `::1/128`, `fc00::/7`, `fe80::/10`. Everything else is **cloud**. `local = false` does not override a local-looking URL; use `local = true` to mark a private host as local explicitly.
+- **Cloud warning (opt-in):** a cloud server receives redacted pane content **outside this machine**, which contradicts MoolMesh's zero-cloud default. It is opt-in: on service start `_warn_cloud_servers` logs one line per cloud server: `[tmux] el servidor LLM <name> no es local: se le manda contenido redactado de los panes fuera de esta máquina (opt-in)`. In the `/api/tmux` LLM status each server carries `cloud: true` when it is not local (`false` otherwise), next to `name`, `ok`, `inflight` and `last_error`.
+- For each attempt: it waits for a slot, adds 1 to in-flight requests, records the attempt for the per-minute rate, reads the key at that moment and sends a `POST` to `<url without trailing />/chat/completions` with the server's timeout. If there is a key, it sends `Authorization: Bearer <key>`.
 - A failure is: network error, timeout, response with a status other than **200**, invalid JSON, or empty content or content that is not text. It records the server's state (`ok` false and `last_error` with the reason: `timeout`, `error de red`, `HTTP <code>`, `JSON inválido`, `respuesta inválida`) and moves to the next server.
 - If none answers, it raises `LLMUnavailable` with the collected reasons (`servidor: motivo; ...`).
-- `requests_per_min` counts attempts made in the last **60 seconds** across all servers (not only successful ones). The state the API sees per server is `name`, `ok`, `inflight` (currently in flight) and `last_error`.
+- `requests_per_min` counts attempts made in the last **60 seconds** across all servers (not only successful ones). The state the API sees per server is `name`, `ok`, `inflight`, `last_error` and `cloud`.
+
+### Server examples (local and cloud)
+
+Any OpenAI-compatible endpoint works; these are `[[tmux.llm_servers]]` entries to copy and pick from (keep only the ones you use). Local servers need no key; cloud servers read it from the environment through `key_env` (never write the key itself).
+
+```toml
+# Local: Ollama
+[[tmux.llm_servers]]
+name = "ollama"
+url = "http://localhost:11434/v1"
+model = "qwen2.5:14b"
+
+# Local: LM Studio
+[[tmux.llm_servers]]
+name = "lmstudio"
+url = "http://localhost:1234/v1"
+model = "local-model"
+
+# Local: vLLM
+[[tmux.llm_servers]]
+name = "vllm"
+url = "http://localhost:8000/v1"
+model = "served-model"
+
+# Cloud (opt-in): OpenAI
+[[tmux.llm_servers]]
+name = "openai"
+url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+key_env = "OPENAI_API_KEY"
+
+# Cloud (opt-in): OpenRouter
+[[tmux.llm_servers]]
+name = "openrouter"
+url = "https://openrouter.ai/api/v1"
+model = "openai/gpt-4o-mini"
+key_env = "OPENROUTER_API_KEY"
+```
+
+Optional fields can tune one server, for example `timeout = 30`, `max_concurrent = 4` or `local = true`. With no `[[tmux.llm_servers]]` entries the viewer works without an LLM and uses programmatic phrases only.
 
 ### Which panes are requested and how often by colour
 
@@ -643,7 +760,7 @@ After processing phrase results, the "touched" windows (those where a phrase job
   - The text is `<N> pane: <count> <label>, ...` (if N is 1 it says `1 pane`, otherwise `N panes`). If there are no panes, `sin panes`.
   - The fallback summary is stored with the current time (`generated_at = now`) and no server.
 
-Source: `hub/tmux/llm.py` (`QwenClient.complete`, `QwenClient.status`, `QwenClient.requests_per_min`, `LLMServer`, `fallback_summary`), `hub/tmux/scheduler.py` (`MIN_INTERVAL`, `Scheduler.due`, `Scheduler.plan`, `Scheduler.run`), `hub/tmux/service.py` (`TmuxService.refresh_phrases`, `TmuxService._llm_job`, `TmuxService._summarize`, `TmuxService._resolve_category`, `TmuxService._phrases_loop`, `TmuxService.muted_keys`), `hub/tmux/attention.py` (`AttentionTracker.update`).
+Source: `hub/tmux/llm.py` (`QwenClient.complete`, `QwenClient.status`, `QwenClient.requests_per_min`, `LLMServer`, `resolve_key`, `read_key`, `server_is_local`, `_host_is_local`, `fallback_summary`), `hub/tmux/service.py` (`TmuxService._warn_cloud_servers`, `TmuxService.start`), `hub/tmux/scheduler.py` (`MIN_INTERVAL`, `Scheduler.due`, `Scheduler.plan`, `Scheduler.run`), `hub/tmux/service.py` (`TmuxService.refresh_phrases`, `TmuxService._llm_job`, `TmuxService._summarize`, `TmuxService._resolve_category`, `TmuxService._phrases_loop`, `TmuxService.muted_keys`), `hub/tmux/attention.py` (`AttentionTracker.update`).
 
 ## 10. Configurable parameters
 
@@ -661,33 +778,35 @@ Source: `hub/tmux/llm.py` (`QwenClient.complete`, `QwenClient.status`, `QwenClie
 | `max_per_server` | `2` | Maximum simultaneous requests to each LLM server. |
 | `history_days` | `7` | Days the state/colour history and `tmux_feed` events are kept. |
 | `feed_hours` | `24` | Hours of history shown by the live panel and returned by `/api/tmux/activity` without `before` or `since` (capped at `history_days * 24`; if higher, a warning is logged and it is clamped). |
+| `review_expires_minutes` | `60` | Minutes a `para_revisar` (and a pending review restored from `tmux_review`) lasts before it stops asking for review. |
 | `denylist_file` | `"~/.moolmesh/privacy-denylist.txt"` | File with one privacy term per line. |
 | `dashboard_url` | `""` | Base for the agent link in `/api/tmux`: it builds `<base>/?session=<session_id>`. Empty leaves `/?session=<session_id>`. |
 | `ssh_options` | `[]` | Extra `ssh` arguments, inserted before the host (for example `["-p", "<port>"]`). |
 | `muted` | `[]` | List of muted window keys `"host:session:window"` (the same `mute_key` as the API). They are added to those muted from the page in `tmux_muted`; muted windows never reach the LLM and do not appear in the live panel. |
-| `llm_servers` | `[]` | List of LLM servers in `[[tmux.llm_servers]]`, in failover order. Each entry has `name`, `url`, `model`, `key_file` and `key_var` (all text). With no entries there is no LLM. |
+| `llm_servers` | `[]` | List of LLM servers in `[[tmux.llm_servers]]`, in failover order. Each entry has `name`, `url`, `model`, `key_file`, `key_var` and `key_env` (all text), plus optional `timeout` (positive number of seconds), `max_concurrent` (positive integer) and `local` (boolean). With no entries there is no LLM. Local/cloud classification and the cloud warning are in section 9. |
 
-Validation: if a value is invalid (wrong type, number less than or equal to 0, etc.) a warning is logged and the default is used. If `feed_hours` exceeds `history_days * 24`, a warning is logged and it is clamped to `history_days * 24`. If an `llm_servers` entry is malformed, the whole list becomes empty. Default keys are not written to `config.toml` when they do not change (a config without tmux stays the same).
+Validation: if a value is invalid (wrong type, number less than or equal to 0, etc.) a warning is logged and the default is used. If `feed_hours` exceeds `history_days * 24`, a warning is logged and it is clamped to `history_days * 24`. If an `llm_servers` entry is malformed (including an invalid `timeout`, `max_concurrent` or `local`), the whole list becomes empty. Default keys are not written to `config.toml` when they do not change (a config without tmux stays the same).
 
 Outside `[tmux]`: `[workspace] hide_project_names` (default `false`) masks the visible project name (section 7).
 
 ### Constants fixed in the code
 
 - **State thresholds** (`SignalTracker.__init__`): `stuck_after = 600` s (**10 min**), `silent_after = 600` s (**10 min**), `idle_agent_after = 7200` s (**120 min**, 2 h). `SignalTracker` computes the pane's base state (`ACTIVO`, `TRABADO`, `ESPERA`, `ERROR`, `QUIETO`, `MUERTO`); the attention tracker from section 5 uses its own parameters separately.
-- **Attention tracker** (`Params.for_sweep(s)`, with `s = local_interval`, default 5 s): `green_exit = max(24*s, 120)` → **120** s; `color_entry = max(2*s, 10)` → **10** s; `stuck = max(120*s, 600)` → **600** s; `error_red = max(120*s, 600)` → **600** s; `review_expires = 8 * 3600` → **28,800** s (8 h); `typing_idle = max(3*s, 15)` → **15** s. Details are in section 5.
+- **Attention tracker** (`Params.for_sweep(s, review_expires=...)`, with `s = local_interval`, default 5 s): `green_exit = max(24*s, 120)` → **120** s; `color_entry = max(2*s, 10)` → **10** s; `stuck = max(120*s, 600)` → **600** s; `error_red = max(120*s, 600)` → **600** s; `review_expires = review_expires_minutes * 60` → **3,600** s (1 h) by default; `typing_idle = max(3*s, 15)` → **15** s. Details and rule A are in section 5.
 - **Text windows for detecting signals** (`bottom`): last **15 non-empty lines** for waiting and activity; last **6 non-empty lines** for shell error.
-- **Fixed lists**: `SHELLS` = `bash`, `zsh`, `sh`, `fish`, `dash`; `AGENT_COMMANDS` = `claude`, `opencode`, `codex`, `qwen`, `gemini`, `cursor-agent`, `pi`.
+- **Pattern registry**: defaults in `hub/tmux/patterns_default.toml`; optional user file `~/.moolmesh/tmux-patterns.toml`; agent commands/process args/patterns, `[general]`, `[shell]`, `[question]` and `[categories]` are described in section 4. `[categories] shells` defaults to `bash`, `zsh`, `sh`, `fish`, `dash`; default agent commands are in the section 4 table.
+- **Question for the user** (`question.py`): only the last paragraph (+ the previous one when the last is an options list); `min_options = 2`; last message text capped at **2,000** characters; results cached **15 s** (`EVENT_TIMES_TTL`, also recomputed when the session set changes); both strong and weak questions count today (LLM confirmation pending).
 - **Colours**: the four `light` values are `rojo`, `ambar`, `verde` and `gris`; the API document uses `version` **1**. Combined colour and hysteresis are described in section 5.
 - **Minimum intervals per colour** (`MIN_INTERVAL`): rojo **20** s, ámbar **60** s, verde **60** s, gris **300** s.
 - **Scheduler and feed pacing**: retry after error `RETRY_AFTER = 60.0` s; per-job jitter between 0 and **2.0** s; the phrase thread waits **5.0** s between passes; pruning is attempted every **3600** s; `prune` uses **86400** s per day. A `frase` event in `tmux_feed` is limited to one every `PHRASE_FEED_MIN_INTERVAL = 150.0` s per pane (comparing normalised text: `HH:MM` clocks and collapsed whitespace); an `escribiendo` is recorded only on the transition from not typing to typing. Indication detector: `INDICATION_COLLAPSE_WINDOW = 10.0` s (same-pane indication collapse), `INDICATION_TYPING_WINDOW = 30.0` s (window for origin `tuya`), `INDICATION_FALLBACK_SWEEPS = 2` sweeps for the input-box fallback, `INDICATION_MATCH_WINDOW = 20.0` s to avoid duplicating an indication already seen in `events.db` and `INDICATION_TEXT_MAX = 80` message characters.
-- **LLM client** (`QwenClient`): timeout **120** s, `max_tokens` **200**, `temperature` **0.2**, `stream=False`, `chat_template_kwargs={"enable_thinking": False}`, `requests_per_min` window of **60** s, endpoint `/chat/completions`. Up to **2** attempts per phrase in `phrase_for_pane`; summaries do not retry. The summary is cut at **120** characters; the phrase is cut at its category cap (`CATEGORY_LIMITS`: between 60 and 120, see section 8); the detail is cut at **300** characters.
-- **Categories and processes**: under each pane up to **20** process names are inspected (`_MAX_PROCS`); interpreters are `bash`, `sh`, `zsh`, `python`, `python3`, `node`; local `ps` has a **10** s timeout. Phrase character limits and the category detection lists are in section 4 and in the section 8 table. The probable agent mapping and its caches are detailed in section 7.
+- **LLM client** (`QwenClient`): default timeout **120** s (overridden by each server's `timeout`), `max_tokens` **200**, `temperature` **0.2**, `stream=False`, `chat_template_kwargs={"enable_thinking": False}`, `requests_per_min` window of **60** s, endpoint `/chat/completions`. Per-server concurrency is `max_concurrent` if set, otherwise `max_per_server` (default **2**); the scheduler's phrase limit stays `max_per_server × servers`. Up to **2** attempts per phrase in `phrase_for_pane`; summaries do not retry. The summary is cut at **120** characters; the phrase is cut at its category cap (`CATEGORY_LIMITS`: between 60 and 120, see section 8); the detail is cut at **300** characters. Cloud servers are detected by URL or `local` and warned about at start (section 9).
+- **Categories and processes**: under each pane up to **20** process names are inspected (`_MAX_PROCS`); up to **20** `process_args` needles are kept; interpreters are `bash`, `sh`, `zsh`, `python`, `python3`, `node`; local `ps` has a **10** s timeout. Phrase character limits and the category detection lists are in section 4 and in the section 8 table. The probable agent mapping and its caches are detailed in section 7.
 - **Live panel** (`activity.py`): `NOW_ACTIVE_S = 60` s (recent change), `NOW_MAX = 12` entries in "Ahora", `DEFAULT_FEED_HOURS = 24.0` h (configurable with `feed_hours`), `DEFAULT_HISTORY_DAYS = 7.0`, `DEFAULT_LIMIT = 100`, `MAX_LIMIT = 500`, `LABEL_WORDS = 6` words for the label and `TYPING_TEXT = "tú escribiendo"`; the page panel polls every **5.0** s.
 - **Collector**: local `list-panes` timeout **10** s; each local `capture-pane` timeout **10** s; total `ssh` timeout **20** s; `ConnectTimeout=5` and `BatchMode=yes`; the remote script prefixes `/opt/homebrew/bin:/usr/local/bin` to `PATH` and runs `ps -eo pid=,ppid=,comm=,args=` (marker `@@MOOL-PROCS@@`).
 - **Cleaning and redaction**: **3** or more spaces become **2**; the long-string rule starts at **32** characters; `Bearer` requires **8** characters; `sk-` tokens **16**, `gh*_`/`github_pat_` **20**, `xox?-` **10**, `AKIA` **16**; project hash suffix `hidden:` + **16** hex characters; `/api/tmux/pane` tail of **40** lines.
-- **Database**: `0600` permissions; history and `tmux_feed` retention defaults to `history_days` (configurable; see table); `tmux_seen` is pruned after **2 days**; `tmux_muted` and `tmux_order` are never pruned. Valid window keys have the form `host:session:window` (three non-empty parts, no spaces in host/session, not starting with `@` or `%`); under `hide_project_names` the surface serves `host:session:#<sha1(name)[:10]>` and write operations resolve that served key to the real one.
+- **Database**: `0600` permissions; history and `tmux_feed` retention defaults to `history_days` (configurable; see table); `tmux_seen` is pruned after **2 days**; `tmux_muted` and `tmux_order` are never pruned; `tmux_review` holds the pending review set (replaced on change, restored only while fresh). Valid window keys have the form `host:session:window` (three non-empty parts, no spaces in host/session, not starting with `@` or `%`); under `hide_project_names` the surface serves `host:session:#<sha1(name)[:10]>` and write operations resolve that served key to the real one.
 
-Source: `hub/config.py` (`HubConfig`, `_tmux_positive_float`, `_tmux_positive_int`, `_tmux_str_list`, `_tmux_llm_servers`, `masked_label`, `tmux_feed_hours`), `hub/tmux/signals.py` (`SignalTracker.__init__`, `bottom`, `SHELLS`, `AGENT_COMMANDS`, `_normalized_screen`), `hub/tmux/attention.py` (`Params.for_sweep`), `hub/tmux/model.py` (`LIGHTS`, `api_document`), `hub/tmux/scheduler.py` (`MIN_INTERVAL`, `Scheduler.__init__`, `Scheduler.due`), `hub/tmux/agents.py` (`user_messages_since`), `hub/tmux/service.py` (`RETRY_AFTER`, `PHRASE_FEED_MIN_INTERVAL`, `TYPING_FEED_TEXT`, `INDICATION_COLLAPSE_WINDOW`, `INDICATION_TYPING_WINDOW`, `INDICATION_FALLBACK_SWEEPS`, `INDICATION_MATCH_WINDOW`, `INDICATION_TEXT_MAX`, `TmuxService._collect_indication_events_locked`, `TmuxService.refresh_phrases`, `TmuxService._phrases_loop`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`), `hub/tmux/http.py` (`MAX_WRITE_BODY`, `check_write_request`, `handle_write`), `hub/tmux/llm.py` (`QwenClient.__init__`, `QwenClient.complete`, `phrase_for_pane`, `_validated_phrase`, `_one_line`, `CATEGORY_LIMITS`), `hub/tmux/collector.py` (`collect_local`, `collect_remote`, `remote_script`, `descendant_procs`, `_MAX_PROCS`, `_INTERPRETERS`, `_local_ps`), `hub/tmux/activity.py` (`activity_document`, `NOW_ACTIVE_S`, `NOW_MAX`, `DEFAULT_FEED_HOURS`, `DEFAULT_LIMIT`, `MAX_LIMIT`, `LABEL_WORDS`, `TYPING_TEXT`), `hub/tmux/context.py` (`clean`, `build`), `hub/tmux/redact.py` (`redact`), `hub/tmux/store.py` (`TmuxStore.__init__`, `save_indication_event`, `prune`), `hub/tmux/service.py` (`TmuxService.pane_tail`), `hub/dashboard/static/tmux.html` (`POLL_MS`).
+Source: `hub/config.py` (`HubConfig`, `_tmux_positive_float`, `_tmux_positive_int`, `_tmux_str_list`, `_tmux_llm_servers`, `masked_label`, `tmux_feed_hours`, `tmux_review_expires_minutes`), `hub/tmux/signals.py` (`SignalTracker.__init__`, `SignalTracker._evaluate`, `bottom`, `_normalized_screen`), `hub/tmux/patterns.py` (`load_patterns`, `Patterns.find_agent`, `Patterns.is_shell`, `DEFAULT_USER_PATH`), `hub/tmux/question.py` (`classify`, `registry_rules`, `QuestionRules`, `STRONG`, `WEAK`), `hub/tmux/attention.py` (`Params.for_sweep`, `AttentionTracker.restore_reviews`, `AttentionTracker.pending_reviews`), `hub/tmux/model.py` (`LIGHTS`, `api_document`), `hub/tmux/scheduler.py` (`MIN_INTERVAL`, `Scheduler.__init__`, `Scheduler.due`, `Scheduler.run`), `hub/tmux/agents.py` (`user_messages_since`, `last_agent_turns`), `hub/tmux/service.py` (`RETRY_AFTER`, `PHRASE_FEED_MIN_INTERVAL`, `TYPING_FEED_TEXT`, `INDICATION_COLLAPSE_WINDOW`, `INDICATION_TYPING_WINDOW`, `INDICATION_FALLBACK_SWEEPS`, `INDICATION_MATCH_WINDOW`, `INDICATION_TEXT_MAX`, `EVENT_TIMES_TTL`, `TmuxService.__init__`, `TmuxService._refresh_questions`, `TmuxService._collect_indication_events_locked`, `TmuxService.refresh_phrases`, `TmuxService._phrases_loop`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`, `TmuxService.start`, `TmuxService._warn_cloud_servers`), `hub/tmux/http.py` (`MAX_WRITE_BODY`, `check_write_request`, `handle_write`), `hub/tmux/llm.py` (`LLMServer`, `QwenClient.__init__`, `QwenClient.complete`, `QwenClient.status`, `resolve_key`, `read_key`, `server_is_local`, `phrase_for_pane`, `_validated_phrase`, `_one_line`, `CATEGORY_LIMITS`), `hub/tmux/collector.py` (`LIST_FORMAT`, `parse_list_panes`, `collect_local`, `collect_remote`, `remote_script`, `descendant_procs`, `descendant_proc_args`, `_MAX_PROCS`, `_INTERPRETERS`, `_local_ps`), `hub/tmux/activity.py` (`activity_document`, `NOW_ACTIVE_S`, `NOW_MAX`, `DEFAULT_FEED_HOURS`, `DEFAULT_LIMIT`, `MAX_LIMIT`, `LABEL_WORDS`, `TYPING_TEXT`), `hub/tmux/context.py` (`clean`, `build`), `hub/tmux/redact.py` (`redact`), `hub/tmux/store.py` (`TmuxStore.__init__`, `save_reviews`, `load_reviews`, `save_indication_event`, `prune`), `hub/tmux/service.py` (`TmuxService.pane_tail`), `hub/dashboard/static/tmux.html` (`POLL_MS`), `hub/tmux/demo.py` (`DEMO_SESSION`, `create_demo`, `stop_demo`).
 
 ## 11. Where to see it
 
@@ -701,7 +820,7 @@ The dashboard serves `hub/dashboard/static/tmux.html` at `/tmux` when `[tmux] en
 - **Top counters:** `te necesitan`, `para revisar`, `trabajando` and `quietos`, from `counts`.
 - **Window card (tab):** coloured label with `label`; **activity** dot (`activity`); `🔴 n` badge when `needs > 0` and `🟡 n` badge when `review > 0`; red border **only** when `needs > 0`; a dot strip below the title with one dot per pane in order (`dots`), each dot with `title` = the pane's `tmux_id`; **"marcar todo visto"** button when `review > 0` (calls `POST /api/tmux/seen` with `{"window": mute_key}`); and a **🔕/🔔** button to mute or reactivate the window (`POST /api/tmux/mute`).
 - **Muted window:** collapsed (its body with summary and panes is hidden) and dimmed, showing its activity dot and its `🔴 n` if a permission is pending (muting never hides a permission). The button becomes 🔔 and one click reactivates it.
-- **Pane:** dot with the combined colour (`light`) and the reason in words (`reason`). If the pane is `typing`, the reason is `tú escribiendo` and the card shows the **`✍️ escribiendo`** chip (in any category). The popover also shows the detail, redacted tail, location, agent, attention/activity and, if `attention == "para_revisar"`, the **"marcar visto"** button (`POST /api/tmux/seen` with `{"keys": [key]}`).
+- **Pane:** dot with the combined colour (`light`) and the reason in words (`reason`). If the pane is `typing`, the reason is `tú escribiendo` and the card shows the **`✍️ escribiendo`** chip (in any category). The popover also shows the detail, redacted tail, location, agent, attention/activity and, if `attention == "para_revisar"`, the **"marcar visto"** button (`POST /api/tmux/seen` with `{"keys": [key]}`). Opening the popover of a pane whose attention is `para_revisar` counts as seen: `openPane` sends that `POST` once per opening and refreshes the document (section 5).
 - **Main-view filters:** the same category chips (`agente`, `monitor del sistema`, `monitor de flujo`, `servidor`, `shell ejecutando`, `shell inactiva`, `editor`, `ssh`, `otro`) as an optional filter, off by default (everything visible); stored only in the browser (`localStorage`, key `tmux:main-filters`). The "solo lo que requiere atención" checkbox remains available and uses `tmux-only-attention`.
 - **Title and favicon:** `document.title` is `(n) Terminales` with `n = te_necesita + para_revisar` (no parentheses when 0). The favicon is drawn on a `canvas`: red dot if there is any `te_necesita`, amber if there is only `para_revisar`, grey if there is no attention.
 
@@ -729,7 +848,7 @@ The dashboard serves `hub/dashboard/static/tmux.html` at `/tmux` when `[tmux] en
 
 `GET /api/tmux` returns the version 1 JSON document:
 
-- Root: `version`, `generated_at` (epoch seconds), `counts`, `llm` (`servers`, `queue`, `requests_per_min`) and `hosts`.
+- Root: `version`, `generated_at` (epoch seconds), `counts`, `llm` (`servers`, `queue`, `requests_per_min`) and `hosts`. Each entry of `llm.servers` has `name`, `ok`, `inflight`, `last_error` and `cloud` (`true` when the server is not local, section 9).
 - `counts`: `rojo`, `ambar`, `verde`, `gris` (compatibility) and `te_necesita`, `para_revisar`, `trabajando`, `quietos` (Model B).
 - Each host: `host`, `local`, `status`, `error`, `scanned_at`, `sessions`; each session: `name`, `custom_order`, `windows` (windows already arrive in display order: the saved custom order when `custom_order` is true, and new windows last by tmux index).
 - Each window: `index`, `name`, `id`, `label`, `mute_key`, `muted`, `light`, `activity`, `needs`, `review`, `dots`, `summary`, `summary_age_s`, `last_activity` and `panes`.
@@ -813,6 +932,30 @@ Starts a tmux-only HTTP server (without the daemon's other watchers), defaulting
 
 It handles `SIGINT` and `SIGTERM`: it closes the server and stops the service threads.
 
+### `mool tmux demo [--stop]`
+
+Creates a disposable local tmux session named **`mool-demo`** with fake bash scripts (no real agents, no network, no LLM), written into its own temporary directory under `$XDG_RUNTIME_DIR` or `tempfile`. It is a local test bench for `/tmux`, screenshots and onboarding; it does not reproduce anybody's workstation:
+
+- Window **`agentes`** (3 panes): one "working" pane (spinner `⠋⠙⠹…` and a line with `esc to interrupt` that changes every second), one "asking permission" pane (`Do you want to proceed? (y/n)` and `❯ 1. Yes`) and one "finished" pane (works about **20 s** and then stays quiet with a `❯` prompt).
+- Window **`build`** (2 panes): one command that fails and leaves `Error:` / `FAILED` at the end of a shell, and one inactive shell.
+- Window **`sistema`** (2 panes): `top` (or `htop` if available) and a fake log server printing a line every 2 s (its script name contains `serve`).
+
+If the session already exists it warns and does not overwrite it. `--stop` kills only `mool-demo` with `tmux kill-session -t mool-demo`. Without `tmux` installed it prints a clear message and exits with code **1**. The output says how to view it (`mool tmux serve` and open `/tmux`, or `tmux attach -t mool-demo`) and how to delete it (`mool tmux demo --stop`).
+
+Colours expected in the demo (default rule A, no roles, no LLM):
+
+| Pane | What it shows | Expected colour |
+|---|---|---|
+| `agentes.0` | Working spinner and `esc to interrupt` | **Green** (`trabajando`). |
+| `agentes.1` | `Do you want to proceed?` and `❯ 1. Yes` | **Red** (`te necesita: pide permiso`). |
+| `agentes.2` | Works ~20 s, then quiet with `❯` | **Green** while working (and during `green_exit`, 120 s); afterwards **amber** (`para_revisar`, rule A with unknown origin, `shell_ejecutando`), until marked seen or `review_expires` passes. |
+| `build.0` | Failed command with `Error:` / `FAILED` and shell prompt | **Red** (`te necesita: error al final`) for `error_red` (10 min); afterwards **amber** (`para_revisar`, error origin) until seen or expired. |
+| `build.1` | Inactive shell | **Grey** (idle shell). |
+| `sistema.0` | `top` / `htop` | **Green** while it keeps updating the screen. |
+| `sistema.1` | Fake `serve` log line every 2 s | **Green** while the log keeps changing the screen. |
+
+Opening the popover of an amber pane counts as seen (section 5), so `agentes.2` and `build.0` clear to grey once reviewed.
+
 ### The MCP tool
 
 `get_tmux_overview(only_attention: bool = False)` reads the latest snapshot stored in `~/.moolmesh/tmux.db` in read-only mode. It does not run tmux, does not call the LLM and never includes screen text. It returns the `/api/tmux` document (with `llm` empty: servers `[]`, queue 0 and requests per minute 0). Details:
@@ -822,4 +965,56 @@ It handles `SIGINT` and `SIGTERM`: it closes the server and stops the service th
 - It respects `hide_project_names` (masked names, labels and served keys) and the saved custom order. With `only_attention=true` it keeps only panes with colour `rojo` or `ámbar`, removes windows and sessions left empty (hosts are kept) and recalculates the colour counters (`rojo`, `ambar`, `verde`, `gris`) with the remaining panes.
 - If the MCP process is outdated relative to the installed version, the response adds the `stale_server` key.
 
-Source: `hub/dashboard/static/tmux.html` (`labelColor`, `LABEL_PALETTE`, `renderWindow`, `renderDialog`, `renderLiveFilters`, `updateTitleAndFavicon`, `renderSideEntry`, `activityFilterQuery`, `activityQueryString`, `reloadActivity`, `activityBucket`, `renderFeedList`, `renderNowList`, `lastAttentionInfo`, `attentionEmptyMessage`, `loadMoreActivity`, `pollActivity`, `typingChip`), `hub/dashboard/server.py` (`DashboardServer._make_handler`, `/tmux`, `/api/tmux`, `/api/tmux/activity`, `/api/tmux/pane` routes, `POST /api/tmux/seen`, `POST /api/tmux/mute`, `POST /api/tmux/order`), `hub/tmux/http.py` (`serve`, `_handler_for`, `check_write_request`, `handle_write`, `read_request_body`, `activity_payload`, `parse_since`, `parse_before`, `parse_limit`, `attention`, `hide_cats`, `hide_labels`, `only_label`, `kinds`, `WRITE_PATHS`, `MAX_WRITE_BODY`), `hub/tmux/activity.py` (`activity_document`, `_window_name`, `_feed_text`, `_entry_label`, `_normalize_feed_row`, `_mask_entry_text`, `is_attention_entry`, `last_of`, `NOW_ACTIVE_S`, `NOW_MAX`, `DEFAULT_FEED_HOURS`, `DEFAULT_LIMIT`, `MAX_LIMIT`, `LABEL_WORDS`, `TYPING_TEXT`), `hub/tmux/screen.py` (`typed_text`, `normalize`), `hub/tmux/collector.py` (`_input_hash`), `hub/tmux/agents.py` (`user_messages_since`), `hub/tmux/attention.py` (`last_typing_at`, `input_sent_at`), `hub/tmux/service.py` (`TmuxService.document`, `TmuxService.pane_tail`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`, `TmuxService.resolve_window_key`, `TmuxService._record_phrase_event`, `TmuxService._collect_typing_events_locked`, `TmuxService._collect_indication_events_locked`, `PHRASE_FEED_MIN_INTERVAL`, `TYPING_FEED_TEXT`, `INDICATION_COLLAPSE_WINDOW`, `INDICATION_TYPING_WINDOW`, `INDICATION_FALLBACK_SWEEPS`, `INDICATION_MATCH_WINDOW`, `INDICATION_TEXT_MAX`), `hub/tmux/model.py` (`api_document`, `served_window_key`, `mask_visible_names`), `hub/tmux/store.py` (`tmux_feed`, `add_feed_event`, `save_indication_event`, `load_feed`), `hub/cli.py` (`cmd_tmux_status`, `cmd_tmux_serve`), `hub/mcp_server.py` (`_get_tmux_overview`, `get_tmux_overview`), `hub/config.py` (`tmux_feed_hours`).
+Source: `hub/dashboard/static/tmux.html` (`labelColor`, `LABEL_PALETTE`, `renderWindow`, `renderDialog`, `openPane`, `renderLiveFilters`, `updateTitleAndFavicon`, `renderSideEntry`, `activityFilterQuery`, `activityQueryString`, `reloadActivity`, `activityBucket`, `renderFeedList`, `renderNowList`, `lastAttentionInfo`, `attentionEmptyMessage`, `loadMoreActivity`, `pollActivity`, `typingChip`), `hub/dashboard/server.py` (`DashboardServer._make_handler`, `/tmux`, `/api/tmux`, `/api/tmux/activity`, `/api/tmux/pane` routes, `POST /api/tmux/seen`, `POST /api/tmux/mute`, `POST /api/tmux/order`), `hub/tmux/http.py` (`serve`, `_handler_for`, `check_write_request`, `handle_write`, `read_request_body`, `activity_payload`, `parse_since`, `parse_before`, `parse_limit`, `attention`, `hide_cats`, `hide_labels`, `only_label`, `kinds`, `WRITE_PATHS`, `MAX_WRITE_BODY`), `hub/tmux/activity.py` (`activity_document`, `_window_name`, `_feed_text`, `_entry_label`, `_normalize_feed_row`, `_mask_entry_text`, `is_attention_entry`, `last_of`, `NOW_ACTIVE_S`, `NOW_MAX`, `DEFAULT_FEED_HOURS`, `DEFAULT_LIMIT`, `MAX_LIMIT`, `LABEL_WORDS`, `TYPING_TEXT`), `hub/tmux/screen.py` (`typed_text`, `normalize`), `hub/tmux/collector.py` (`_input_hash`, `descendant_proc_args`), `hub/tmux/agents.py` (`user_messages_since`, `last_agent_turns`), `hub/tmux/question.py` (`classify`, `registry_rules`, `STRONG`, `WEAK`), `hub/tmux/patterns.py` (`load_patterns`, `Patterns.find_agent`, `clear_cache`), `hub/tmux/attention.py` (`AttentionTracker.update`, `AttentionTracker._wants_review`, `AttentionTracker.restore_reviews`, `AttentionTracker.pending_reviews`, `last_typing_at`, `input_sent_at`, `ORIGIN_YOURS`, `ORIGIN_AUTOMATIC`, `ROLE_AUTO`, `ROLE_SUPERVISED`, `ROLE_SILENT`), `hub/tmux/service.py` (`TmuxService.document`, `TmuxService.pane_tail`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`, `TmuxService.resolve_window_key`, `TmuxService._refresh_questions`, `TmuxService._update_attention_locked`, `TmuxService._record_phrase_event`, `TmuxService._collect_typing_events_locked`, `TmuxService._collect_indication_events_locked`, `TmuxService._warn_cloud_servers`, `PHRASE_FEED_MIN_INTERVAL`, `TYPING_FEED_TEXT`, `INDICATION_COLLAPSE_WINDOW`, `INDICATION_TYPING_WINDOW`, `INDICATION_FALLBACK_SWEEPS`, `INDICATION_MATCH_WINDOW`, `INDICATION_TEXT_MAX`, `EVENT_TIMES_TTL`), `hub/tmux/model.py` (`api_document`, `served_window_key`, `mask_visible_names`, `PaneRaw.role`), `hub/tmux/store.py` (`tmux_feed`, `tmux_review`, `save_reviews`, `load_reviews`, `add_feed_event`, `save_indication_event`, `load_feed`), `hub/tmux/demo.py` (`DEMO_SESSION`, `create_demo`, `stop_demo`, `demo_instructions`), `hub/tmux/llm.py` (`LLMServer`, `resolve_key`, `server_is_local`), `hub/cli.py` (`cmd_tmux_status`, `cmd_tmux_serve`, `cmd_tmux_demo`), `hub/mcp_server.py` (`_get_tmux_overview`, `get_tmux_overview`), `hub/config.py` (`tmux_feed_hours`, `tmux_review_expires_minutes`, `_tmux_llm_servers`).
+
+## 12. Example setups
+
+These are **example configuration templates to copy and edit**, not modes of the program. The default behavior is rule A (section 5), with no roles, no muted windows and no LLM; each person picks only what fits how they work.
+
+### supervisor
+
+- **Behavior:** rule A by default. A finished turn waits in amber for review when the last instruction was yours (or of unknown origin); automatic instructions finish grey. Nothing has to be configured.
+- **Optional LLM:** add a local server (Ollama, LM Studio or vLLM, section 9) so the view also shows phrases; without one it shows programmatic signals only.
+- Example:
+
+```toml
+[tmux]
+enabled = true
+# review_expires_minutes = 60
+
+[[tmux.llm_servers]]
+name = "ollama"
+url = "http://localhost:11434/v1"
+model = "qwen2.5:14b"
+```
+
+### solo-alertas
+
+- **Behavior:** only red attention is wanted. Mark agents (or their window/session) with `@mool-role silencioso` so finished turns never enter review; permission, question, error, stuck and dead still turn red. Keep a short `review_expires_minutes` for any pane that remains on rule A.
+- Example:
+
+```bash
+tmux set-option -p @mool-role silencioso
+tmux set-option -w @mool-role silencioso
+```
+
+```toml
+[tmux]
+enabled = true
+review_expires_minutes = 15
+```
+
+### silencioso
+
+- **Behavior:** mute the windows you do not care about (🔕 on the page or `[tmux] muted`) and optionally set `@mool-role silencioso` on those agents so finished turns never enter review. Muted windows are collapsed and dimmed on the page, hidden from the live panel and never sent to the LLM; the card still shows its `🔴 n` badge when a pane needs you (muting never hides a pending permission).
+- Example:
+
+```toml
+[tmux]
+enabled = true
+muted = ["devbox:work:build", "devbox:work:logs"]
+```
+
+```bash
+tmux set-option -s @mool-role silencioso
+```
