@@ -539,7 +539,7 @@ def _serialize_toml(config: HubConfig) -> str:
         lines.extend(team_lines)
         lines.append("")
 
-    # Sección [dashboard] — sólo si la lista no está vacía.
+    # [dashboard] section — only when the list is not empty.
     if config.dashboard_allowed_hosts:
         vals = ", ".join(
             f'"{_toml_escape(h)}"' for h in config.dashboard_allowed_hosts)
