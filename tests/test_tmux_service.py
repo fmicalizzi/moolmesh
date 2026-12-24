@@ -1799,6 +1799,8 @@ def test_pending_review_survives_a_service_restart(tmp_path, monkeypatch):
         assert again.mark_seen(["devbox/%1"]) == 1
         assert store.load_reviews() == {}
     finally:
+        store.close()
+
 
 def test_startup_warns_only_for_cloud_llm_servers(tmp_path, monkeypatch,
                                                   caplog):
