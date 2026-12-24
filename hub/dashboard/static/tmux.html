@@ -365,6 +365,13 @@
     .dialog-backdrop { padding: 10px; }
     .signal-label { flex-basis: 76px; }
   }
+
+  #tmux-search { font: inherit; font-size: 12px; color: var(--text); background: var(--bg3); border: 1px solid var(--border); border-radius: 4px; padding: 3px 8px; width: 200px; }
+  #tmux-search:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .search-count { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .side-feed-grouped { display: flex; flex-direction: column; gap: 2px; }
+  .side-feed-grouped-children { display: flex; flex-direction: column; gap: 2px; padding-left: 10px; border-left: 1px solid var(--border); }
+  .pane:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--bg3); }
 </style>
 </head>
 <body>
@@ -386,6 +393,8 @@
 <div class="toolbar">
   <div class="counts" id="counts"></div>
   <div class="llm" id="llm"><span class="llm-rate">LLM: —</span></div>
+  <input type="search" id="tmux-search" placeholder="buscar (/)">
+  <span class="search-count" id="tmux-search-count" hidden></span>
   <label class="filter"><input type="checkbox" id="only-attn"> solo lo que requiere atención</label>
 </div>
 
@@ -443,6 +452,29 @@
   </div>
 </div>
 
+<div class="dialog-backdrop" id="help-backdrop" hidden>
+  <div class="dialog" id="help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title" tabindex="-1">
+    <div class="dialog-head">
+      <div class="dialog-title-wrap">
+        <h2 class="dialog-title" id="help-title">Atajos de teclado</h2>
+      </div>
+      <button type="button" class="dialog-close" id="help-close" aria-label="Cerrar ayuda">×</button>
+    </div>
+    <div class="dialog-body" id="help-body">
+      <div class="signal-row"><span class="signal-label">n / p</span><span class="signal-value">siguiente / anterior pane rojo</span></div>
+      <div class="signal-row"><span class="signal-label">a</span><span class="signal-value">siguiente pane ámbar</span></div>
+      <div class="signal-row"><span class="signal-label">/</span><span class="signal-value">buscar</span></div>
+      <div class="signal-row"><span class="signal-label">0</span><span class="signal-value">todas las máquinas</span></div>
+      <div class="signal-row"><span class="signal-label">1 – 9</span><span class="signal-value">solo la máquina N, en el orden de la página</span></div>
+      <div class="signal-row"><span class="signal-label">f</span><span class="signal-value">alternar solo lo que requiere atención</span></div>
+      <div class="signal-row"><span class="signal-label">v</span><span class="signal-value">marcar visto el pane enfocado</span></div>
+      <div class="signal-row"><span class="signal-label">Enter</span><span class="signal-value">abrir el popover del pane enfocado</span></div>
+      <div class="signal-row"><span class="signal-label">?</span><span class="signal-value">mostrar esta ayuda</span></div>
+      <div class="signal-row"><span class="signal-label">Escape</span><span class="signal-value">cerrar la ayuda o el popover</span></div>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   'use strict';
@@ -454,6 +486,7 @@
   var SIDE_MIN_WIDTH = 220;
   var SIDE_MAX_FRACTION = 0.5;
   var POLL_MS = 5000;
+  var FEED_GROUP_WINDOW_S = 600;
   var LIGHT_LABELS = { rojo: 'rojo', ambar: 'ámbar', verde: 'verde', gris: 'gris' };
 
   var onlyAttention = false;
@@ -462,6 +495,8 @@
   var tailReq = {};
   var dialogState = null;
   var dialogReturnKey = '';
+  var pendingHashKey = '';
+  var searchQuery = '';
   var polling = false;
   var sideCollapsed = false;
   var drawerOpen = false;
@@ -510,7 +545,8 @@
     onlyHost: '',
     applyHostsMain: false,
     attentionOnly: false,
-    indications: true
+    indications: true,
+    phrases: true
   };
   var mainHiddenCats = [];
 
@@ -1211,6 +1247,82 @@
     return card;
   }
 
+  function normalizeSearchText(text) {
+    var value = text === null || text === undefined ? '' : String(text);
+    if (typeof value.normalize === 'function') {
+      value = value.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    }
+    return value.toLowerCase();
+  }
+
+  function searchNeedle() {
+    return normalizeSearchText(searchQuery).trim();
+  }
+
+  function paneSearchText(pane, win) {
+    var parts = [];
+    if (pane) {
+      if (pane.project !== null && pane.project !== undefined) parts.push(String(pane.project));
+      if (pane.command !== null && pane.command !== undefined) parts.push(String(pane.command));
+      if (pane.private !== true) {
+        if (pane.phrase !== null && pane.phrase !== undefined) parts.push(String(pane.phrase));
+        if (pane.detail !== null && pane.detail !== undefined) parts.push(String(pane.detail));
+      }
+    }
+    if (win) {
+      var label = windowLabelOnly(win);
+      if (label) parts.push(label);
+      if (win.name !== null && win.name !== undefined) parts.push(String(win.name));
+      if (win.index !== null && win.index !== undefined) parts.push(String(win.index));
+    }
+    return normalizeSearchText(parts.join(' '));
+  }
+
+  function paneMatchesSearch(pane, win) {
+    var needle = searchNeedle();
+    if (!needle) return true;
+    return paneSearchText(pane, win).indexOf(needle) >= 0;
+  }
+
+  function countSearchMatches() {
+    if (!searchNeedle()) return 0;
+    if (!lastDoc || !Array.isArray(lastDoc.hosts)) return 0;
+    var count = 0;
+    lastDoc.hosts.forEach(function (host) {
+      var hostName = host && host.host ? String(host.host) : '';
+      if (!hostVisibleForMain(hostName)) return;
+      var sessions = host && Array.isArray(host.sessions) ? host.sessions : [];
+      sessions.forEach(function (sess) {
+        var windows = sess && Array.isArray(sess.windows) ? sess.windows : [];
+        windows.forEach(function (win) {
+          var panes = win && Array.isArray(win.panes) ? win.panes : [];
+          panes.forEach(function (p) {
+            var cat = normalizeCategory(p && p.category);
+            if (mainHiddenCats.indexOf(cat) >= 0) return;
+            if (onlyAttention && !paneNeedsAttention(p)) return;
+            if (paneMatchesSearch(p, win)) count += 1;
+          });
+        });
+      });
+    });
+    return count;
+  }
+
+  function updateSearchCount() {
+    var node = document.getElementById('tmux-search-count');
+    if (!node) return;
+    var active = searchNeedle() !== '';
+    node.hidden = !active;
+    node.textContent = active ? countSearchMatches() + ' coincidencias' : '';
+  }
+
+  function onSearchInput(ev) {
+    var input = ev && ev.target ? ev.target : document.getElementById('tmux-search');
+    searchQuery = input ? String(input.value || '') : '';
+    rerender();
+    updateSearchCount();
+  }
+
   function renderSession(sess, hostName) {
     var windows = sess && Array.isArray(sess.windows) ? sess.windows : [];
     var visible = [];
@@ -1224,6 +1336,7 @@
         var cat = normalizeCategory(p && p.category);
         if (mainHiddenCats.indexOf(cat) >= 0) return;
         if (onlyAttention && !paneNeedsAttention(p)) return;
+        if (!paneMatchesSearch(p, win)) return;
         shown.push(p);
       });
       if (onlyAttention && !shown.length) return;
@@ -1643,12 +1756,78 @@
       });
   }
 
+  function hashPaneKey() {
+    var raw = String(window.location && location.hash ? location.hash : '');
+    if (raw.charAt(0) === '#') raw = raw.slice(1);
+    if (!raw) return '';
+    var parts = raw.split('&');
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i].indexOf('pane=') === 0) {
+        var value = parts[i].slice(5);
+        if (!value) return '';
+        try {
+          return decodeURIComponent(value);
+        } catch (e) {
+          return value;
+        }
+      }
+    }
+    return '';
+  }
+
+  function setPaneHash(key) {
+    if (!key) return;
+    if (!window.history || typeof window.history.replaceState !== 'function') return;
+    try {
+      window.history.replaceState(null, '', '#pane=' + encodeURIComponent(String(key)));
+    } catch (e) {
+      return;
+    }
+  }
+
+  function clearPaneHash() {
+    if (!window.history || typeof window.history.replaceState !== 'function') return;
+    try {
+      window.history.replaceState(null, '', location.pathname + location.search);
+    } catch (e) {
+      return;
+    }
+  }
+
+  function syncDialogFromHash() {
+    var key = hashPaneKey();
+    if (!key) {
+      pendingHashKey = '';
+      if (dialogState) closeDialog();
+      return;
+    }
+    if (dialogState && dialogState.key === key) {
+      pendingHashKey = '';
+      return;
+    }
+    if (findPane(key)) {
+      pendingHashKey = '';
+      openPane(key);
+    } else {
+      pendingHashKey = key;
+    }
+  }
+
+  function openPendingHashPane() {
+    if (!pendingHashKey) return;
+    if (!findPane(pendingHashKey)) return;
+    var key = pendingHashKey;
+    pendingHashKey = '';
+    if (!dialogState || dialogState.key !== key) openPane(key);
+  }
+
   function openPane(key) {
     if (!key) return;
     var pane = findPane(key);
     if (!pane) return;
     dialogState = { key: key };
     dialogReturnKey = key;
+    setPaneHash(key);
     if (paneAttention(pane) === 'para_revisar') {
       postJson('/api/tmux/seen', { keys: [key] }).then(function () {
         refreshNow();
@@ -1681,6 +1860,213 @@
   function focusPaneByKey(key) {
     var pane = paneElementByKey(key);
     if (pane) pane.focus();
+  }
+
+  function focusedPaneElement() {
+    var active = document.activeElement;
+    if (!active || !active.closest) return null;
+    var pane = active.closest('.pane');
+    return pane || null;
+  }
+
+  function focusedPaneKey() {
+    var pane = focusedPaneElement();
+    return pane && pane.dataset.key ? String(pane.dataset.key) : '';
+  }
+
+  function focusKeyboardPane(key) {
+    if (!key) return;
+    focusPaneFromActivity(key);
+    var pane = paneElementByKey(key);
+    if (!pane || !pane.focus) return;
+    try {
+      pane.focus({ preventScroll: true });
+    } catch (e) {
+      try { pane.focus(); } catch (e2) { return; }
+    }
+  }
+
+  function navigateAttentionPane(light, direction) {
+    var cls = light === 'ambar' ? 'dot-ambar' : 'dot-rojo';
+    var nodes = document.querySelectorAll('#hosts .pane');
+    var matches = [];
+    var activePane = focusedPaneElement();
+    var current = -1;
+    for (var i = 0; i < nodes.length; i++) {
+      var mark = nodes[i].querySelector('.dot');
+      if (!mark || !mark.classList || !mark.classList.contains(cls)) continue;
+      if (nodes[i] === activePane) current = matches.length;
+      matches.push(nodes[i]);
+    }
+    if (!matches.length) return;
+    var target;
+    if (direction < 0) {
+      target = matches[current < 0 ? matches.length - 1 :
+        (current - 1 + matches.length) % matches.length];
+    } else {
+      target = matches[current < 0 ? 0 : (current + 1) % matches.length];
+    }
+    if (target && target.dataset && target.dataset.key) {
+      focusKeyboardPane(String(target.dataset.key));
+    }
+  }
+
+  function markFocusedPaneSeen() {
+    var key = focusedPaneKey();
+    if (!key && dialogState) key = String(dialogState.key);
+    if (!key) return;
+    postJson('/api/tmux/seen', { keys: [key] }).then(function () {
+      refreshNow();
+    }, function () {});
+  }
+
+  function focusSearchInput() {
+    var input = document.getElementById('tmux-search');
+    if (!input || !input.focus) return;
+    try {
+      input.focus();
+      if (input.select) input.select();
+    } catch (e) {
+      try { input.focus(); } catch (e2) { return; }
+    }
+  }
+
+  function applyMachineShortcut(digit) {
+    var hosts = hostNames();
+    if (digit === 0) {
+      liveFilters.onlyHost = '';
+      liveFilters.hiddenHosts = [];
+      saveLiveFilters();
+      renderFilters();
+      rerender();
+      reloadActivity();
+      return;
+    }
+    if (digit < 1 || digit > hosts.length) return;
+    liveFilters.onlyHost = hosts[digit - 1];
+    liveFilters.applyHostsMain = true;
+    saveLiveFilters();
+    renderFilters();
+    rerender();
+    reloadActivity();
+  }
+
+  function isTypingTarget(target) {
+    if (!target) return false;
+    var tag = target.tagName ? String(target.tagName).toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+    return target.isContentEditable === true;
+  }
+
+  function helpDialogOpen() {
+    var backdrop = document.getElementById('help-backdrop');
+    return !!(backdrop && !backdrop.hidden);
+  }
+
+  function openHelpDialog() {
+    var backdrop = document.getElementById('help-backdrop');
+    if (!backdrop) return;
+    backdrop.hidden = false;
+    var dialogEl = document.getElementById('help-dialog');
+    if (dialogEl && dialogEl.focus) {
+      try { dialogEl.focus(); } catch (e) {}
+    }
+  }
+
+  function closeHelpDialog() {
+    var backdrop = document.getElementById('help-backdrop');
+    if (!backdrop || backdrop.hidden) return;
+    backdrop.hidden = true;
+  }
+
+  function setOnlyAttention(enabled) {
+    onlyAttention = !!enabled;
+    var chk = document.getElementById('only-attn');
+    if (chk) chk.checked = onlyAttention;
+    try {
+      localStorage.setItem(ONLY_ATTN_KEY, onlyAttention ? '1' : '0');
+    } catch (e) {}
+    rerender();
+  }
+
+  function onGlobalKeydown(ev) {
+    if (!ev) return;
+    if (ev.defaultPrevented) return;
+    if (isTypingTarget(ev.target)) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    var key = ev.key === undefined || ev.key === null ? '' : String(ev.key);
+    if (helpDialogOpen()) {
+      if (key === 'Escape' || key === '?') {
+        if (ev.preventDefault) ev.preventDefault();
+        closeHelpDialog();
+      }
+      return;
+    }
+    var lower = key.length === 1 ? key.toLowerCase() : key;
+    if (dialogState) {
+      if (key === 'Escape') {
+        if (ev.preventDefault) ev.preventDefault();
+        closeDialog();
+        return;
+      }
+      if (lower === 'v') {
+        if (ev.preventDefault) ev.preventDefault();
+        markFocusedPaneSeen();
+      }
+      return;
+    }
+    if (key === 'Escape') return;
+    if (lower === 'n') {
+      if (ev.preventDefault) ev.preventDefault();
+      navigateAttentionPane('rojo', 1);
+      return;
+    }
+    if (lower === 'p') {
+      if (ev.preventDefault) ev.preventDefault();
+      navigateAttentionPane('rojo', -1);
+      return;
+    }
+    if (lower === 'a') {
+      if (ev.preventDefault) ev.preventDefault();
+      navigateAttentionPane('ambar', 1);
+      return;
+    }
+    if (lower === '/') {
+      if (ev.preventDefault) ev.preventDefault();
+      focusSearchInput();
+      return;
+    }
+    if (lower === 'f') {
+      if (ev.preventDefault) ev.preventDefault();
+      setOnlyAttention(!onlyAttention);
+      return;
+    }
+    if (lower === 'v') {
+      if (ev.preventDefault) ev.preventDefault();
+      markFocusedPaneSeen();
+      return;
+    }
+    if (key === 'Enter') {
+      var active = document.activeElement;
+      if (active && active.closest && active.classList && active.classList.contains('pane')) {
+        var focused = active.dataset && active.dataset.key ? String(active.dataset.key) : '';
+        if (focused) {
+          if (ev.preventDefault) ev.preventDefault();
+          openPane(focused);
+        }
+      }
+      return;
+    }
+    if (key === '?') {
+      if (ev.preventDefault) ev.preventDefault();
+      openHelpDialog();
+      return;
+    }
+    if (lower.length === 1 && lower >= '0' && lower <= '9') {
+      if (ev.preventDefault) ev.preventDefault();
+      applyMachineShortcut(Number(lower));
+      return;
+    }
   }
 
   function isNarrowScreen() {
@@ -2100,6 +2486,7 @@
     }
     var kind = sideEntryKind(entry);
     if (!liveFilters.indications && kind === 'indicacion') return false;
+    if (liveFilters.phrases === false && kind === 'frase') return false;
     var cat = sideEntryCategory(entry);
     if (liveFilters.hiddenCats.indexOf(cat) >= 0) return false;
     if (liveFilters.attentionOnly) {
@@ -2149,6 +2536,7 @@
       liveFilters.applyHostsMain = parsed.applyHostsMain === true;
       liveFilters.attentionOnly = parsed.attentionOnly === true;
       liveFilters.indications = typeof parsed.indications === 'boolean' ? parsed.indications : true;
+      liveFilters.phrases = typeof parsed.phrases === 'boolean' ? parsed.phrases : true;
     } catch (e) {
       /* almacenamiento no disponible */
     }
@@ -2396,6 +2784,18 @@
       reloadActivity();
     });
     indRow.appendChild(indChip);
+    var phraseChip = el('button', 'filter-chip filter-phrases' +
+      (liveFilters.phrases !== false ? ' active' : ' off'), 'frases');
+    phraseChip.type = 'button';
+    phraseChip.title = 'Mostrar u ocultar entradas de frase en el historial';
+    phraseChip.setAttribute('aria-pressed', liveFilters.phrases !== false ? 'true' : 'false');
+    phraseChip.addEventListener('click', function () {
+      liveFilters.phrases = liveFilters.phrases === false;
+      saveLiveFilters();
+      renderFilters();
+      reloadActivity();
+    });
+    indRow.appendChild(phraseChip);
     box.appendChild(indRow);
 
     projectLabelsByHost().forEach(function (group) {
@@ -2499,6 +2899,9 @@
     if (liveFilters.attentionOnly) parts.push('attention=1');
     var kinds = ['estado', 'frase', 'escribiendo'];
     if (liveFilters.indications !== false) kinds.push('indicacion');
+    if (liveFilters.phrases === false) {
+      kinds = kinds.filter(function (kind) { return kind !== 'frase'; });
+    }
     parts.push('kinds=' + kinds.join(','));
     return parts;
   }
@@ -2600,6 +3003,105 @@
     return null;
   }
 
+  function groupFeedEntries(entries, windowS) {
+    var list = Array.isArray(entries) ? entries : [];
+    var windowSeconds = Number(windowS);
+    if (isNaN(windowSeconds) || windowSeconds <= 0) windowSeconds = 600;
+    var stateLabels = {
+      ACTIVO: 'trabajando',
+      QUIETO: 'quieto',
+      ESPERA: 'espera',
+      ERROR: 'error',
+      MUERTO: 'muerto',
+      TRABADO: 'trabado'
+    };
+    var lightLabels = {
+      verde: 'trabajando',
+      gris: 'quieto',
+      ambar: 'para revisar',
+      rojo: 'te necesita'
+    };
+    function feedStateLabel(entry) {
+      if (!entry) return '';
+      var state = entry.state === undefined || entry.state === null ? '' : String(entry.state);
+      if (state) {
+        if (Object.prototype.hasOwnProperty.call(stateLabels, state)) return stateLabels[state];
+        return state.toLowerCase();
+      }
+      var light = entry.light === undefined || entry.light === null ? '' : String(entry.light);
+      if (light && Object.prototype.hasOwnProperty.call(lightLabels, light)) return lightLabels[light];
+      return light;
+    }
+    function isEstado(entry) {
+      return !!(entry && entry.kind === 'estado');
+    }
+    function paneKey(entry) {
+      return entry && entry.key !== undefined && entry.key !== null ? String(entry.key) : '';
+    }
+    function entryTs(entry) {
+      if (!entry) return null;
+      var ts = Number(entry.ts);
+      return isNaN(ts) ? null : ts;
+    }
+    function windowLabel(seconds) {
+      if (seconds % 60 === 0) return Math.round(seconds / 60) + ' min';
+      return Math.round(seconds) + ' s';
+    }
+    var out = [];
+    var i = 0;
+    while (i < list.length) {
+      var first = list[i];
+      var firstKey = paneKey(first);
+      var firstTs = entryTs(first);
+      var run = [first];
+      if (isEstado(first) && firstKey && firstTs !== null && i + 1 < list.length) {
+        var second = list[i + 1];
+        var secondKey = paneKey(second);
+        var secondTs = entryTs(second);
+        var firstLabel = feedStateLabel(first);
+        var secondLabel = feedStateLabel(second);
+        if (isEstado(second) && secondKey === firstKey && secondTs !== null &&
+            firstLabel && secondLabel && secondLabel !== firstLabel &&
+            Math.abs(firstTs - secondTs) <= windowSeconds) {
+          run.push(second);
+          var j = i + 2;
+          while (j < list.length) {
+            var next = list[j];
+            var nextTs = entryTs(next);
+            if (!isEstado(next) || paneKey(next) !== firstKey || nextTs === null) break;
+            if (Math.abs(firstTs - nextTs) > windowSeconds) break;
+            var expected = feedStateLabel(run[run.length - 2]);
+            var nextLabel = feedStateLabel(next);
+            if (!nextLabel || nextLabel !== expected) break;
+            run.push(next);
+            j += 1;
+          }
+        }
+      }
+      if (run.length >= 3) {
+        var newest = run[0];
+        var oldest = run[run.length - 1];
+        var beforeOldest = run[run.length - 2];
+        var group = {};
+        Object.keys(newest).forEach(function (name) {
+          group[name] = newest[name];
+        });
+        group.text = feedStateLabel(oldest) + ' ↔ ' + feedStateLabel(beforeOldest) +
+          ' ×' + run.length + ' en ' + windowLabel(windowSeconds);
+        group.grouped = true;
+        group.entries = run.slice();
+        group.groupCount = run.length;
+        group.groupWindowS = windowSeconds;
+        out.push(group);
+        i += run.length;
+      } else {
+        out.push(first);
+        i += 1;
+      }
+    }
+    return out;
+  }
+
   function entryIsTyping(entry) {
     if (!entry) return false;
     if (entry.typing === true || entry.kind === 'escribiendo') return true;
@@ -2618,9 +3120,15 @@
     else if (kind === 'indicacion') cls += ' side-entry-indicacion';
     else if (isTyping) cls += ' side-entry-escribiendo';
     else if (kind === 'estado') cls += ' side-entry-estado';
-    var btn = el('button', cls);
-    btn.type = 'button';
-    btn.dataset.key = entry && entry.key ? String(entry.key) : '';
+    var entryKey = entry && entry.key ? String(entry.key) : '';
+    var btn = el(entryKey ? 'a' : 'button', cls);
+    if (entryKey) {
+      btn.setAttribute('href', '#pane=' + encodeURIComponent(entryKey));
+      btn.style.textDecoration = 'none';
+    } else {
+      btn.type = 'button';
+    }
+    btn.dataset.key = entryKey;
     btn.dataset.kind = isTyping ? 'escribiendo' : kind;
     var ago = entryAgeSeconds(entry);
     var host = entry && entry.host ? String(entry.host) : '';
@@ -2640,6 +3148,53 @@
     btn.appendChild(el('span', 'side-entry-sep', '·'));
     btn.appendChild(el('span', 'side-entry-when', 'hace ' + fmtAge(ago)));
     return btn;
+  }
+
+  function renderFeedGroup(entry) {
+    var wrap = el('div', 'side-feed-grouped');
+    var btn = el('button', 'side-entry side-entry-estado side-feed-grouped-toggle');
+    btn.type = 'button';
+    btn.dataset.kind = 'estado';
+    var ago = entryAgeSeconds(entry);
+    var host = entry && entry.host ? String(entry.host) : '';
+    var tmuxId = entry && entry.tmux_id !== undefined && entry.tmux_id !== null ? String(entry.tmux_id) : '';
+    var label = sideEntryWindowLabel(entry);
+    if (host) btn.title = host + ' · ' + tmuxId;
+    else btn.title = tmuxId;
+    var entryHost = sideEntryHost(entry);
+    if (entryHost) btn.appendChild(hostAbbrevBadge(entryHost, 'side-entry-host'));
+    if (label) btn.appendChild(labelChip(label, 'side-entry-project'));
+    btn.appendChild(dot(entry ? entry.light : 'gris'));
+    btn.appendChild(el('span', 'side-entry-where', tmuxId));
+    btn.appendChild(el('span', 'side-entry-sep', '·'));
+    btn.appendChild(el('span', 'side-entry-label', sideEntryText(entry) || '—'));
+    btn.appendChild(el('span', 'side-entry-sep', '·'));
+    btn.appendChild(el('span', 'side-entry-when', 'hace ' + fmtAge(ago)));
+    btn.setAttribute('aria-expanded', 'false');
+    var children = el('div', 'side-feed-grouped-children');
+    children.hidden = true;
+    var originals = Array.isArray(entry.entries) ? entry.entries : [];
+    originals.forEach(function (original) {
+      children.appendChild(renderSideEntry(original));
+    });
+    btn.addEventListener('click', function (ev) {
+      if (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+      children.hidden = !children.hidden;
+      btn.setAttribute('aria-expanded', children.hidden ? 'false' : 'true');
+    });
+    wrap.appendChild(btn);
+    wrap.appendChild(children);
+    return wrap;
+  }
+
+  function renderFeedItem(entry) {
+    if (entry && entry.grouped === true && Array.isArray(entry.entries)) {
+      return renderFeedGroup(entry);
+    }
+    return renderSideEntry(entry);
   }
 
   function oldestActivityTs() {
@@ -2814,9 +3369,10 @@
       appendMoreIndicator(box);
       return;
     }
+    var grouped = groupFeedEntries(visible, FEED_GROUP_WINDOW_S);
     var groups = {};
     ACTIVITY_GROUPS.forEach(function (def) { groups[def[0]] = []; });
-    visible.forEach(function (entry) {
+    grouped.forEach(function (entry) {
       var bucket = activityBucket(entry && entry.ts);
       if (!groups[bucket]) groups[bucket] = [];
       groups[bucket].push(entry);
@@ -2828,7 +3384,7 @@
       group.dataset.group = def[0];
       group.appendChild(el('div', 'side-group-title', def[1]));
       list.forEach(function (entry) {
-        group.appendChild(renderSideEntry(entry));
+        group.appendChild(renderFeedItem(entry));
       });
       box.appendChild(group);
     });
@@ -3019,6 +3575,10 @@
     if (!target || !target.closest) return;
     var entry = target.closest('.side-entry');
     if (!entry) return;
+    if (entry.tagName && entry.tagName.toLowerCase() === 'a') {
+      if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+      if (ev.preventDefault) ev.preventDefault();
+    }
     focusPaneFromActivity(entry.dataset.key);
   }
 
@@ -3070,6 +3630,8 @@
     if (!dialogState) return;
     var key = dialogReturnKey || dialogState.key;
     dialogState = null;
+    pendingHashKey = '';
+    clearPaneHash();
     var backdrop = document.getElementById('dialog-backdrop');
     if (backdrop) backdrop.hidden = true;
     var body = document.getElementById('dialog-body');
@@ -3106,6 +3668,8 @@
     renderFilters();
     renderActivityLists(activityNow);
     renderHosts(doc);
+    updateSearchCount();
+    openPendingHashPane();
   }
 
   function rerender() {
@@ -3178,14 +3742,13 @@
     if (chk) {
       chk.checked = onlyAttention;
       chk.addEventListener('change', function () {
-        onlyAttention = chk.checked;
-        try {
-          localStorage.setItem(ONLY_ATTN_KEY, onlyAttention ? '1' : '0');
-        } catch (e) {
-          /* almacenamiento no disponible */
-        }
-        rerender();
+        setOnlyAttention(chk.checked);
       });
+    }
+    var searchInput = document.getElementById('tmux-search');
+    if (searchInput) {
+      searchInput.value = searchQuery;
+      searchInput.addEventListener('input', onSearchInput);
     }
     var root = document.getElementById('hosts');
     if (root) {
@@ -3250,12 +3813,17 @@
         if (ev.target === backdrop) closeDialog();
       });
     }
-    document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape' && dialogState) {
-        ev.preventDefault();
-        closeDialog();
-      }
-    });
+    var helpBackdrop = document.getElementById('help-backdrop');
+    if (helpBackdrop) {
+      helpBackdrop.addEventListener('click', function (ev) {
+        if (ev.target === helpBackdrop) closeHelpDialog();
+      });
+    }
+    var helpClose = document.getElementById('help-close');
+    if (helpClose) helpClose.addEventListener('click', closeHelpDialog);
+    document.addEventListener('keydown', onGlobalKeydown);
+    window.addEventListener('hashchange', syncDialogFromHash);
+    syncDialogFromHash();
     poll();
   }
 
