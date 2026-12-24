@@ -52,7 +52,7 @@ Todo corre en tu máquina; nada se envía a ningún lado.
 | Qué | Qué ves | Dónde mirarlo |
 |-----|---------|---------------|
 | **Dashboard** | Las cuatro vistas de arriba, en vivo (Server-Sent Events) | `mool daemon start`, después <http://localhost:5200> ([Iniciar](#iniciar)) |
-| **Tmux** | Cada pane de tmux, local o en tus hosts SSH, con semáforo, su forma por categoría, una frase corta del LLM, mapeo de agentes exacto/probable, un panel de actividad en vivo y su cola redactada al hacer clic | La vista `/tmux` (`[tmux] enabled = true`) o `mool tmux serve` ([Observador de tmux](#observador-de-tmux)) |
+| **Tmux** | Cada pane de tmux, local o en tus hosts SSH, con estado de dos ejes (actividad + atención), su forma por categoría, una frase corta del LLM, mapeo de agentes exacto/probable, un panel de actividad en vivo y su cola redactada al hacer clic | La vista `/tmux` (`[tmux] enabled = true`) o `mool tmux serve` ([Observador de tmux](#observador-de-tmux)) |
 | **Portfolio** | Cada workspace que tocaron tus agentes, el sistema de archivos o git, los más activos primero, con candidatos a entrega (un candidato, nunca un hecho) | La vista `/portfolio` del dashboard, o `mool workspace portfolio` ([Workspace](#workspace-observar-el-trabajo-no-sólo-las-sesiones)) |
 | **CLI `mool`** | Sesiones, transcripciones, repos, snapshots y JSON para scripts y agentes | `mool --help`, `mool <comando> --help` ([Referencia del CLI](#referencia-del-cli)) |
 | **MCP** | Los mismos datos como herramientas para otros agentes (solo lectura) | `mool mcp setup claude-code` (u otro destino) ([Servidor MCP](#servidor-mcp-api-inter-agentes)) |
@@ -547,23 +547,23 @@ Una vista **Tmux** (`/tmux`) y el comando `mool tmux` observan las sesiones tmux
 
 La vista muestra máquina → sesión → ventana → pane, con:
 
-- un **semáforo por pane** — 🔴 requiere atención (pide permiso, `(y/n)`, un error al final de la pantalla, un proceso muerto o un pane trabado 10 min); 🟡 terminó y espera instrucción, o lleva un rato sin salida; 🟢 trabajando; ⚪ inactivo — y cada ventana lleva el peor semáforo de sus panes;
+- un **estado de dos ejes por pane** — **actividad** (`trabajando` / `quieto` / `muerto`) y **atención** (`te_necesita` / `para_revisar` / `nada`) se combinan en el color (rojo cuando te necesita: permiso, `(y/n)`, error al final, proceso muerto o trabado; verde cuando trabaja; ámbar cuando terminó y espera revisión; gris si no), con histéresis para que un barrido ruidoso no haga parpadear. Cada ventana muestra su punto de actividad, distintivos `🔴 n` / `🟡 n`, una tira de puntos en orden de pane y borde rojo sólo si algo te necesita; el estado **visto** del panel en vivo despeja el ámbar al instante (automático por actividad de clientes adjuntos, o con el botón **marcar visto** / `POST /api/tmux/seen`). Las ventanas se pueden silenciar con 🔕 (`POST /api/tmux/mute`): quedan colapsadas, fuera del panel en vivo y nunca se mandan al LLM;
 - **categorías de pane** — `agente`, `monitor_sistema`, `monitor_flujo`, `servidor`, `shell_ejecutando`, `shell_inactiva`, `editor`, `ssh` u `otro`, deducidas de su comando, los nombres de sus procesos hijos (sólo nombres base, nunca se guardan) y su título, y corregibles por el LLM hasta que cambie el comando o los procesos. Cada categoría tiene su forma: el agente es una tarjeta completa (proveedor, frase destacada, detalle concreto, ubicación y enlace a la sesión), monitores y servidores son líneas únicas, el shell ejecutando es mediano, el shell inactivo es una fila mínima `tmux_id · shell · ubicación`, y editor/ssh/otro son compactos;
 - una **frase corta en español por pane** (con su pista y tope de caracteres por categoría) y un resumen por ventana, generados por un endpoint LLM OpenAI-compatible que configurás, con failover entre servidores, como mucho 2 pedidos simultáneos por servidor, y sólo para panes cuyo contenido cambió; los shells inactivos reciben una frase programática `shell · <ubicación>` y los panes privados una frase sólo con metadatos, sin pedir al LLM;
 - **todos los proveedores de agente mapeados** a su sesión de MoolMesh: Claude es `exacto` por su propio registro; el resto se mapea como `probable` por proveedor, carpeta/árbol del proyecto y actividad reciente, con el tiempo para desempatar, y queda sin mapear si sigue ambiguo. Cada agente mapeado lleva su `confidence` y la antigüedad de su último evento;
-- las **señales programáticas** — comando, estado, "cambió hace X", proyecto, categoría, ubicación, la sesión de agente mapeada con su enlace — y la antigüedad de cada frase; un clic en un pane abre su **cola redactada** (y su detalle cuando existe);
-- un **panel en vivo** fijo a la derecha: **“Ahora”** (panes activos o que cambiaron en los últimos 60 s) y **“Actividad”** (transiciones de estado y luz del historial, las más nuevas primero), alimentados cada 5 s por `/api/tmux/activity`; un clic en una entrada abre los acordeones del pane, hace scroll hasta él y lo resalta;
+- las **señales programáticas** — comando, estado, "cambió hace X" desde la huella normalizada de la pantalla (se ignoran spinners, relojes, contadores y duraciones), proyecto, categoría, ubicación, la sesión de agente mapeada con su enlace — y la antigüedad de cada frase; un clic en un pane abre su **cola redactada** (y su detalle cuando existe) y, en panes `para_revisar`, la acción **marcar visto**;
+- un **panel en vivo** fijo a la derecha con etiquetas de color determinísticas por proyecto (FNV-1a → 12 tonos que evitan los colores del semáforo), **“Ahora”** (panes activos o que cambiaron en los últimos 60 s; primeras 6 palabras de la frase) y **“Actividad”** (transiciones de dos ejes del historial: empezó a trabajar, terminó, te necesita, visto; las más nuevas primero), alimentados cada 5 s por `/api/tmux/activity`; un clic en una entrada abre los acordeones del pane, hace scroll hasta él y lo resalta. Los filtros viven sólo en `localStorage`: chips de categoría (monitor de flujo y monitor del sistema apagados por defecto), chips de proyecto (clic oculta, Alt/doble clic deja sólo ese, **mostrar todos** reinicia) y **solo lo que te necesita o está para revisar**. Los contadores de arriba son **te necesitan / para revisar / trabajando / quietos**, y el título de la pestaña cuenta `(n) Terminales` con favicon de canvas (rojo / ámbar / gris);
 - la **herramienta MCP `get_tmux_overview`**, que lee la misma foto desde `tmux.db` en sólo lectura (nunca recolecta tmux, llama al LLM ni incluye texto de pantalla).
 
 **Privacidad.** Antes de mandar nada al LLM se redactan secretos: tokens (`sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`), `Bearer`, JWT, claves privadas, líneas `KEY=` / `TOKEN=` / `SECRET=` / `PASSWORD=` y cadenas largas hex/base64. Un pane cuyo directorio coincide con el `privacy-denylist` no manda contenido y muestra "oculto por privacidad"; se respeta `hide_project_names`. La API key nunca va al config: se lee al ejecutar de un archivo (`key_file`) y una variable (`key_var`).
 
-**Estado.** Un SQLite nuevo y separado — `~/.moolmesh/tmux.db` — guarda la foto actual más el historial con retención. `events.db`, `workspace.db` y `github.db` no se tocan, y el texto de las pantallas nunca se guarda.
+**Estado.** Un SQLite nuevo y separado — `~/.moolmesh/tmux.db` — guarda la foto actual, el historial con retención, `tmux_seen` (marcas de visto, se podan a los 2 días) y `tmux_muted` (ventanas silenciadas). `POST /api/tmux/seen` y `POST /api/tmux/mute` son sólo JSON, `application/json`, con verificación de mismo origen, y sólo escriben esas dos tablas de `tmux.db`; nunca tocan tmux, `events.db`, `workspace.db`, `github.db` ni datos de proveedores. El observador no toca `events.db`, `workspace.db` ni `github.db`, y el texto de las pantallas nunca se guarda.
 
 **Apagado por defecto.** `[tmux] enabled = true` en `config.toml` enciende el observador dentro del daemon/dashboard; se acompaña de un endpoint OpenAI-compatible configurable en `[[tmux.llm_servers]]` (`name`, `url`, `model`, `key_file`, `key_var`). Los comandos:
 
 ```bash
 mool tmux status [--json]              # una línea por pane, o el documento JSON de /api/tmux
-mool tmux serve [--host H] [--port P]  # servidor sólo-tmux: /tmux, /api/tmux, /api/tmux/activity, /api/tmux/pane, /health
+mool tmux serve [--host H] [--port P]  # servidor sólo-tmux: /tmux, /api/tmux, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute
 ```
 
 `mool tmux serve` corre sin los watchers del daemon, así se puede probar la vista junto a un daemon ya corriendo. El servidor sólo-tmux escucha en localhost (`127.0.0.1`) por defecto; exponelo con `--host 0.0.0.0` solo en redes de confianza (por ejemplo una tailnet). Toda la config es opcional:
@@ -582,6 +582,7 @@ history_days = 7
 denylist_file = "~/.moolmesh/privacy-denylist.txt"
 dashboard_url = ""               # base del enlace a la sesión del agente
 ssh_options = []
+muted = []                       # claves host:sesión:ventana ocultas al LLM y al panel en vivo
 
 [[tmux.llm_servers]]
 name = "primary"
@@ -778,7 +779,7 @@ Comandos:
                          rollup, classify, portfolio, delivery, root add|list|remove
   tmux status [--json]   Una línea por pane, o el documento JSON de /api/tmux con --json
   tmux serve [--host H] [--port P]
-                         Servidor sólo-tmux: /tmux, /api/tmux, /api/tmux/activity, /api/tmux/pane, /health
+                         Servidor sólo-tmux: /tmux, /api/tmux, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute
   mcp setup [TARGET]     Configurar servidor MCP (claude-code|claude-desktop|cursor|codex|qwen|opencode|antigravity|json)
   query events           Eventos recientes como JSON
   query sessions         Sesiones activas como JSON
@@ -978,7 +979,7 @@ MoolMesh empezó con sesiones de agentes de programación, pero la visión es **
 | **Entregado** | v1.34 | Días trabajados junto a los toques en las vistas del rollup; rama activa de Qwen; los resultados de herramientas en paralelo vuelven a verse (1.34.1); una recuperación tras una caída cuenta en su propio día y `mool export` está completo (1.34.2); migraciones registradas en `hub.log` (1.34.3) (#122, #123, #127, #131, #132, #130, #136) |
 | **Entregado** | v1.35 | **Desglose por persona, opt-in** (`[team]`) en el portafolio y los digests; también se lee **Antigravity de escritorio / IDE** (#83, #77) |
 | **Entregado** | v1.36 | **Identidad de dispositivo y export de esfuerzo por dispositivo**, opt-in y denegado por defecto (`mool device`, `mool effort export`, [`docs/schema/effort.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/effort.v1.md)); el snapshot siempre nombra su zona (1.36.1) (#140, #146) |
-| **En rama / sin publicar** | — | **Observador de tmux:** panes locales/SSH de sólo lectura con semáforos, tarjetas por categoría, frases por categoría y resúmenes de ventana desde un LLM OpenAI-compatible configurable, mapeo exacto/probable de agentes, colas redactadas y panel de actividad en vivo (`/api/tmux/activity`); [`docs/TMUX.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.es.md) / [`docs/TMUX.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.md) |
+| **En rama / sin publicar** | — | **Observador de tmux:** panes locales/SSH de sólo lectura con estados de dos ejes (actividad + atención), tarjetas por categoría, frases por categoría y resúmenes de ventana desde un LLM OpenAI-compatible configurable, mapeo exacto/probable de agentes, colas redactadas y panel de actividad en vivo (`/api/tmux/activity`); [`docs/TMUX.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.es.md) / [`docs/TMUX.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.md) |
 | **Siguiente** | — | **Motor mool-ops**, un paquete complementario en su propio repo (`fmicalizzi/mool-ops`, privado hasta su primer release) que lee MoolMesh sólo por `mool snapshot export` y `mool effort export` (#84); está construido y validado con repos reales, y su primer release lo decide el owner ([Relación con mool-ops](#relación-con-mool-ops)). La división de contenedores (#30) se cerró como "no por ahora". La visibilidad de equipo a escala de organización sigue diferida a `v2.x`; el core sólo ofrece el desglose opt-in de `[team]`. |
 | **Futuro** | v2.x | Workspace Fase D (entre máquinas, opt-in); agentes autónomos; observabilidad a escala de organización |
 

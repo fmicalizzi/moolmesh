@@ -6,9 +6,9 @@ Este documento cuenta qué hace el observador de tmux de MoolMesh, con las regla
 
 ## 1. En una frase
 
-MoolMesh mira los panes de tmux de esta máquina y de hosts remotos por SSH, calcula para cada pane un estado y un color (el semáforo) y, si hay un servidor de LLM configurado, le pide una frase corta en español; guarda la foto actual y un historial en `~/.moolmesh/tmux.db`.
+MoolMesh mira los panes de tmux de esta máquina y de hosts remotos por SSH, calcula para cada pane dos ejes —actividad y atención— y de ahí su color (el semáforo de dos ejes) y, si hay un servidor de LLM configurado, le pide una frase corta en español; guarda la foto actual y un historial en `~/.moolmesh/tmux.db`.
 
-Lo que **no** hace: nunca escribe en tmux. Sólo usa dos comandos de lectura, `list-panes` y `capture-pane`; no manda teclas, no crea ni mata sesiones, ventanas o panes. El texto crudo de las pantallas tampoco se guarda en disco.
+Lo que **no** hace: nunca escribe en tmux. Sólo lee de tmux con `list-panes`, `list-clients` y `capture-pane`; no manda teclas, no crea ni mata sesiones, ventanas o panes. El texto crudo de las pantallas tampoco se guarda en disco. Las únicas escrituras son estado propio de MoolMesh en `tmux.db` (visto y silenciado); la superficie de escritura nunca toca tmux, `events.db` ni datos de proveedores.
 
 Fuente: `hub/tmux/__init__.py` (docstring del paquete), `hub/tmux/collector.py` (docstring del módulo, `collect_local`, `collect_remote`), `hub/tmux/store.py` (docstring del módulo).
 
@@ -22,7 +22,7 @@ Se ejecuta:
 tmux list-panes -a -F '<formato>'
 ```
 
-`-a` pide todos los panes de todas las sesiones. El formato tiene **17 campos** separados por tabulaciones. En este orden:
+`-a` pide todos los panes de todas las sesiones. El formato tiene **19 campos** separados por tabulaciones. En este orden:
 
 1. `session_name` — nombre de la sesión de tmux.
 2. `window_index` — número de la ventana dentro de la sesión.
@@ -40,9 +40,21 @@ tmux list-panes -a -F '<formato>'
 14. `window_activity` — momento de la última actividad de la ventana, en segundos desde el 1/1/1970 (epoch).
 15. `pane_width` — ancho del pane en columnas.
 16. `pane_height` — alto del pane en filas.
-17. `pane_title` — título del pane.
+17. `window_active` — `1` si la ventana del pane es la ventana activa de su sesión, `0` si no.
+18. `session_attached` — cantidad de clientes adjuntos a la sesión del pane.
+19. `pane_title` — título del pane.
 
-La línea se parte con un máximo de **16 separadores**, así el título (que puede tener tabulaciones) se queda entero como último campo. También se aceptan filas con el formato viejo de 15 campos (sin `pane_top` ni `pane_left`): en ese caso las dos posiciones quedan en 0. Una línea que no tenga 17 ni 15 campos, o que no se pueda convertir a número, se salta con un aviso en el log; las demás siguen.
+La línea se parte con un máximo de **18 separadores**, así el título (que puede tener tabulaciones) se queda entero como último campo. También se aceptan filas del formato anterior de **17 campos** (sin `window_active` ni `session_attached`: quedan `False` y `0`) y del formato viejo de **15 campos** (sin `pane_top`, `pane_left`, `window_active` ni `session_attached`: las posiciones quedan en 0 y los dos últimos en `False`/`0`). Una línea que no tenga 19, 17 ni 15 campos, o que no se pueda convertir a número, se salta con un aviso en el log; las demás siguen.
+
+### La lista de clientes: `list-clients`
+
+Para saber si hay alguien mirando una sesión, en local se ejecuta:
+
+```
+tmux list-clients -F '#{client_session}	#{client_activity}'
+```
+
+Cada línea trae el nombre de la sesión y el momento de última actividad de ese cliente (epoch), separados por una tabulación. `parse_client_activity` se queda con el valor más alto por sesión. Si el comando falla o no hay clientes, el resultado es vacío y el barrido sigue. Ese valor se guarda en memoria como `client_activity` del pane (no tiene columna en la base) y se usa junto con `pane_active`, `window_active` y `session_attached` para marcar "visto" automáticamente (sección 5). En remoto va dentro del único `ssh`, al final, después de la marca `@@MOOL-CLIENTS@@` y con `2>/dev/null || true`.
 
 ### La captura de cada pane: `capture-pane`
 
@@ -169,7 +181,7 @@ La base es un archivo SQLite (una base de datos en un solo archivo) separado: `~
 
 - `key`: el pane.
 - `text`: la frase en español.
-- `light`: el color que propuso el LLM (puede ser nulo).
+- `light`: columna heredada del semáforo por LLM; las frases nuevas la guardan nula porque el LLM ya no propone color (sección 5).
 - `reason`: el motivo que propuso el LLM.
 - `generated_at`: cuándo se generó (epoch).
 - `server`: nombre del servidor LLM que respondió.
@@ -197,12 +209,26 @@ La base es un archivo SQLite (una base de datos en un solo archivo) separado: `~
 
 Se agrega una fila a `history` cuando un pane aparece por primera vez o cuando su `state` o su `light` cambian respecto del guardado anterior de ese host. No se guarda una fila por cada barrido si nada cambió.
 
+**`tmux_seen`** — marcas de "visto" por pane y por finalización:
+
+- `pane_key`: el pane (`<host>/<pane_id>`).
+- `finished_at`: el momento de finalización de la actividad que se marcó como vista (epoch). La clave primaria es `(pane_key, finished_at)`: cada finalización distinta tiene su propia marca.
+- `seen_at`: cuándo se marcó como visto (epoch).
+- `source`: cómo se marcó: `tmux` (automático por actividad de un cliente) o `web` (botón manual de la página).
+
+**`tmux_muted`** — ventanas silenciadas desde la página:
+
+- `key`: clave de la ventana (`<host>:<sesión>:<nombre de ventana>`, la misma `mute_key` de la API).
+- `muted_at`: cuándo se silenció (epoch).
+
+Las dos tablas nuevas son estado propio de MoolMesh: sólo viven en `tmux.db`. No son texto de pantalla, no se tocan desde tmux y no se relacionan con `events.db`, `workspace.db` ni `github.db`. `tmux_seen` y `tmux_muted` tampoco se modifican al leer datos de proveedores.
+
 ### Retención y permisos
 
-- Sólo se poda el historial: `prune(days, now)` borra de `history` las filas con `ts` anterior a `now - days * 86400` (86400 segundos por día). `history_days` es **7** por defecto. No se borran las otras tablas con esta poda.
+- `prune(days, now)` borra de `history` las filas con `ts` anterior a `now - days * 86400` (86400 segundos por día). `history_days` es **7** por defecto. En la misma llamada, `prune_seen(now)` borra de `tmux_seen` las filas con `seen_at` anterior a `now - 2 * 86400` (dos días). `tmux_muted` no se poda: una ventana silenciada sigue silenciada hasta que se reactive o se borre su fila.
 - La poda se intenta como mucho una vez por hora (cuando pasaron **3600 segundos** desde la última), desde el hilo que refresca las frases.
 - El archivo de la base se deja con permisos `0600`: sólo su dueño puede leerlo o escribirlo. Si no se puede cambiar el permiso, se registra un aviso.
-- Al guardar un barrido, se actualizan `hosts` y `panes`, y se borran de `panes` los panes de ese host que ya no aparecen. Las frases y resúmenes se guardan cuando se generan.
+- Al guardar un barrido, se actualizan `hosts` y `panes`, y se borran de `panes` los panes de ese host que ya no aparecen. Las frases y resúmenes se guardan cuando se generan; las marcas de visto y silenciado se guardan cuando ocurren (automática o manualmente).
 
 ### Lo que nunca se guarda
 
@@ -211,7 +237,7 @@ Se agrega una fila a `history` cuando un pane aparece por primera vez o cuando s
 - La clave de la API del LLM no se guarda en `tmux.db` ni en `config.toml`: se lee al vuelo desde `key_file` y `key_var` (ver sección 7).
 - Sí se guardan metadatos como la ruta (`path`), el título (`title`), el comando (`command`), el nombre de proyecto (`project`) y la categoría (`category`); no son "texto de pantalla".
 
-Fuente: `hub/tmux/store.py` (`_SCHEMA`, `TmuxStore.__init__`, `save_sweep`, `save_phrase`, `clear_llm_category`, `save_summary`, `load_views`, `prune`), `hub/tmux/model.py` (`PaneRaw`, `Phrase`, `AgentLink`), `hub/tmux/service.py` (`TmuxService._phrases_loop`, `TmuxService.refresh_phrases`, `TmuxService._apply_categories`), `hub/tmux/context.py` (`tail_lines`), `hub/tmux/collector.py` (`descendant_procs`).
+Fuente: `hub/tmux/store.py` (`_SCHEMA`, `TmuxStore.__init__`, `save_sweep`, `save_phrase`, `clear_llm_category`, `save_summary`, `load_views`, `mark_seen`, `load_seen`, `prune_seen`, `set_muted`, `load_muted`, `prune`), `hub/tmux/model.py` (`PaneRaw`, `Phrase`, `AgentLink`), `hub/tmux/service.py` (`TmuxService._phrases_loop`, `TmuxService.refresh_phrases`, `TmuxService._apply_categories`), `hub/tmux/context.py` (`tail_lines`), `hub/tmux/collector.py` (`descendant_procs`).
 
 ## 4. Los estados de un pane
 
@@ -272,56 +298,99 @@ Fuente: `hub/tmux/category.py` (`categorize`, `_fold`, `_base`, `_is_server`, `_
 
 ## 5. El semáforo, regla por regla
 
-Las reglas se evalúan en el orden de la tabla: la primera fila que coincide gana. Los umbrales se muestran en minutos (y en segundos entre paréntesis).
+El semáforo del Modelo B tiene **dos ejes independientes** por pane: **actividad** (`trabajando`, `quieto`, `muerto`) y **atención** (`te_necesita`, `para_revisar`, `nada`). El color que se ve es una combinación de ambos; la atención roja manda sobre cualquier actividad. El LLM ya no propone color: sólo aporta la frase, el detalle y la corrección de categoría, y el color lo fijan la atención y la actividad con histéresis.
 
-| Prioridad | Condición | Estado | Color | Motivo |
-|---|---|---|---|---|
-| 1 | `pane_dead` = 1 | MUERTO | rojo | `proceso terminado` |
-| 2 | Alguna de las últimas 15 líneas no vacías coincide con el patrón de espera | ESPERA | rojo | `pide permiso` |
-| 3 | El comando es un shell y alguna de las últimas 6 líneas no vacías coincide con el patrón de error | ERROR | rojo | `error al final` |
-| 4 | Alguna de las últimas 15 líneas no vacías coincide con el patrón de actividad y `now - changed_at < 10 min` (600 s) | ACTIVO | verde | `trabajando` |
-| 5 | Igual a la fila 4, pero `now - changed_at >= 10 min` (600 s) | TRABADO | rojo | `sin cambios hace N min` |
-| 6 | El comando es de agente y `now - changed_at < 120 min` (7200 s) | QUIETO | ámbar (`ambar`) | `terminó, espera instrucción` |
-| 7 | El comando no es shell (ni agente) y `now - changed_at >= 10 min` (600 s) | QUIETO | ámbar (`ambar`) | `sin salida hace N min` |
-| 8 | El comando no es shell (ni agente) y `now - changed_at < 10 min` (600 s) | QUIETO | verde | `trabajando` |
-| 9 | Ninguna de las anteriores (incluye shell sin señal y comando de agente con 120 min o más) | QUIETO | gris | (sin motivo) |
+**Actividad.** Las señales se evalúan en este orden de autoridad:
 
-Los patrones de las filas 2, 3 y 4 son los de la sección 4. Las filas 4 y 5 son el mismo detector según el umbral; las filas 7 y 8 también. En un pane privado se agrega el motivo `oculto por privacidad`, pero no cambia la fila elegida.
+1. **Muerto:** si `pane_dead` = 1, la actividad es `muerto` y no trabaja.
+2. **Claude exacto inactivo:** si el pane está mapeado a Claude con confianza `exacto` y el estado de la sesión de Claude es `idle`, no trabaja (actividad `quieto`, salvo que esté muerto).
+3. **Claude exacto ocupado:** si el estado de la sesión de Claude es `busy` o `shell`, trabaja (`trabajando`).
+4. **Resto:** trabaja si hubo una señal de actividad reciente. El instante de última actividad (`last_activity_at`) se actualiza con: un cambio de huella de la pantalla; un evento nuevo del agente mapeado (su `last_event_at` más nuevo que el anterior, acotado a `now`); una señal de trabajo en pantalla (`esc to interrupt`, estado `ACTIVO` o `TRABADO`); o el estado `busy`/`shell` de Claude. Si no está muerto ni Claude inactivo, trabaja mientras `now - last_activity_at < green_exit`; si nunca hubo señal, queda `quieto`.
 
-### Cómo se combina con el color que propone el LLM
+En el primer barrido de un pane se inicializa el reloj de progreso (`last_progress_at = now`), pero `last_activity_at` queda nulo hasta que aparezca la primera señal. Además se sigue el fin de la última tanda de trabajo: cuando el pane deja de trabajar (y no hay error activo) se guarda `finished_at = now`; si vuelve a trabajar, `finished_at` se borra salvo que haya un error en curso.
 
-El LLM devuelve un color en `semaforo`. La función `merge_light(programmatic, llm)` hace:
+**Atención.** Se evalúa en este orden; la primera condición que coincide gana:
 
-- Si el color programático es `rojo`, devuelve `rojo` siempre: el rojo programático no se apaga nunca.
-- Si el LLM propuso uno de los cuatro colores válidos (`rojo`, `ambar`, `verde`, `gris`), devuelve el del LLM (puede subir o bajar el nivel, salvo el rojo programático).
-- Si el LLM no propuso un color válido (o no hay frase), devuelve el programático; si tampoco es válido, `gris`.
+| Prioridad | Condición | Atención | Motivo |
+|---|---|---|---|
+| 1 | `pane_dead` = 1 | `te_necesita` | `te necesita: proceso terminado` |
+| 2 | El estado del pane es `ESPERA` (pide permiso o pregunta) | `te_necesita` | `te necesita: pide permiso` |
+| 3 | `TRABADO`: la señal de trabajo sigue en pantalla, no es Claude inactivo/ocupado, y pasó `stuck` sin progreso | `te_necesita` | `te necesita: trabado` |
+| 4 | Error al final (`estado ERROR`) y pasó menos de `error_red` desde que empezó el error | `te_necesita` | `te necesita: error al final` |
+| 5 | Terminó (`finished_at` no nulo), no está visto, y corresponde revisarlo: es un error en curso o la categoría es `agente` o `shell_ejecutando`, y pasó menos de `review_expires` (8 h) | `para_revisar` | `para revisar: terminó hace N min` (minutos enteros) |
+| 6 | Ninguna de las anteriores | `nada` | — |
 
-La propiedad `PaneView.light` agrega una condición: el color del LLM **sólo vale para la pantalla exacta que describió**. Un hash es una huella digital del contenido; se calcula con SHA-1 (un resumen del texto de la pantalla). La frase guarda en `content_hash` el hash de la pantalla con la que se armó. `PaneView.light` usa el color del LLM sólo si la frase existe, su `content_hash` no está vacío y coincide exactamente con el `content_hash` de las señales actuales. Si la pantalla cambió, el color de la frase vieja se ignora y manda el programático hasta que llegue una frase nueva.
+El motivo que se muestra siempre en palabras: si ninguna condición de atención dejó motivo, es `trabajando` cuando la actividad es `trabajando` y `quieto` en cualquier otro caso. En un pane privado el motivo de la pantalla se reemplaza por `oculto por privacidad`.
+
+**Error al final.** El error empieza cuando el estado del pane es `ERROR`; `error_since` se fija la primera vez y `finished_at` también. Mientras `now - error_since < error_red`, la atención es `te_necesita` por error. El error se limpia cuando el pane vuelve a trabajar o cuando cambia la huella de la pantalla (si vuelve a trabajar, también se borra `finished_at`). Si el error queda como origen de una finalización, la revisión posterior entra por la regla 5 aunque la categoría no sea agente ni shell.
+
+**Visto automático y manual.** "Visto" despeja el ámbar de `para_revisar` al instante. Se considera visto un pane cuando:
+
+- **Automático (`source = tmux`):** hay una finalización `finished_at`, el pane está activo (`pane_active` y `window_active`), la sesión tiene clientes adjuntos (`session_attached > 0`) y la última actividad de un cliente (`client_activity`, de `list-clients`) es posterior a `finished_at`. En ese momento se guarda la marca `(pane_key, finished_at)` en `tmux_seen` y se registra como vista.
+- **Manual (`source = web`):** desde la página se pulsa "marcar visto" en el popover (o "marcar todo visto" en la ventana), que llama a `POST /api/tmux/seen`. El servicio marca el `finished_at` actual de cada pane indicado; si un pane no tiene finalización o ya estaba visto, no se marca. La marca se guarda en `tmux_seen` y el ámbar se limpia inmediatamente.
+
+Una marca de `tmux_seen` sólo vale para la finalización con ese `finished_at` (se compara con tolerancia de 1e-6); si el pane termina otra vez más tarde, la marca vieja no lo cubre. Las marcas se podan a los dos días; las ventanas silenciadas no afectan el visto.
+
+**Color combinado.** El color deseado (`desired`) se decide así, en orden:
+
+1. Atención `te_necesita` → `rojo`.
+2. Si no, actividad `trabajando` → `verde`.
+3. Si no, atención `para_revisar` → `ámbar` (`ambar`).
+4. Si no → `gris`.
+
+**Histéresis.** El color mostrado puede no ser el deseado de inmediato:
+
+- En el primer barrido de un pane, el mostrado es el deseado.
+- Un cambio deseado a `rojo` o `verde` se aplica al instante.
+- Un cambio deseado a `ámbar` o `gris` (desde otro color) espera: se anota como pendiente y se aplica sólo si se mantiene durante `color_entry` segundos; si el deseado cambia antes, el pendiente se reinicia.
+- Un "visto" manual que deja el color deseado en `gris` (`seen_current` verdadero con deseado `gris`) se aplica al instante, sin esperar la histéresis.
+- Si el deseado vuelve a coincidir con el mostrado, se cancela cualquier pendiente.
+
+**Parámetros en barridos con piso.** El tracker se arma una vez en el servicio con `Params.for_sweep(s)`, donde `s` es `[tmux] local_interval` (por defecto **5 s**). Los umbrales tienen piso y crecen con el intervalo del barrido:
+
+| Parámetro | Fórmula | Valor con `s = 5` (por defecto) | Qué controla |
+|---|---|---|---|
+| `sweep_s` | `s` | 5 s | Intervalo usado como referencia |
+| `green_exit` | `max(24 * s, 120)` | 120 s (2 min) | Cuánto dura `trabajando` desde la última señal de actividad |
+| `color_entry` | `max(2 * s, 10)` | 10 s | Histéresis para entrar/salir de `ámbar` o `gris` |
+| `stuck` | `max(120 * s, 600)` | 600 s (10 min) | Sin progreso antes de `te_necesita: trabado` |
+| `error_red` | `max(120 * s, 600)` | 600 s (10 min) | Cuánto dura `te_necesita: error al final` |
+| `review_expires` | `8 * 3600` | 28 800 s (8 h) | Cuánto dura un `para_revisar` sin marcar visto |
 
 ### El color de la ventana y los contadores
 
-- En el documento de `/api/tmux`, el color de cada ventana es el **peor** de los colores de sus panes. El orden de severidad es: rojo (0), ámbar (`ambar`, 1), verde (2), gris (3); `worst` toma el mínimo. Si una ventana no tuviera panes, el resultado es `gris`.
-- Los contadores `counts` del documento arrancan en cero para los cuatro colores y suman uno por cada pane según su color final (`PaneView.light`). Las claves son `rojo`, `ambar`, `verde` y `gris`. La salida de texto de `mool tmux status` calcula los mismos contadores. En la herramienta MCP con `only_attention=true`, los contadores se recalculan sólo con los panes rojo y ámbar que quedan.
+- En `/api/tmux`, el color de actividad de una ventana (`activity`, y su alias `light`) es `verde` si algún pane está `trabajando`, si no `ámbar` si algún pane está `para_revisar`, si no `gris`. No es el viejo "peor color": la atención va aparte en `needs` (panes con `te_necesita`) y `review` (panes con `para_revisar`). `dots` es la lista de colores combinados de los panes en orden de índice.
+- `counts` trae los contadores del Modelo B —`te_necesita`, `para_revisar`, `trabajando`, `quietos`— y además conserva los viejos `rojo`, `ambar`, `verde`, `gris` por compatibilidad. `quietos` suma actividad `quieto` y `muerto`.
+- `mool tmux status` imprime por ventana la actividad y los distintivos `🔴 needs` / `🟡 review`, y por pane los dos ejes; al final imprime los cuatro contadores del Modelo B.
+- En la herramienta MCP con `only_attention=true`, se quedan sólo los panes de color `rojo` o `ámbar`, se podan ventanas y sesiones vacías y se recalculan los contadores de color de los panes restantes.
 
-Fuente: `hub/tmux/signals.py` (`SignalTracker._evaluate`, `SignalTracker.update`), `hub/tmux/model.py` (`merge_light`, `severity`, `worst`, `PaneView.light`, `api_document`), `hub/tmux/service.py` (`TmuxService._llm_job`, `TmuxService.document`), `hub/cli.py` (`cmd_tmux_status`), `hub/mcp_server.py` (`_get_tmux_overview`).
+Fuente: `hub/tmux/attention.py` (`Params.for_sweep`, `AttentionTracker.update`, `AttentionTracker._shown_light`, `_finished_matches`), `hub/tmux/service.py` (`TmuxService._update_attention_locked`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`, `TmuxService._apply_sweep`), `hub/tmux/model.py` (`api_document`, `PaneView.light`), `hub/tmux/store.py` (`tmux_seen`, `tmux_muted`, `mark_seen`, `load_seen`, `set_muted`, `load_muted`), `hub/tmux/collector.py` (`parse_client_activity`), `hub/cli.py` (`cmd_tmux_status`), `hub/mcp_server.py` (`_get_tmux_overview`).
 
 ## 6. "Cambió hace X"
 
-En cada barrido, `SignalTracker.update` calcula para cada pane una huella (hash) con **SHA-1** sobre el texto completo de la captura ya normalizada (`raw.content`: sin colores ni sugerencia gris): el resultado es un texto corto que cambia si cambia cualquier carácter de la pantalla capturada. Ese valor se guarda como `content_hash`.
+En cada barrido, `fingerprint` calcula para cada pane una huella con **SHA-1** sobre la captura ya normalizada (sin colores ni sugerencia gris), después de pasar por `_normalized_screen`, que ignora el ruido que cambia solo:
 
-Para cada pane (`<host>/<pane_id>`) se recuerda el último hash y el último momento de cambio (`changed_at`):
+- quita el carácter de spinner al principio de una línea (deja la sangría);
+- reemplaza los relojes (`HH:MM` o `HH:MM:SS`) por `<time>`;
+- reemplaza los contadores de tokens (`123 tokens`, `1.2k tokens`) y los contadores con flecha (`↓ 123`) por `<tokens>`;
+- reemplaza las duraciones (`12s`, `1m 30s`, `2h`) por `<dur>`;
+- reemplaza los porcentajes (`34%`) por `<pct>`.
 
-- **Primera vez que se ve el pane** (no estaba en el barrido anterior, o el proceso arrancó): `changed_at` se toma de `window_activity` de tmux (el momento de última actividad de la ventana); si ese valor es 0 o no existe, se usa `now`.
-- **El hash cambió** respecto del barrido anterior: `changed_at = now`.
-- **El hash es igual**: se conserva el `changed_at` anterior.
+El resultado (hexadecimal de SHA-1) se guarda como `content_hash`.
 
-Si un pane desaparece en un barrido, se olvida: si vuelve a aparecer, se trata como primera vez. La API expone `changed_ago_s` como los segundos enteros desde `changed_at` hasta `now` (nunca negativo; si `changed_at` es 0, queda nulo). En la vista se muestra como "cambió hace X".
+Para cada pane (`<host>/<pane_id>`) se recuerda la última huella y el último momento de cambio (`changed_at`):
 
-**Por qué un reloj o un spinner reinician el contador:** el hash se calcula sobre todo el texto capturado de las últimas `capture_lines` líneas (por defecto 300), antes de limpiar bordes o redactar (solo sin colores ni sugerencia gris). Si en pantalla hay un reloj que avanza o un spinner que gira, cada barrido captura un carácter distinto y el hash cambia; por lo tanto `changed_at` se pone en `now` una y otra vez. Eso reinicia los umbrales de 10 minutos (TRABADO o "sin salida") y hace que el pane vuelva a pedir frase cuando pasa el intervalo de su color (sección 9).
+- **Primera vez que se ve el pane** (no estaba en el barrido anterior, o el proceso arrancó): `changed_at = 0`, así que `changed_ago_s` queda **nulo** (desconocido). No se toma de `window_activity`.
+- **La huella cambió** respecto del barrido anterior: `changed_at = now`.
+- **La huella es igual**: se conserva el `changed_at` anterior.
+
+Si un pane desaparece en un barrido, se olvida: si vuelve a aparecer, se trata como primera vez. La API expone `changed_ago_s` como los segundos enteros desde `changed_at` hasta `now` (nunca negativo; si `changed_at` es 0, queda nulo). En la vista se muestra como "cambió hace X" o "—" si es la primera vez.
+
+**Por qué un reloj o un spinner ya no reinician el contador:** la huella se calcula sobre la captura normalizada, y `_normalized_screen` tapa spinners, relojes, contadores, duraciones y porcentajes antes del SHA-1; esas variaciones ya no cambian el hash ni reinician `changed_at` ni los umbrales de la sección 5. Cualquier otro cambio de texto sí lo hace.
 
 **Última actividad de una ventana:** en `api_document`, para cada ventana se miran los panes con `changed_ago_s` no nulo y se elige el de menor `changed_ago_s` (el cambio más reciente). Se publica como `last_activity`: `{key, command, changed_ago_s, phrase}`, con la frase de ese pane. Si ningún pane tiene `changed_ago_s`, queda en `null`.
 
-Fuente: `hub/tmux/signals.py` (`SignalTracker.update`), `hub/tmux/model.py` (`_age`, `api_document`), `hub/tmux/service.py` (`TmuxService._apply_sweep`).
+Fuente: `hub/tmux/signals.py` (`_normalized_screen`, `fingerprint`, `SignalTracker.update`), `hub/tmux/model.py` (`_age`, `api_document`), `hub/tmux/service.py` (`TmuxService._apply_sweep`).
 
 ## 7. Cómo se arma el texto que va a Qwen
 
@@ -393,10 +462,12 @@ Fuente: `hub/tmux/context.py` (`clean`, `build`, `tail_lines`, `AGENT_SECTION`),
 
 ## 8. El prompt literal
 
+Los prompts y las plantillas de mensaje de usuario de abajo son literales y quedan en español: son el texto exacto que se manda a Qwen. El prompt ya no pide `semaforo`: el LLM no propone color.
+
 ### Prompt de sistema de la frase por pane
 
 ```text
-Recibís la pantalla de un pane de tmux. Respondé SOLO un objeto JSON con la forma {"frase": "...", "detalle": "...", "semaforo": "verde|ambar|rojo|gris", "motivo": "...", "categoria": "..."}, sin texto adicional ni bloque de código. La frase y el detalle van en español; respetá el formato y el tope de caracteres de la pista. La frase dice el dato concreto más importante del momento, nunca una frase genérica como "monitorea el sistema". El detalle resume los datos concretos que se ven: números, nombres de tests, último comando. No copies secretos, claves, tokens ni rutas largas. Usá semaforo "rojo" si necesita al usuario (permiso, pregunta o error), "ambar" si terminó y espera instrucción, "verde" si trabaja normalmente y "gris" si está inactivo. El campo opcional "categoria" es tu corrección de la categoría programática si la ves mal; debe ser una de: agente, monitor_sistema, monitor_flujo, servidor, shell_ejecutando, shell_inactiva, editor, ssh, otro; omitilo si está bien. Ejemplos: "CPU 34% · carga 2.1 · RAM 18/31G · 61°C · top: python", "4 roles: 1 activo, 3 quietos", "claude completó 3 pasos y espera permiso".
+Recibís la pantalla de un pane de tmux. Respondé SOLO un objeto JSON con la forma {"frase": "...", "detalle": "...", "categoria": "..."}, sin texto adicional ni bloque de código. La frase y el detalle van en español; respetá el formato y el tope de caracteres de la pista. La frase dice el dato concreto más importante del momento, nunca una frase genérica como "monitorea el sistema". El detalle resume los datos concretos que se ven: números, nombres de tests, último comando. No copies secretos, claves, tokens ni rutas largas. El campo opcional "categoria" es tu corrección de la categoría programática si la ves mal; debe ser una de: agente, monitor_sistema, monitor_flujo, servidor, shell_ejecutando, shell_inactiva, editor, ssh, otro; omitilo si está bien. Ejemplos: "CPU 34% · carga 2.1 · RAM 18/31G · 61°C · top: python", "4 roles: 1 activo, 3 quietos", "claude completó 3 pasos y espera permiso".
 ```
 
 ### Prompt de sistema del resumen por ventana
@@ -439,15 +510,15 @@ El `<resumen>` se arma exactamente así (con coma y espacio entre motivos):
 categoría=<category> comando=<command> estado=<state> luz=<light> motivos=<motivos separados por ", "> ubicación=<location>
 ```
 
-El `<contexto>` es lo que devuelve `context.build` (sección 7).
+`<light>` es el color combinado del tracker de atención (sección 5). El `<contexto>` es lo que devuelve `context.build` (sección 7).
 
 Validación de la respuesta de la frase:
 
 - Se hacen hasta **2 intentos** (`range(2)`): si la respuesta no sirve, se vuelve a pedir.
 - Se busca el primer objeto JSON válido: se prueba desde cada aparición de `{` con el decodificador JSON de Python y se acepta el primero que sea un objeto (un `dict`, datos con llaves). Si no hay ninguno, el intento es inválido.
-- Del objeto se exige: `semaforo` igual a uno de `rojo`, `ambar`, `verde`, `gris` (antes de comparar se pasa a minúsculas, se quitan espacios y se aceptan variantes: `ámbar`, `amarillo`, `amarilla`, `amber`, `yellow` → `ambar`; `grey`/`gray` → `gris`; `red` → `rojo`; `green` → `verde`); y `frase` de tipo texto, no vacía después de quitar espacios. Si falta o no cumple, el intento es inválido.
-- `motivo` es opcional (por defecto `""`); si no es texto, se convierte a texto; se le quitan espacios al costado.
-- `detalle` es opcional (por defecto `""`): datos concretos para el detalle del pane; se corta a **300 caracteres**.
+- Del objeto se exige **`frase`**: de tipo texto y no vacía después de quitar espacios. Si falta o no cumple, el intento es inválido. Ya no se exige `semaforo` ni ningún otro campo.
+- `motivo` es opcional (el prompt ya no lo pide; queda por compatibilidad, por defecto `""`); si no es texto, se convierte a texto; se le quitan espacios al costado. No se usa para el color ni para el motivo visible del pane.
+- `detalle` es opcional (por defecto `""`): datos concretos para el detalle del pane; si no es texto se convierte; se corta a **300 caracteres**.
 - `categoria` es opcional: si es texto, se pasa a minúsculas y se le quitan espacios; sólo se acepta si es una de las nueve categorías válidas (si no, queda vacía). Es la corrección programática que se guarda en `llm_category` (sección 4).
 - La frase se **corta** al tope de su categoría (tabla de arriba, entre 60 y 120 caracteres); no se rechaza una frase más larga, se recorta.
 - **La salida también se redacta**: frase, detalle y motivo pasan por `redact()` antes de guardarse, por si el modelo copió un secreto.
@@ -467,13 +538,13 @@ Validación del resumen:
 
 - Se parte la respuesta en líneas, se quitan espacios y líneas vacías, y se descartan las que empiezan con bloque de código (tres comillas invertidas).
 - Se toma la primera línea; si empieza con `- ` o `* `, se le quita ese prefijo.
-- Se corta a los primeros **120 caracteres**.
+- Se corta a los primeros **120 caracteres** y se redacta.
 - Si queda vacía, devuelve error `respuesta inválida del LLM` (no hay reintento para el resumen).
 - No se pide JSON para el resumen; el pedido es una línea de texto.
 
 El cliente LLM manda siempre `max_tokens` **200** (valor por defecto de `complete`), `temperature` **0.2**, `stream` en `false` y `chat_template_kwargs: {"enable_thinking": false}`. El endpoint es la URL del servidor sin `/` final seguida de `/chat/completions`.
 
-Fuente: `hub/tmux/llm.py` (`SYSTEM_PANE`, `SYSTEM_SUMMARY`, `CATEGORY_LIMITS`, `KIND_HINTS`, `_normal_light`, `_llm_category`, `phrase_for_pane`, `_first_json_object`, `_validated_phrase`, `_one_line`, `summary_for_window`, `QwenClient.complete`), `hub/tmux/service.py` (`TmuxService._llm_job`, `TmuxService._summarize`, `TmuxService.refresh_phrases`).
+Fuente: `hub/tmux/llm.py` (`SYSTEM_PANE`, `SYSTEM_SUMMARY`, `CATEGORY_LIMITS`, `KIND_HINTS`, `_llm_category`, `phrase_for_pane`, `_first_json_object`, `_validated_phrase`, `_one_line`, `summary_for_window`, `QwenClient.complete`), `hub/tmux/service.py` (`TmuxService._llm_job`, `TmuxService._summarize`, `TmuxService.refresh_phrases`).
 
 ## 9. El escalonado de pedidos a Qwen
 
@@ -492,11 +563,11 @@ Los servidores salen de `[[tmux.llm_servers]]`, en el orden de la configuración
 El hilo de frases corre cada **5.0 segundos** (espera fija entre vueltas). En cada vuelta:
 
 - Si no hay servidores LLM configurados, no hace nada (y tampoco genera resúmenes).
-- Arma la lista de candidatos con todos los panes que tienen señales. Para cada uno guarda: `key`, el color programático (`sig.light`), su `content_hash`, la última frase guardada (si hay) y si es "rojo nuevo" (`sig.light == rojo` y no hay frase previa o la frase previa no tenía `light == rojo`).
+- Arma la lista de candidatos con todos los panes que tienen señales. Para cada uno guarda: `key`, su color actual (`sig.light`, ya combinado por el tracker de atención de la sección 5), su `content_hash`, la última frase guardada (si hay) y si es "rojo nuevo" (`sig.light == rojo` y no hay frase previa o la frase previa no tenía `light == rojo`).
 - `Scheduler.due` decide si toca pedir:
   - si no hay frase previa: **sí** (siempre);
   - si el `content_hash` de la frase previa es igual al actual: **no** (nunca se vuelve a pedir la misma pantalla);
-  - si el hash cambió: **sí**, sólo si pasó el intervalo mínimo desde `generated_at` de la última frase, según el color programático actual:
+  - si el hash cambió: **sí**, sólo si pasó el intervalo mínimo desde `generated_at` de la última frase, según el color combinado actual:
 
 | Color actual | Intervalo mínimo |
 |---|---|
@@ -506,22 +577,22 @@ El hilo de frases corre cada **5.0 segundos** (espera fija entre vueltas). En ca
 | gris | **300 segundos** (5 minutos) |
 
 - Orden de prioridad del plan: primero los rojos nuevos (prioridad 0), después cualquier pane que no sea gris (prioridad 1), después los grises (prioridad 2). Dentro de la misma prioridad, primero la frase más vieja (`generated_at` menor; una frase inexistente cuenta como 0 y va antes).
-- Antes de ejecutar se filtra la lista: si un pane tiene un reintento anotado para más adelante, no se incluye. La cantidad de panes que quedan en el plan se publica como `queue` en el estado del LLM.
-- **Cuándo no se vuelve a pedir**: cuando no cambió el `content_hash`; cuando todavía no pasó el intervalo de su color; cuando está en espera de reintento por una falla reciente; cuando es un pane privado (se resuelve localmente con la frase programática de privacidad de la sección 7, sin armar contexto) o cuando es un `shell_inactiva` (se resuelve localmente con `shell · <ubicación>`, también sin LLM).
+- Antes de ejecutar se filtra la lista: si un pane tiene un reintento anotado para más adelante, no se incluye; y si su ventana está silenciada, tampoco. Las ventanas silenciadas son las claves de `[tmux] muted` más las de `tmux_muted` (sección 11); sus panes **nunca** llegan al LLM, ni para la frase ni para el resumen de ventana. La cantidad de panes que quedan en el plan se publica como `queue` en el estado del LLM.
+- **Cuándo no se vuelve a pedir al LLM**: cuando la ventana está silenciada; cuando no cambió el `content_hash`; cuando todavía no pasó el intervalo de su color; cuando está en espera de reintento por una falla reciente; cuando es un pane privado (se resuelve localmente con la frase programática de privacidad de la sección 7, sin armar contexto) o cuando es un `shell_inactiva` (se resuelve localmente con `shell · <ubicación>`, también sin LLM).
 
 ### Cómo se ejecuta cada pedido y qué pasa si falla
 
 - Cada candidato es un trabajo en su propio hilo. Antes de ejecutarlo se duerme un tiempo aleatorio entre 0 y **2.0 segundos** (jitter, para no salir todos juntos).
-- Para un pane no privado que no sea `shell_inactiva`: si es local y tiene agente mapeado se leen sus últimos mensajes; se arma el contexto (sección 7) y el resumen de señales; se llama a `phrase_for_pane`; al resultado se le pone `content_hash` igual al hash de las señales de ese momento. El texto de la frase se corta al tope de su categoría (sección 8) y su categoría corregida se guarda según la sección 4.
+- Para un pane no privado que no sea `shell_inactiva`: si es local y tiene agente mapeado se leen sus últimos mensajes; se arma el contexto (sección 7) y el resumen de señales; se llama a `phrase_for_pane`; al resultado se le pone `content_hash` igual al hash de las señales de ese momento. El texto de la frase se corta al tope de su categoría (sección 8) y su categoría corregida se guarda según la sección 4. El color del pane no viene del LLM.
 - Excepciones: si el planificador atrapa `LLMUnavailable`, arma una frase vacía con ese error; si atrapa cualquier otra excepción, registra el error en el log y arma una frase vacía con el texto de la excepción. Si lo que devuelve no es una frase, la reemplaza por error `respuesta inválida del LLM`.
 - Con los resultados:
   - Si la frase viene con `error` y sin texto, se anota un reintento para ese pane a partir de `now + 60.0` segundos (`RETRY_AFTER`, fijo en el código). Si no, se limpia ese reintento.
-  - Si la frase viene con error y sin texto pero había una frase anterior, se **conserva** la anterior (su texto, color, motivo, antigüedad, servidor y hash) y sólo se le guarda el `error` nuevo.
+  - Si la frase viene con error y sin texto pero había una frase anterior, se **conserva** la anterior (su texto, motivo, antigüedad, servidor y hash) y sólo se le guarda el `error` nuevo.
   - Se guarda la frase en `phrases` y en memoria.
 
 ### El resumen por ventana y su respaldo sin LLM
 
-Después de procesar los resultados de frases, se actualizan las ventanas "tocadas" (aquellas donde terminó algún trabajo de frase):
+Después de procesar los resultados de frases, se actualizan las ventanas "tocadas" (aquellas donde terminó algún trabajo de frase; las silenciadas nunca llegan acá):
 
 - Se juntan todas las frases actuales de los panes de esa ventana (mismo host, sesión e id de ventana).
 - `_summarize` llama a `summary_for_window` con el nombre de la ventana y los textos de las frases no vacías. Si devuelve texto, ése es el resumen y se guarda en `summaries` (clave `<host>/<session>/<window_id>`).
@@ -531,7 +602,7 @@ Después de procesar los resultados de frases, se actualizan las ventanas "tocad
   - El texto es `<N> pane: <conteo> <etiqueta>, ...` (si N es 1 dice `1 pane`, si no `N panes`). Si no hay panes, `sin panes`.
   - El resumen de respaldo se guarda con la hora actual (`generated_at = now`) y sin servidor.
 
-Fuente: `hub/tmux/llm.py` (`QwenClient.complete`, `QwenClient.status`, `QwenClient.requests_per_min`, `LLMServer`, `fallback_summary`), `hub/tmux/scheduler.py` (`MIN_INTERVAL`, `Scheduler.due`, `Scheduler.plan`, `Scheduler.run`), `hub/tmux/service.py` (`TmuxService.refresh_phrases`, `TmuxService._llm_job`, `TmuxService._summarize`, `TmuxService._resolve_category`, `TmuxService._phrases_loop`).
+Fuente: `hub/tmux/llm.py` (`QwenClient.complete`, `QwenClient.status`, `QwenClient.requests_per_min`, `LLMServer`, `fallback_summary`), `hub/tmux/scheduler.py` (`MIN_INTERVAL`, `Scheduler.due`, `Scheduler.plan`, `Scheduler.run`), `hub/tmux/service.py` (`TmuxService.refresh_phrases`, `TmuxService._llm_job`, `TmuxService._summarize`, `TmuxService._resolve_category`, `TmuxService._phrases_loop`, `TmuxService.muted_keys`), `hub/tmux/attention.py` (`AttentionTracker.update`).
 
 ## 10. Parámetros configurables
 
@@ -551,6 +622,7 @@ Fuente: `hub/tmux/llm.py` (`QwenClient.complete`, `QwenClient.status`, `QwenClie
 | `denylist_file` | `"~/.moolmesh/privacy-denylist.txt"` | Archivo con un término de privacidad por línea. |
 | `dashboard_url` | `""` | Base para el enlace del agente en `/api/tmux`: se arma `<base>/?session=<session_id>`. Con vacío queda `/?session=<session_id>`. |
 | `ssh_options` | `[]` | Argumentos extra de `ssh`, insertados antes del host (por ejemplo `["-p", "<puerto>"]`). |
+| `muted` | `[]` | Lista de claves de ventana silenciadas `"host:sesión:ventana"` (la misma `mute_key` de la API). Se suman a las silenciadas desde la página en `tmux_muted`; las ventanas silenciadas nunca van al LLM y no aparecen en el panel en vivo. |
 | `llm_servers` | `[]` | Lista de servidores LLM en `[[tmux.llm_servers]]`, en orden de failover. Cada entrada tiene `name`, `url`, `model`, `key_file` y `key_var` (todos texto). Sin entradas no hay LLM. |
 
 Validación: si un valor es inválido (tipo equivocado, número menor o igual a 0, etc.) se registra un aviso y se usa el valor por defecto. Si una entrada de `llm_servers` está mal formada, la lista entera queda vacía. Las claves por defecto no se escriben a `config.toml` si no cambian (la config sin tmux queda igual).
@@ -559,10 +631,11 @@ Fuera de `[tmux]`: `[workspace] hide_project_names` (por defecto `false`) enmasc
 
 ### Constantes fijas en el código
 
-- **Umbrales de estado** (`SignalTracker.__init__`): `stuck_after = 600` s (**10 min**), `silent_after = 600` s (**10 min**), `idle_agent_after = 7200` s (**120 min**, 2 h).
+- **Umbrales de estado** (`SignalTracker.__init__`): `stuck_after = 600` s (**10 min**), `silent_after = 600` s (**10 min**), `idle_agent_after = 7200` s (**120 min**, 2 h). `SignalTracker` calcula el estado base del pane (`ACTIVO`, `TRABADO`, `ESPERA`, `ERROR`, `QUIETO`, `MUERTO`); el tracker de atención de la sección 5 usa aparte sus propios parámetros.
+- **Tracker de atención** (`Params.for_sweep(s)`, con `s = local_interval`, por defecto 5 s): `green_exit = max(24*s, 120)` → **120** s; `color_entry = max(2*s, 10)` → **10** s; `stuck = max(120*s, 600)` → **600** s; `error_red = max(120*s, 600)` → **600** s; `review_expires = 8 * 3600` → **28 800** s (8 h). Los detalles están en la sección 5.
 - **Ventanas de texto para detectar señales** (`bottom`): últimas **15 líneas no vacías** para espera y actividad; últimas **6 líneas no vacías** para error de shell.
 - **Listas fijas**: `SHELLS` = `bash`, `zsh`, `sh`, `fish`, `dash`; `AGENT_COMMANDS` = `claude`, `opencode`, `codex`, `qwen`, `gemini`, `cursor-agent`, `pi`.
-- **Colores**: orden de severidad `rojo` (0), `ambar` (1), `verde` (2), `gris` (3). El documento de API usa `version` **1**.
+- **Colores**: los cuatro valores de `light` son `rojo`, `ambar`, `verde` y `gris`; el documento de API usa `version` **1**. El color combinado y la histéresis se describen en la sección 5.
 - **Intervalos mínimos por color** (`MIN_INTERVAL`): rojo **20** s, ámbar **60** s, verde **60** s, gris **300** s.
 - **Ritmo del planificador**: reintento tras error `RETRY_AFTER = 60.0` s; jitter por trabajo entre 0 y **2.0** s; el hilo de frases espera **5.0** s entre vueltas; la poda se intenta cada **3600** s; `prune` usa **86400** s por día.
 - **Cliente LLM** (`QwenClient`): timeout **120** s, `max_tokens` **200**, `temperature` **0.2**, `stream=False`, `chat_template_kwargs={"enable_thinking": False}`, ventana de `requests_per_min` de **60** s, endpoint `/chat/completions`. Hasta **2** intentos por frase en `phrase_for_pane`; los resúmenes no reintentan. El resumen se corta a **120** caracteres; la frase, al tope de su categoría (`CATEGORY_LIMITS`: entre 60 y 120, ver sección 8); el detalle, a **300** caracteres.
@@ -570,33 +643,54 @@ Fuera de `[tmux]`: `[workspace] hide_project_names` (por defecto `false`) enmasc
 - **Panel en vivo** (`activity.py`): `NOW_ACTIVE_S = 60` s (cambio reciente), `NOW_MAX = 12` entradas en “Ahora”, `FEED_WINDOW_S = 30 * 60` s (1800 s sin `since`), `FEED_MAX = 60` entradas en “Actividad”, `LABEL_WORDS = 6` palabras para el rótulo; el panel de la página sondea cada **5.0** s.
 - **Colector**: timeout de `list-panes` local **10** s; timeout de cada `capture-pane` local **10** s; timeout total de `ssh` **20** s; `ConnectTimeout=5` y `BatchMode=yes`; el script remoto antepone `/opt/homebrew/bin:/usr/local/bin` al `PATH` y corre `ps -eo pid=,ppid=,comm=,args=` (marker `@@MOOL-PROCS@@`).
 - **Limpieza y redacción**: espacios de **3** o más se vuelven **2**; la regla de cadenas largas empieza en **32** caracteres; `Bearer` exige **8** caracteres; tokens `sk-` **16**, `gh*_`/`github_pat_` **20**, `xox?-` **10**, `AKIA` **16**; sufijo de hash de proyecto `hidden:` + **16** caracteres hexadecimales; cola de `/api/tmux/pane` de **40** líneas.
-- **Base**: permisos `0600`; historial con retención por defecto en `history_days` (configurable; ver tabla).
+- **Base**: permisos `0600`; historial con retención por defecto en `history_days` (configurable; ver tabla); `tmux_seen` se poda a los **2 días**; `tmux_muted` no se poda. Las claves válidas de silenciado tienen forma `host:sesión:ventana` (tres partes no vacías, sin espacios en host/sesión y sin empezar con `@` o `%`).
 
-Fuente: `hub/config.py` (`HubConfig`, `_tmux_positive_float`, `_tmux_positive_int`, `_tmux_str_list`, `_tmux_llm_servers`, `masked_label`), `hub/tmux/signals.py` (`SignalTracker.__init__`, `bottom`, `SHELLS`, `AGENT_COMMANDS`), `hub/tmux/model.py` (`LIGHTS`, `merge_light`, `severity`, `worst`, `api_document`), `hub/tmux/scheduler.py` (`MIN_INTERVAL`, `Scheduler.__init__`, `Scheduler.due`), `hub/tmux/service.py` (`RETRY_AFTER`, `TmuxService.refresh_phrases`, `TmuxService._phrases_loop`), `hub/tmux/llm.py` (`QwenClient.__init__`, `QwenClient.complete`, `phrase_for_pane`, `_validated_phrase`, `_one_line`, `CATEGORY_LIMITS`), `hub/tmux/collector.py` (`collect_local`, `collect_remote`, `remote_script`, `descendant_procs`, `_MAX_PROCS`, `_INTERPRETERS`, `_local_ps`), `hub/tmux/activity.py` (`activity_document`, `NOW_ACTIVE_S`, `NOW_MAX`, `FEED_WINDOW_S`, `FEED_MAX`, `LABEL_WORDS`), `hub/tmux/context.py` (`clean`, `build`), `hub/tmux/redact.py` (`redact`), `hub/tmux/store.py` (`TmuxStore.__init__`, `prune`), `hub/tmux/service.py` (`TmuxService.pane_tail`), `hub/dashboard/static/tmux.html` (`POLL_MS`).
+Fuente: `hub/config.py` (`HubConfig`, `_tmux_positive_float`, `_tmux_positive_int`, `_tmux_str_list`, `_tmux_llm_servers`, `masked_label`), `hub/tmux/signals.py` (`SignalTracker.__init__`, `bottom`, `SHELLS`, `AGENT_COMMANDS`, `_normalized_screen`), `hub/tmux/attention.py` (`Params.for_sweep`), `hub/tmux/model.py` (`LIGHTS`, `api_document`), `hub/tmux/scheduler.py` (`MIN_INTERVAL`, `Scheduler.__init__`, `Scheduler.due`), `hub/tmux/service.py` (`RETRY_AFTER`, `TmuxService.refresh_phrases`, `TmuxService._phrases_loop`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`), `hub/tmux/http.py` (`MAX_WRITE_BODY`, `check_write_request`, `handle_write`), `hub/tmux/llm.py` (`QwenClient.__init__`, `QwenClient.complete`, `phrase_for_pane`, `_validated_phrase`, `_one_line`, `CATEGORY_LIMITS`), `hub/tmux/collector.py` (`collect_local`, `collect_remote`, `remote_script`, `descendant_procs`, `_MAX_PROCS`, `_INTERPRETERS`, `_local_ps`), `hub/tmux/activity.py` (`activity_document`, `NOW_ACTIVE_S`, `NOW_MAX`, `FEED_WINDOW_S`, `FEED_MAX`, `LABEL_WORDS`), `hub/tmux/context.py` (`clean`, `build`), `hub/tmux/redact.py` (`redact`), `hub/tmux/store.py` (`TmuxStore.__init__`, `prune`), `hub/tmux/service.py` (`TmuxService.pane_tail`), `hub/dashboard/static/tmux.html` (`POLL_MS`).
 
 ## 11. Dónde verlo
 
 ### La vista `/tmux`
 
-El dashboard sirve `hub/dashboard/static/tmux.html` en `/tmux` cuando `[tmux] enabled = true`; si no está encendido, esa ruta y las de API responden 404. La página consume `/api/tmux`, `/api/tmux/pane` y `/api/tmux/activity`. Los panes se muestran con la forma de su categoría (sección 4) y hay una barra lateral fija con el panel en vivo.
+El dashboard sirve `hub/dashboard/static/tmux.html` en `/tmux` cuando `[tmux] enabled = true`; si no está encendido, esa ruta y las de API responden 404. La página consume `/api/tmux`, `/api/tmux/activity`, `/api/tmux/pane` y hace `POST` a `/api/tmux/seen` y `/api/tmux/mute`.
+
+- **Contadores de arriba:** `te necesitan`, `para revisar`, `trabajando` y `quietos`, a partir de `counts`.
+- **Tarjeta de ventana (pestaña):** etiqueta de color con `label`; punto de **actividad** (`activity`); distintivos `🔴 n` si `needs > 0` y `🟡 n` si `review > 0`; borde rojo **solo** cuando `needs > 0`; tira de puntos debajo del título con un punto por pane en orden (`dots`), cada punto con `title` = `tmux_id` del pane; botón **"marcar todo visto"** si `review > 0` (llama a `POST /api/tmux/seen` con `{"window": mute_key}`); y botón **🔕/🔔** para silenciar o reactivar la ventana (`POST /api/tmux/mute`).
+- **Ventana silenciada:** queda colapsada (no se ve el cuerpo con resumen y panes) y atenuada, con su punto de actividad y su `🔴 n` si hay un permiso pendiente (silenciar nunca esconde un permiso). El botón pasa a 🔔 y un clic la reactiva.
+- **Pane:** punto con el color combinado (`light`) y el motivo en palabras (`reason`). El popover muestra además el detalle, la cola redactada, la ubicación, el agente, la atención/actividad y, si `attention == "para_revisar"`, el botón **"marcar visto"** (`POST /api/tmux/seen` con `{"keys": [key]}`).
+- **Filtros de la vista principal:** los mismos chips de categoría (`agente`, `monitor del sistema`, `monitor de flujo`, `servidor`, `shell ejecutando`, `shell inactiva`, `editor`, `ssh`, `otro`) como filtro opcional, apagado por defecto (todo visible); se guardan sólo en el navegador (`localStorage`, clave `tmux:main-filters`). La casilla "solo lo que requiere atención" sigue disponible y usa `tmux-only-attention`.
+- **Título y favicon:** `document.title` es `(n) Terminales` con `n = te_necesita + para_revisar` (sin paréntesis si es 0). El favicon se dibuja en un `canvas`: punto rojo si hay algún `te_necesita`, ámbar si sólo hay `para_revisar`, gris si no hay atención.
 
 ### El panel en vivo (la barra de la derecha)
 
-- **Forma:** barra vertical fija a la derecha (`position: fixed`, `right: 0`, `top: 0`, `bottom: 0`), de **320 px** de ancho y alto completo, con scroll interno propio; el área principal deja el margen a la derecha. Tiene un botón para colapsarla a una franja de **28 px** con otro botón para abrir; el estado de colapsada se guarda en `localStorage`. En pantallas angostas (**menos de 900 px**) se convierte en un cajón cerrado por defecto que se abre con el botón flotante **“En vivo”**.
-- **“Ahora” (arriba):** lista los panes en estado `ACTIVO` o que cambiaron hace menos de **60 segundos**, ordenados por `changed_ago_s` ascendente, hasta **12** entradas. Cada una muestra: `hace X` · punto de color · `host · tmux_id · ventana` · rótulo. El rótulo son las primeras **6 palabras** de la frase (o el comando si no hay frase); en un pane privado es `oculto por privacidad`. Campos del JSON: `key`, `host`, `tmux_id`, `window`, `light`, `state`, `changed_ago_s`, `label`.
-- **“Actividad” (abajo):** lista las filas de `history` con `ts > since` (si no se pasa `since`, las últimas **30 minutos**), sólo de panes que todavía existen en `views`, las más nuevas primero, hasta **60** entradas. Cada una muestra: `hace X` · punto de color · `host · tmux_id · ventana` · rótulo. Campos: `ts`, `ago_s`, `key`, `host`, `tmux_id`, `window`, `light`, `state`, `label`.
-- **Rótulos de “Actividad”:** se miran el estado nuevo y la fila anterior del mismo pane en el historial: si el estado nuevo es `ACTIVO` → `pasó a trabajando`; `ESPERA` → `pide permiso`; `ERROR` → `error al final`; `TRABADO` → `sin cambios hace rato`; `MUERTO` → `proceso terminado`; si el anterior era `ACTIVO` y el nuevo `QUIETO` → `terminó`; para cualquier otro caso → `pasó a <estado en minúscula>`. En un pane privado siempre es `oculto por privacidad`. No se guarda ni se muestra texto de pantalla: sólo la frase ya redactada (o el comando) y estos rótulos fijos.
+- **Forma:** barra vertical fija a la derecha (`position: fixed`, `right: 0`, `top: 0`, `bottom: 0`), de **320 px** de ancho y alto completo, con scroll interno propio; el área principal deja el margen a la derecha. Tiene un botón para colapsarla a una franja de **28 px** con otro botón para abrir; el estado de colapsada se guarda en `localStorage` (`tmux:live-collapsed`). En pantallas angostas (**menos de 900 px**) se convierte en un cajón cerrado por defecto que se abre con el botón flotante **“En vivo”**.
+- **Etiquetas de color por proyecto:** `labelColor(label)` es un hash FNV-1a de 32 bits estable sobre el texto de la etiqueta (offset `0x811c9dc5`, primo `16777619`, `Math.imul`) que elige un índice entre **12 colores curados** (`#0277BD`, `#5C6BC0`, `#7E57C2`, `#AB47BC`, `#D81B60`, `#EC407A`, `#29B6F6`, `#00ACC1`, `#4DB6AC`, `#8D6E63`, `#657633`, `#64748B`); cada uno trae el color de texto claro u oscuro con contraste verificado (≥ 4.5:1 texto/fondo y ≥ 3:1 fondo/tarjeta) y evita los tonos del semáforo (rojo, ámbar, amarillo, verde). El bloque `LABEL_PALETTE` y `labelColor` quedan comentados y reutilizables; la etiqueta se dibuja como chip con borde para diferenciarse de los puntos de estado. La misma etiqueta tiene siempre el mismo color entre recargas y reinicios.
+- **Entradas:** cada entrada del panel muestra, a la izquierda, `[etiqueta] [punto] tmux_id · texto · hace X`. En "Ahora" el texto son las primeras **6 palabras** de la frase (o el comando si no hay frase); en "Actividad" es el evento de la transición. En un pane privado la etiqueta y el texto son `oculto por privacidad`; con `hide_project_names`, `label` y `window` usan `masked_label` (sección 7).
+- **“Ahora” (arriba):** lista los panes en estado `ACTIVO` o que cambiaron hace menos de **60 segundos**, ordenados por `changed_ago_s` ascendente, hasta **12** entradas. Campos del JSON: `key`, `host`, `tmux_id`, `window`, `label`, `category`, `light`, `state`, `changed_ago_s`, `text`. Se excluyen las ventanas silenciadas.
+- **“Actividad” (abajo):** lista las filas de `history` con `ts > since` (si no se pasa `since`, las últimas **30 minutos**), sólo de panes que todavía existen en `views` y de ventanas no silenciadas, las más nuevas primero, hasta **60** entradas. Campos: `ts`, `ago_s`, `key`, `host`, `tmux_id`, `window`, `label`, `category`, `light`, `state`, `text`. La etiqueta de cada evento sale de la transición de `light` entre la fila nueva y la anterior del mismo pane: `→ verde` → `empezó a trabajar`; `verde → ámbar` → `terminó`; `→ rojo` → `te necesita`; `ámbar → gris` → `visto`; el resto conserva los rótulos por estado (`pasó a trabajando`, `pide permiso`, `error al final`, `sin cambios hace rato`, `proceso terminado`, `terminó`, `pasó a <estado>`). En un pane privado siempre es `oculto por privacidad`.
+- **Filtros del panel (sólo en este navegador, `localStorage` `tmux:live-filters`):**
+  - **Chips de categoría:** `agente`, `monitor del sistema`, `monitor de flujo`, `servidor`, `shell ejecutando`, `shell inactiva`, `editor`, `ssh`, `otro`. Por defecto están apagados `monitor_flujo` y `monitor_sistema`; un clic activa o desactiva la categoría.
+  - **Filtro por proyecto:** chips con las mismas etiquetas de color. Clic normal oculta ese proyecto del panel; Alt+clic o doble clic deja **sólo ese**; **"mostrar todos"** limpia el filtro de proyecto.
+  - **Interruptor "solo lo que te necesita o está para revisar":** deja únicamente las entradas con atención `te_necesita` o `para_revisar`.
+  - **Ventanas silenciadas:** las ventanas con `muted = true` no aparecen en el panel en vivo. Los filtros se guardan sólo en este navegador; el 🔕, en cambio, silencia la ventana para todos y deja de mandar a Qwen.
 - **Actualización:** la página pide `GET /api/tmux/activity` cada **5.0 segundos**. La primera vez sin `since`; después con `since` igual al `ts` más nuevo que ya tiene. Las entradas nuevas se agregan al feed en memoria sin repetir por `ts`+`key` y se conservan como mucho las **60** más nuevas.
 - **Clic en una entrada:** busca la tarjeta del pane por su `key`. Si no existe, no hace nada. Si existe, abre los acordeones de su host y su sesión si estaban cerrados, desplaza la página hasta la tarjeta (`scrollIntoView`) y la resalta unos **2 segundos** con un borde/halo que se desvanece (clase `pane-flash`).
 
-Fuente: `hub/tmux/activity.py` (`activity_document`, `_view_label`, `_feed_label`, constantes `NOW_ACTIVE_S`, `NOW_MAX`, `FEED_WINDOW_S`, `FEED_MAX`, `LABEL_WORDS`, `PRIVATE_LABEL`), `hub/tmux/store.py` (`load_history`), `hub/dashboard/static/tmux.html` (`applySidePanel`, `renderSideEntry`, `mergeActivityFeed`, `pollActivity`, `focusPaneFromActivity`).
-
 ### La API `/api/tmux`
 
-`GET /api/tmux` devuelve el documento JSON de la versión 1 con esta forma: `version`, `generated_at` (segundos epoch), `counts` (`rojo`, `ambar`, `verde`, `gris`), `llm` (`servers`, `queue`, `requests_per_min`) y `hosts`. Cada host tiene `host`, `local`, `status`, `error`, `scanned_at` y `sessions`; cada sesión tiene `name` y `windows`; cada ventana tiene `index`, `name`, `id`, `light`, `summary`, `summary_age_s`, `last_activity` y `panes`. Cada pane tiene `key`, `pane_id`, `index`, `tmux_id`, `top`, `left`, `command`, `category`, `project`, `location`, `detail`, `state`, `light`, `reasons`, `changed_ago_s`, `phrase`, `phrase_age_s`, `phrase_error`, `private` y `agent` (o nulo; si hay, `provider`, `session_id`, `name`, `status`, `confidence`, `last_event_ago_s`, `url`).
+`GET /api/tmux` devuelve el documento JSON de la versión 1:
 
-- `summary` y `summary_age_s` salen del resumen guardado de la ventana; si no hay resumen, quedan vacío y nulo.
-- `last_activity` es el pane que cambió más recientemente (ver sección 6) o nulo.
+- Raíz: `version`, `generated_at` (segundos epoch), `counts`, `llm` (`servers`, `queue`, `requests_per_min`) y `hosts`.
+- `counts`: `rojo`, `ambar`, `verde`, `gris` (compatibilidad) y `te_necesita`, `para_revisar`, `trabajando`, `quietos` (Modelo B).
+- Cada host: `host`, `local`, `status`, `error`, `scanned_at`, `sessions`; cada sesión: `name`, `windows`.
+- Cada ventana: `index`, `name`, `id`, `label`, `mute_key`, `muted`, `light`, `activity`, `needs`, `review`, `dots`, `summary`, `summary_age_s`, `last_activity` y `panes`.
+- Cada pane: `key`, `pane_id`, `index`, `tmux_id`, `top`, `left`, `command`, `category`, `project`, `location`, `detail`, `state`, `activity`, `attention`, `light`, `reason`, `reasons`, `finished_ago_s`, `seen`, `changed_ago_s`, `phrase`, `phrase_age_s`, `phrase_error`, `private` y `agent` (o nulo; si hay, `provider`, `session_id`, `name`, `status`, `confidence`, `last_event_ago_s`, `url`).
+
+Detalles de los campos:
+
+- `label` es el nombre visible de la ventana (enmascarado con `masked_label` si `hide_project_names`); `mute_key` es `host:sesión:nombre de ventana`; `muted` indica si la clave está en las ventanas silenciadas (configuración `[tmux] muted` más `tmux_muted`).
+- `activity` de la ventana es el color del punto de actividad (`verde` si algún pane trabaja, si no `ámbar` si alguno está para revisar, si no `gris`); `light` es su alias. `needs` y `review` cuentan panes con `te_necesita` y `para_revisar`; `dots` son los `light` de los panes en orden de índice.
+- El `light` de un pane es el color combinado del tracker de atención (sección 5), no el que proponga el LLM. `activity`, `attention`, `reason`, `finished_ago_s` y `seen` completan los dos ejes; `reason` ya viene redactado. `reasons` conserva los motivos cortos de las señales.
+- `summary` y `summary_age_s` salen del resumen guardado de la ventana; si no hay resumen, quedan vacío y nulo. `last_activity` es el pane que cambió más recientemente (sección 6) o nulo: `{key, command, changed_ago_s, phrase}`.
 - `location` la calcula `hub/tmux/location.py` (sección 4), `category` sale de la categoría del pane (sección 4) y `detail` lo devuelve el LLM junto con la frase (sección 8).
 - `agent.confidence` es `exacto` (Claude por su registro) o `probable` (otros proveedores por carpeta y actividad; sección 7); `agent.last_event_ago_s` son los segundos desde el último evento conocido de esa sesión, o nulo si no se conoce. `agent.url` se arma con `dashboard_url` y `/?session=<session_id>`.
 - Cada pane trae `tmux_id` (`ventana.pane`, el número real de tmux), `top` y `left` (su posición en la ventana, sólo como dato de posición). Las ventanas van por índice y los panes por su índice de tmux (`pane_index`, 0, 1, 2…), no por su posición en pantalla.
@@ -604,16 +698,34 @@ Fuente: `hub/tmux/activity.py` (`activity_document`, `_view_label`, `_feed_label
 
 ### La API `/api/tmux/activity`
 
-`GET /api/tmux/activity?since=<epoch>` devuelve el documento de actividad (versión 1): `version`, `generated_at` (epoch), `now` y `feed`. `since` es opcional; si falta o no es un número válido, se ignora (se comporta como si no estuviera y el feed usa los últimos 30 minutos). `now` y `feed` tienen la forma y las reglas del panel en vivo (arriba). No incluye texto de pantalla.
+`GET /api/tmux/activity?since=<epoch>` devuelve el documento de actividad (versión 1): `version`, `generated_at` (epoch), `now` y `feed`. `since` es opcional; si falta o no es un número válido, se ignora (se comporta como si no estuviera y el feed usa los últimos 30 minutos). `now` y `feed` tienen la forma y las reglas del panel en vivo (arriba). No incluye texto de pantalla. Los campos `label` y `window` usan `masked_label` cuando `hide_project_names` está activo (y `oculto por privacidad` en panes privados); el parámetro `muted` de `activity_document` excluye las ventanas silenciadas. Cada entrada lleva `label` (nombre de la ventana), `category` y `text` (el texto a mostrar: frase recortada en "Ahora", evento de transición en "Actividad").
 
-La ruta existe en el servidor autónomo y en el dashboard cuando `[tmux] enabled = true` (si no, 404, igual que `/api/tmux`). Lee las vistas actuales con `load_views()` y el historial con `load_history()` del store; para encontrar el estado anterior de cada transición mira las filas previas del historial.
+La ruta existe en el servidor autónomo y en el dashboard cuando `[tmux] enabled = true` (si no, 404, igual que `/api/tmux`). Lee las vistas actuales con `load_views()` y el historial con `load_history()` del store; para encontrar el estado anterior de cada transición mira las filas previas del historial. Pasa las ventanas silenciadas de `muted_keys()` (configuración más `tmux_muted`) y `hide_project_names`.
+
+### Superficie de escritura
+
+Hay dos `POST` que sólo escriben estado propio de MoolMesh en `tmux.db`; **nunca** escriben en tmux, en `events.db`, en `workspace.db`, en `github.db` ni en datos de proveedores. Existen en el servidor autónomo y, con `[tmux] enabled = true`, en el dashboard; los dos usan `check_write_request` y `handle_write` de `hub/tmux/http.py`.
+
+- **`POST /api/tmux/seen`** — marca como visto:
+  - Cuerpo JSON con `{"keys": ["<host>/<pane_id>", ...]}`: marca cada pane indicado cuyo `finished_at` actual exista y no esté ya visto; guarda en `tmux_seen` con `source = "web"`. Respuesta 200: `{"ok": true, "marked": <cantidad>}`.
+  - O cuerpo JSON con `{"window": "<host>:<sesión>:<ventana>"}`: marca todos los panes de esa ventana (identificada por la `mute_key` válida). Respuesta 200: `{"ok": true, "marked": <cantidad>}`.
+  - Si `keys` no es una lista de strings, `window` no es un texto no vacío o el objeto no trae ninguno de los dos, responde 400 con `{"ok": false, "error": "..."}`. Si `window` es texto pero no tiene forma de `mute_key` válida o no encuentra panes, no marca nada y responde 200 con `marked: 0`; `marked` también puede ser 0 si los panes ya estaban vistos o no tenían finalización.
+- **`POST /api/tmux/mute`** — silencia o reactiva una ventana:
+  - Cuerpo JSON con `{"key": "<host>:<sesión>:<ventana>", "muted": true|false}`. Con `true` hace upsert en `tmux_muted` con `muted_at` actual; con `false` borra la fila. Respuesta 200: `{"ok": true, "muted": <bool>}`.
+  - `key` debe ser texto y `muted` booleano; si no, 400. La clave debe tener forma de `mute_key` válida (`host:sesión:ventana`, tres partes no vacías, sin espacios en host ni sesión y sin partes que empiecen con `@` o `%`); si no, 400 con `{"ok": false, "error": "clave inválida"}`.
+
+Reglas comunes de los `POST`:
+
+- **Mismo origen:** si viene cabecera `Origin`, su esquema debe ser `http` o `https` y su `host:puerto` debe coincidir con la cabecera `Host` (sin distinguir mayúsculas); si no, 403 `{"ok": false, "error": "origen no permitido"}`. Si no hay `Origin` (por ejemplo `curl` o una herramienta local), se acepta.
+- **JSON obligatorio:** `Content-Type` debe ser `application/json` (se permiten parámetros como `; charset=utf-8`); si no, 415. El cuerpo tiene un máximo de **16 KiB**; si se pasa, 400. JSON inválido, cuerpo que no es un objeto o campos inválidos dan 400. Cualquier otra ruta da 404.
+- **Respuestas:** todas son JSON (`Content-Type: application/json; charset=utf-8`) con `ok` booleano y, en error, `error`; los `POST` no llevan `Access-Control-Allow-Origin: *` (los `GET` JSON sí). El estado de visto y silenciado también se escribe automáticamente en `tmux_seen` con `source = "tmux"` cuando corresponde (sección 5).
 
 ### `mool tmux status [--json]`
 
-- Si `~/.moolmesh/tmux.db` no existe, o existe pero no tiene ni hosts ni vistas guardadas, hace un barrido local único: `collect_local` con el nombre de esta máquina, mapea sesiones de Claude y aplica la denylist. No escribe en la base, no consulta hosts remotos y no llama al LLM; las frases quedan vacías.
-- Si la base ya tiene datos, lee las vistas y los resúmenes guardados.
-- Sin `--json`: imprime una línea por host con estado distinto de `ok` (`host: estado` y, si hay, el error); una línea por pane ordenada por host, sesión, ventana e índice con el punto de color (`🔴`, `🟡`, `🟢`, `⚪`), el color, el estado, `host sesión:ventana.pane`, comando, `[proyecto]`, el texto de la frase (o si no hay, los motivos separados por coma) y la antigüedad de la última captura en `s`/`m`/`h`/`d`; al final, los contadores `rojo: N  ambar: N  verde: N  gris: N`.
-- Con `--json`: imprime el mismo documento que `/api/tmux` con `api_document`, en JSON indentado y UTF-8; en `llm` va `{}` (no se consulta el estado del cliente LLM).
+- Si `~/.moolmesh/tmux.db` no existe, o existe pero no tiene ni hosts ni vistas guardadas, hace un barrido local único: `collect_local` con el nombre de esta máquina, mapea sesiones de Claude, aplica la denylist y pasa los panes por `AttentionTracker` con `Params.for_sweep(config.tmux_local_interval)`. No escribe en la base, no consulta hosts remotos y no llama al LLM; las frases quedan vacías.
+- Si la base ya tiene datos, lee las vistas, los resúmenes y las ventanas silenciadas guardadas (`store.load_muted()`) y las suma a `[tmux] muted`.
+- Sin `--json`: imprime una línea por host con estado distinto de `ok`; por cada ventana una línea `ventana <host> <sesión>:<índice> · <label>  actividad: <activity>  🔴 <needs> 🟡 <review>`; por cada pane una línea con el punto de color (`🔴`, `🟡`, `🟢`, `⚪`), `light`, estado, `activity`, `attention`, `host sesión:ventana.pane`, comando, `[proyecto]`, el texto de la frase (o los motivos separados por coma) y la antigüedad de la última captura en `s`/`m`/`h`/`d`; al final, los contadores del Modelo B: `te_necesita: N  para_revisar: N  trabajando: N  quietos: N`.
+- Con `--json`: imprime el mismo documento que `/api/tmux` con `api_document`, en JSON indentado y UTF-8, pasando las ventanas silenciadas y `hide_project_names`; en `llm` va `{}` (no se consulta el estado del cliente LLM).
 
 ### `mool tmux serve [--host H] [--port P]`
 
@@ -625,7 +737,8 @@ Levanta un servidor HTTP sólo de tmux (sin los demás watchers del daemon), por
 - `GET /api/tmux/activity?since=...` → el documento de actividad (el `since` es opcional; inválido se ignora).
 - `GET /api/tmux/pane?key=...` → la cola redactada (o el aviso de privacidad / pane desconocido).
 - `GET /health` → `{"status": "healthy", "mode": "tmux-only", "version": <versión instalada>}`.
-- Cualquier otra ruta → 404. Los JSON llevan `Content-Type: application/json; charset=utf-8` y `Access-Control-Allow-Origin: *`; el HTML, `text/html; charset=utf-8`.
+- `POST /api/tmux/seen` y `POST /api/tmux/mute` → la superficie de escritura (arriba).
+- Cualquier otra ruta → 404. Los JSON de lectura llevan `Content-Type: application/json; charset=utf-8` y `Access-Control-Allow-Origin: *`; el HTML, `text/html; charset=utf-8`.
 
 Atiende `SIGINT` y `SIGTERM`: cierra el servidor y detiene los hilos del servicio.
 
@@ -635,7 +748,7 @@ Atiende `SIGINT` y `SIGTERM`: cierra el servidor y detiene los hilos del servici
 
 - Si la base no existe, devuelve `version` 1, `hosts` vacío, contadores en cero y la nota: `tmux observer has no data yet: enable [tmux] in config.toml or run mool tmux serve`.
 - Si la base está ilegible, devuelve `version` 1, `hosts` vacío, contadores en cero y `error: "tmux observer database is unreadable"`.
-- Con `only_attention=true` deja sólo panes de color rojo y ámbar, elimina ventanas y sesiones que quedan vacías (los hosts se conservan) y recalcula los contadores con los panes que quedan.
+- Con `only_attention=true` deja sólo panes de color `rojo` o `ámbar`, elimina ventanas y sesiones que quedan vacías (los hosts se conservan) y recalcula los contadores de color (`rojo`, `ambar`, `verde`, `gris`) con los panes que quedan.
 - Si el proceso MCP está desactualizado respecto de la versión instalada, la respuesta agrega la clave `stale_server`.
 
-Fuente: `hub/dashboard/server.py` (`DashboardServer.__init__`, `DashboardServer._make_handler` y rutas `/tmux`, `/api/tmux`, `/api/tmux/activity`, `/api/tmux/pane`), `hub/tmux/http.py` (`serve`, `_handler_for`, `activity_payload`, `parse_since`), `hub/cli.py` (`cmd_tmux_status`, `cmd_tmux_serve`, `_tmux_status_needs_sweep`, `_tmux_age`), `hub/tmux/service.py` (`TmuxService.document`, `TmuxService.pane_tail`), `hub/tmux/model.py` (`api_document`), `hub/mcp_server.py` (`_get_tmux_overview`, `get_tmux_overview`), `hub/tmux/context.py` (`tail_lines`), `hub/tmux/activity.py` (`activity_document`).
+Fuente: `hub/dashboard/static/tmux.html` (`labelColor`, `LABEL_PALETTE`, `renderWindow`, `renderDialog`, `renderLiveFilters`, `updateTitleAndFavicon`, `pollActivity`), `hub/dashboard/server.py` (`DashboardServer._make_handler`, rutas `/tmux`, `/api/tmux`, `/api/tmux/activity`, `/api/tmux/pane`, `POST /api/tmux/seen`, `POST /api/tmux/mute`), `hub/tmux/http.py` (`serve`, `_handler_for`, `check_write_request`, `handle_write`, `read_request_body`, `activity_payload`, `parse_since`, `WRITE_PATHS`, `MAX_WRITE_BODY`), `hub/tmux/activity.py` (`activity_document`, `_window_name`, `_feed_text`, `_entry_label`, `NOW_ACTIVE_S`, `NOW_MAX`, `FEED_WINDOW_S`, `FEED_MAX`, `LABEL_WORDS`, `PRIVATE_LABEL`), `hub/tmux/service.py` (`TmuxService.document`, `TmuxService.pane_tail`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`), `hub/tmux/model.py` (`api_document`), `hub/cli.py` (`cmd_tmux_status`, `cmd_tmux_serve`), `hub/mcp_server.py` (`_get_tmux_overview`, `get_tmux_overview`).
