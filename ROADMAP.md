@@ -1,6 +1,6 @@
 # MoolMesh Roadmap
 
-Last updated: November 2026 — v1.36.7
+Last updated: December 2026 — v1.37.0
 
 ---
 
@@ -266,6 +266,7 @@ The rest of the audit decisions ([#36](https://github.com/fmicalizzi/moolmesh/is
 - **v1.36.5** ([#161](https://github.com/fmicalizzi/moolmesh/issues/161)): removed worktrees fold into their repo from the full `git worktree add`; Linux scratchpads and agents' throwaway repos are no longer projects; `mool device` output in English.
 - **v1.36.6** ([#165](https://github.com/fmicalizzi/moolmesh/issues/165)): the #161 evidence scan no longer breaks the attribution cycle on machines with Codex sub-agent sessions.
 - **v1.36.7**: documentation pass ("How it looks", relation to mool-ops in both READMEs); the worktree recovery log counts folders already registered (#161, #149).
+- **v1.37.0**: tmux observer (`/tmux`, `mool tmux status|serve|demo`, MCP `get_tmux_overview`): read-only local/SSH panes with a two-axis light (activity + attention), review only for your own instructions (rule A, 1 h), red for permission prompts, errors, stuck panes and questions for the user, a live activity panel with 24 h history, an optional `@mool-role`, a TOML pattern registry per agent and optional OpenAI-compatible LLM phrases (local or cloud as opt-in). Its own `tmux.db`; off by default. See [`docs/TMUX.md`](docs/TMUX.md).
 
 ---
 
@@ -273,9 +274,9 @@ The rest of the audit decisions ([#36](https://github.com/fmicalizzi/moolmesh/is
 
 > Strategy lives in [`VISION_ROADMAP.md`](VISION_ROADMAP.md) (español: [`VISION_ROADMAP.es.md`](VISION_ROADMAP.es.md)); this is the tactical log. Version numbers below are indicative, not committed.
 
-### Tmux observer — in branch / unreleased
+### Tmux observer — next
 
-- **in branch / unreleased** — read-only observer of local and SSH tmux panes: traffic lights, category-shaped cards, Spanish phrases and window summaries from a configurable OpenAI-compatible LLM, exact/probable agent mapping, redacted tails, a live activity panel backed by `/api/tmux/activity`, `mool tmux status` / `mool tmux serve`, MCP `get_tmux_overview`, and its own `~/.moolmesh/tmux.db`. Documented in [`docs/TMUX.md`](docs/TMUX.md) / [`docs/TMUX.es.md`](docs/TMUX.es.md).
+Delivered in `v1.37.0` (see Delivered above). Next, from [`docs/TMUX-decisions.md`](docs/TMUX-decisions.md): the LLM confirming doubtful "question for the user" cases in the same phrase call, a screen fallback for panes without a mapped session, and real-screen verification of the agents still marked `verificado = false`.
 
 ### Workspace axis (new direction — VISION §6)
 

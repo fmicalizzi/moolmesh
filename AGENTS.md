@@ -62,7 +62,10 @@ hub/
 ├── cache/        # event_store.py (events.db), git_store.py (github.db)
 ├── correlation/  # cross-session linking (linker.py)
 ├── digests/      # L1 stats → L2 template → L3 LLM narrative
-├── dashboard/    # HTTP server + SSE + static/*.html (4 views)
+├── dashboard/    # HTTP server + SSE + static/*.html (4 views + /tmux)
+├── tmux/         # read-only tmux observer: collector (local/SSH) → signals/category
+│                 #   → attention (two-axis light) → service; own tmux.db; optional
+│                 #   OpenAI-compatible LLM phrases; patterns_default.toml registry
 ├── analyzers/ renderers/   # analytics, output rendering
 ├── mcp_server.py # read-only MCP (stdio) query tools
 ├── mcp_registry.py # run registry of MCP servers (~/.moolmesh/run/mcp-<pid>.json) for `mool doctor`
@@ -76,6 +79,12 @@ hub/
 - **MCP server** exposes read-only query tools (`get_active_sessions`,
   `get_session_chain`, `search_session_content`, `get_session_detail`, …). These are
   the coordination primitives — treat them as product surface, not plumbing.
+- **Tmux observer** (`hub/tmux/`, `docs/TMUX.md`): off by default
+  (`[tmux] enabled`). It only reads tmux (`list-panes`, `capture-pane`, never a
+  write to a pane), keeps its state in its own `~/.moolmesh/tmux.db`, and reads
+  `events.db` read-only for agent mapping, instructions and last turns. Screen
+  text is never stored; what goes to an LLM is redacted, and a non-local LLM is
+  an explicit opt-in. Its MCP tool `get_tmux_overview` reads `tmux.db` only.
 - **MCP servers outlive upgrades**: each agent session keeps its own `hub.mcp_server`
   until it closes, so the server reports when it runs old code (`get_server_info`, a
   `stale_server` key on dict results) and registers itself in
@@ -288,7 +297,12 @@ This section is a dated snapshot; `gh issue list` is the live source.
    here as issues; a contract change bumps the schema version. The engine is
    built and validated on real repos with both sources; its first release is
    the owner's call (README, "Relation to mool-ops").
-3. **Open in GitHub:** the #84 tracking issue and two proposals from mool-ops
+3. **Tmux observer** (v1.37.0, `docs/TMUX.md`, decisions in
+   `docs/TMUX-decisions.md`): pending — the LLM confirming doubtful
+   "question for the user" cases in the same phrase call, the screen fallback
+   for panes without a mapped session, and real-screen verification of the
+   agents marked `verificado = false` in the pattern registry.
+4. **Open in GitHub:** the #84 tracking issue and two proposals from mool-ops
    for later: [#159](https://github.com/fmicalizzi/moolmesh/issues/159)
    (`snapshot export --timezone`) and
    [#164](https://github.com/fmicalizzi/moolmesh/issues/164) (export releases,
