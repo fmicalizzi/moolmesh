@@ -74,6 +74,48 @@ def test_tmux_page_never_assigns_html_with_api_data():
     assert "innerHTML" not in leftovers
 
 
+def test_tmux_page_has_two_axis_semaphore_and_counts():
+    raw = _html()
+    for needle in ("te_necesita", "para_revisar", "te necesitan",
+                   "para revisar", "trabajando", "quietos", "has-needs",
+                   "window-dots", "win.dots", "reason", "pane-reason"):
+        assert needle in raw, f"missing {needle!r}"
+
+
+def test_tmux_page_has_label_palette_and_actions():
+    raw = _html()
+    for needle in ("fnv1a", "0x811c9dc5", "16777619", "Math.imul",
+                   "labelColor", "LABEL_PALETTE", "label-chip",
+                   "marcar todo visto", "marcar visto", "🔕", "🔔",
+                   "/api/tmux/seen", "/api/tmux/mute", "mostrar todos",
+                   "solo lo que te necesita o está para revisar",
+                   "solo en este navegador",
+                   "silencia para todos y deja de mandar a Qwen",
+                   "mute_key", "muted", "needs", "review"):
+        assert needle in raw, f"missing {needle!r}"
+
+
+def test_tmux_page_palette_avoids_semaphore_colours():
+    raw = _html()
+    for color in ("#0277BD", "#5C6BC0", "#7E57C2", "#AB47BC",
+                  "#D81B60", "#EC407A", "#29B6F6", "#00ACC1",
+                  "#4DB6AC", "#8D6E63", "#657633", "#64748B"):
+        assert color in raw, f"missing palette colour {color}"
+    for old in ("#C62828", "#D58534", "#CBCB2A", "#7ACB2A",
+                "#2ACB2A", "#2ACB7A", "#2ACBCB"):
+        assert old not in raw, f"old semaphore colour still present: {old}"
+
+
+def test_tmux_page_has_workspace_and_title_favicon():
+    raw = _html()
+    for needle in ("localStorage", "LIVE_FILTERS_KEY", "MAIN_FILTERS_KEY",
+                   "Content-Type", "application/json", "method: 'POST'",
+                   "document.title", "Terminales", "canvas",
+                   "toDataURL", "getContext('2d')", "rel = 'icon'"):
+        assert needle in raw, f"missing {needle!r}"
+    assert ".sort(" not in raw
+
+
 def test_existing_pages_link_to_tmux():
     for name in PAGES:
         page = (STATIC / name).read_text(encoding="utf-8")
