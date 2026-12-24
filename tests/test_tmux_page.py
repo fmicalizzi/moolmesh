@@ -196,3 +196,39 @@ def test_tmux_page_window_ordering_ui_and_endpoint():
                    "pointermove", "pointerup"):
         assert needle in raw, f"missing {needle!r}"
     assert ".sort(" not in raw
+
+def test_tmux_page_history_groups_and_pagination():
+    raw = _html()
+    for needle in ("hace minutos", "última hora", "hoy", "ayer", "antes",
+                   "ACTIVITY_GROUPS", "activityBucket", "sameDay",
+                   "activityNowSeconds", "entryAgeSeconds", "mergeActivityFeed",
+                   "activityLast", "activityHasMore", "activityLoadingMore",
+                   "activityGeneratedAt", "ACTIVITY_LIMIT = 100",
+                   "loadMoreActivity", "onSideScroll", "side-panel-body",
+                   "/api/tmux/activity?before=' +", "'&limit=' +",
+                   "doc.more", "before="):
+        assert needle in raw, f"missing {needle!r}"
+    assert "sin datos" not in raw
+    assert "sin actividad" not in raw
+
+
+def test_tmux_page_never_empty_messages():
+    raw = _html()
+    for needle in ("noMovementMessage", "lastMovementInfo",
+                   "'sin movimiento en '", "' min · lo último: '",
+                   "todavía no hay historial", "horas", "fmtAge"):
+        if needle == "horas":
+            continue
+        assert needle in raw, f"missing {needle!r}"
+    assert "sin movimiento en X min · lo último:" in raw or         "sin movimiento en ' + x + ' min · lo último: " in raw
+    assert "todavía no hay historial" in raw
+
+
+def test_tmux_page_feed_kinds_and_typing():
+    raw = _html()
+    for needle in ("side-entry-frase", "side-entry-escribiendo", "kind",
+                   "✍️ tú escribiendo", "✍️ escribiendo", "chip-typing",
+                   "entryIsTyping", "typingChip", "pane.typing === true",
+                   "typing.push", "typing.concat(rest)",
+                   "opacity: .82"):
+        assert needle in raw, f"missing {needle!r}"

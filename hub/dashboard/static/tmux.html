@@ -125,6 +125,16 @@
   .side-entry-sep { color: var(--muted); flex: 0 0 auto; }
   .side-entry-where { color: var(--muted); overflow-wrap: anywhere; }
   .side-entry-label { color: var(--text); overflow-wrap: anywhere; }
+  .side-entry-frase { opacity: .82; }
+  .side-entry-frase:hover { opacity: 1; }
+  .side-entry-frase .side-entry-label { color: var(--muted); }
+  .side-entry-escribiendo .side-entry-label { color: var(--accent); font-weight: 600; }
+  .side-feed-group { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+  .side-feed-group:first-child { margin-top: 0; }
+  .side-group-title { font-size: 9px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); padding: 3px 4px 1px; border-bottom: 1px solid var(--bg3); margin-bottom: 2px; }
+  .side-nomove { font-style: normal; line-height: 1.4; }
+  .side-more { color: var(--muted); font-size: 10px; padding: 5px 4px; text-align: center; font-style: italic; }
+  .chip-typing { color: var(--accent); border-color: rgba(200,184,138,.55); background: rgba(200,184,138,.12); font-weight: 600; }
   .side-open {
     display: none; position: fixed; right: 12px; bottom: 14px; z-index: 95;
     background: var(--bg2); border: 1px solid var(--accent); border-radius: 14px;
@@ -452,6 +462,11 @@
   var activityNow = [];
   var activityLastTs = null;
   var activityPolling = false;
+  var activityLast = null;
+  var activityHasMore = false;
+  var activityLoadingMore = false;
+  var activityGeneratedAt = null;
+  var ACTIVITY_LIMIT = 100;
   var flashKey = '';
   var flashTimer = null;
   var faviconLink = null;
@@ -846,6 +861,11 @@
     return el('span', 'cat-tag cat-tag-' + cat, CATEGORY_LABELS[cat] || CATEGORY_LABELS.otro);
   }
 
+  function typingChip(pane) {
+    if (!pane || pane.typing !== true) return null;
+    return el('span', 'chip chip-typing', '✍️ escribiendo');
+  }
+
   function panePhraseText(pane) {
     if (pane && pane.private === true) return 'oculto por privacidad';
     if (pane && pane.phrase && String(pane.phrase).trim()) return String(pane.phrase);
@@ -890,6 +910,8 @@
     if (!provider) provider = pane.command ? String(pane.command) : 'agente';
     if (priv) provider = 'agente';
     top.appendChild(el('span', 'agent-provider', provider));
+    var agentTyping = typingChip(pane);
+    if (agentTyping) top.appendChild(agentTyping);
     if (ag && ag.confidence === 'probable') {
       var conf = el('span', 'chip chip-confidence', 'probable');
       conf.title = 'mapeo por carpeta y actividad';
@@ -957,6 +979,8 @@
     appendInlinePhrase(line, pane, priv);
     appendPaneReason(line, pane, true);
     line.appendChild(categoryTag(cat));
+    var inlineTyping = typingChip(pane);
+    if (inlineTyping) line.appendChild(inlineTyping);
     row.appendChild(line);
   }
 
@@ -966,6 +990,8 @@
     head.appendChild(dot(light));
     if (pane.command) head.appendChild(el('span', 'pane-cmd-line', pane.command));
     head.appendChild(categoryTag('shell_ejecutando'));
+    var mediumTyping = typingChip(pane);
+    if (mediumTyping) head.appendChild(mediumTyping);
     appendPhraseWarn(head, pane, priv);
     row.appendChild(head);
     var phrase = el('div', 'pane-phrase pane-phrase-medium' + (priv ? ' private-text' : ''), panePhraseText(pane));
@@ -981,6 +1007,8 @@
       location = String(pane.location);
     }
     row.appendChild(dot(light));
+    var minTyping = typingChip(pane);
+    if (minTyping) row.appendChild(minTyping);
     var text = paneTmuxId(pane, winIndex) + ' · shell' + (location ? ' · ' + location : '');
     row.appendChild(el('span', 'pane-minimal-line', text));
     var reason = paneReasonText(pane);
@@ -2212,15 +2240,62 @@
     renderLiveFilters();
   }
 
-  function renderSideEntry(entry) {
-    var btn = el('button', 'side-entry');
+  var ACTIVITY_GROUPS = [
+    ['recent', 'hace minutos'],
+    ['hour', 'última hora'],
+    ['today', 'hoy'],
+    ['yesterday', 'ayer'],
+    ['earlier', 'antes']
+  ];
+
+  function activityNowSeconds() {
+    if (activityGeneratedAt !== null && activityGeneratedAt !== undefined) {
+      var n = Number(activityGeneratedAt);
+      if (!isNaN(n)) return n;
+    }
+    return Math.floor(Date.now() / 1000);
+  }
+
+  function entryAgeSeconds(entry) {
+    if (!entry) return null;
+    if (entry.ago_s !== undefined && entry.ago_s !== null && !isNaN(Number(entry.ago_s))) {
+      return Number(entry.ago_s);
+    }
+    if (entry.changed_ago_s !== undefined && entry.changed_ago_s !== null &&
+        !isNaN(Number(entry.changed_ago_s))) {
+      return Number(entry.changed_ago_s);
+    }
+    var ts = Number(entry.ts);
+    if (!isNaN(ts)) return Math.max(0, activityNowSeconds() - ts);
+    return null;
+  }
+
+  function entryIsTyping(entry) {
+    if (!entry) return false;
+    if (entry.typing === true || entry.kind === 'escribiendo') return true;
+    if (entry.key) {
+      var pane = findPane(entry.key);
+      if (pane && pane.typing === true) return true;
+    }
+    return false;
+  }
+
+  function renderSideEntry(entry, isNow) {
+    var kind = entry && entry.kind ? String(entry.kind) : '';
+    var isTyping = kind === 'escribiendo' || (!!isNow && entryIsTyping(entry));
+    var cls = 'side-entry';
+    if (kind === 'frase') cls += ' side-entry-frase';
+    else if (isTyping) cls += ' side-entry-escribiendo';
+    else if (kind === 'estado') cls += ' side-entry-estado';
+    var btn = el('button', cls);
     btn.type = 'button';
     btn.dataset.key = entry && entry.key ? String(entry.key) : '';
-    var ago = entry && entry.ago_s !== undefined ? entry.ago_s : (entry ? entry.changed_ago_s : null);
+    btn.dataset.kind = isTyping ? 'escribiendo' : kind;
+    var ago = entryAgeSeconds(entry);
     var host = entry && entry.host ? String(entry.host) : '';
     var tmuxId = entry && entry.tmux_id !== undefined && entry.tmux_id !== null ? String(entry.tmux_id) : '';
     var label = sideEntryWindowLabel(entry);
-    var text = sideEntryText(entry);
+    var text = isTyping ? '✍️ tú escribiendo' : sideEntryText(entry);
     btn.title = host ? host + ' · ' + tmuxId : tmuxId;
     if (label) btn.appendChild(labelChip(label, 'side-entry-project'));
     btn.appendChild(dot(entry ? entry.light : 'gris'));
@@ -2232,18 +2307,141 @@
     return btn;
   }
 
-  function renderSideList(id, entries, emptyText) {
-    var box = document.getElementById(id);
+  function oldestActivityTs() {
+    var oldest = null;
+    activityFeed.forEach(function (entry) {
+      var ts = Number(entry && entry.ts);
+      if (isNaN(ts)) return;
+      if (oldest === null || ts < oldest) oldest = ts;
+    });
+    return oldest;
+  }
+
+  function sameDay(a, b) {
+    return a.getFullYear() === b.getFullYear() &&
+      a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  }
+
+  function activityBucket(ts) {
+    var n = Number(ts);
+    if (isNaN(n)) return 'earlier';
+    var now = activityNowSeconds();
+    var age = now - n;
+    if (age < 600) return 'recent';
+    if (age < 3600) return 'hour';
+    var when = new Date(n * 1000);
+    var nowDate = new Date(now * 1000);
+    if (sameDay(when, nowDate)) return 'today';
+    var yesterday = new Date(nowDate.getTime());
+    yesterday.setDate(yesterday.getDate() - 1);
+    if (sameDay(when, yesterday)) return 'yesterday';
+    return 'earlier';
+  }
+
+  function lastMovementInfo() {
+    if (activityLast && (activityLast.label || activityLast.tmux_id ||
+        activityLast.ago_s !== undefined)) {
+      var ago = activityLast.ago_s !== undefined && activityLast.ago_s !== null
+        ? Number(activityLast.ago_s) : null;
+      return {
+        label: activityLast.label ? String(activityLast.label) : '',
+        tmux_id: activityLast.tmux_id !== undefined && activityLast.tmux_id !== null
+          ? String(activityLast.tmux_id) : '',
+        ago_s: ago !== null && !isNaN(ago) ? ago : null
+      };
+    }
+    if (activityFeed.length) {
+      var entry = activityFeed[0];
+      return {
+        label: sideEntryWindowLabel(entry),
+        tmux_id: entry.tmux_id !== undefined && entry.tmux_id !== null
+          ? String(entry.tmux_id) : '',
+        ago_s: entryAgeSeconds(entry)
+      };
+    }
+    return null;
+  }
+
+  function noMovementMessage() {
+    var info = lastMovementInfo();
+    if (!info) return 'todavía no hay historial';
+    var label = info.label || '';
+    var tmuxId = info.tmux_id || '';
+    var who = label && tmuxId ? label + ' ' + tmuxId : (label || tmuxId || '—');
+    var ago = info.ago_s;
+    var x = (ago !== null && ago !== undefined && !isNaN(Number(ago)))
+      ? Math.max(1, Math.floor(Number(ago) / 60)) : '—';
+    var y = (ago !== null && ago !== undefined && !isNaN(Number(ago)))
+      ? fmtAge(ago) : '—';
+    return 'sin movimiento en ' + x + ' min · lo último: ' + who + ' hace ' + y;
+  }
+
+  function renderNowList() {
+    var box = document.getElementById('live-now');
     if (!box) return;
     box.textContent = '';
-    var list = Array.isArray(entries) ? entries : [];
-    if (!list.length) {
-      box.appendChild(el('div', 'side-empty', emptyText));
+    var visible = filterLiveEntries(activityNow);
+    var typing = [];
+    var rest = [];
+    visible.forEach(function (entry) {
+      if (entryIsTyping(entry)) typing.push(entry);
+      else rest.push(entry);
+    });
+    var ordered = typing.concat(rest);
+    if (ordered.length) {
+      ordered.forEach(function (entry) {
+        box.appendChild(renderSideEntry(entry, true));
+      });
       return;
     }
-    list.forEach(function (entry) {
-      box.appendChild(renderSideEntry(entry));
+    var hasHistory = activityFeed.length > 0 || activityLast !== null;
+    box.appendChild(el('div', 'side-empty side-nomove',
+      hasHistory ? noMovementMessage() : 'todavía no hay historial'));
+  }
+
+  function appendMoreIndicator(box) {
+    if (activityLoadingMore) {
+      box.appendChild(el('div', 'side-more', 'cargando…'));
+    } else if (activityHasMore) {
+      box.appendChild(el('div', 'side-more', 'deslizá para ver más'));
+    }
+  }
+
+  function renderFeedList() {
+    var box = document.getElementById('live-feed');
+    if (!box) return;
+    box.textContent = '';
+    var visible = filterLiveEntries(activityFeed);
+    if (!activityFeed.length) {
+      var emptyText = activityLast !== null ? noMovementMessage() : 'todavía no hay historial';
+      box.appendChild(el('div', 'side-empty side-nomove', emptyText));
+      appendMoreIndicator(box);
+      return;
+    }
+    if (!visible.length) {
+      box.appendChild(el('div', 'side-empty', 'sin resultados con estos filtros'));
+      appendMoreIndicator(box);
+      return;
+    }
+    var groups = {};
+    ACTIVITY_GROUPS.forEach(function (def) { groups[def[0]] = []; });
+    visible.forEach(function (entry) {
+      var bucket = activityBucket(entry && entry.ts);
+      if (!groups[bucket]) groups[bucket] = [];
+      groups[bucket].push(entry);
     });
+    ACTIVITY_GROUPS.forEach(function (def) {
+      var list = groups[def[0]];
+      if (!list || !list.length) return;
+      var group = el('div', 'side-feed-group');
+      group.dataset.group = def[0];
+      group.appendChild(el('div', 'side-group-title', def[1]));
+      list.forEach(function (entry) {
+        group.appendChild(renderSideEntry(entry));
+      });
+      box.appendChild(group);
+    });
+    appendMoreIndicator(box);
   }
 
   function mergeActivityFeed(incoming) {
@@ -2252,7 +2450,10 @@
     var deduped = [];
     activityFeed.concat(incoming).forEach(function (entry) {
       if (!entry) return;
-      var id = String(entry.ts) + '\u0000' + String(entry.key);
+      var rawTs = Number(entry.ts);
+      var tsKey = isNaN(rawTs) ? String(entry.ts) : String(rawTs);
+      var id = tsKey + '\u0000' + String(entry.key) + '\u0000' +
+        String(entry.kind || '') + '\u0000' + String(entry.text || '');
       if (Object.prototype.hasOwnProperty.call(seen, id)) return;
       seen[id] = true;
       deduped.push(entry);
@@ -2269,7 +2470,7 @@
       }
       sorted.splice(pos, 0, entry);
     });
-    activityFeed = sorted.slice(0, 60);
+    activityFeed = sorted;
     var newest = null;
     activityFeed.forEach(function (entry) {
       var ts = Number(entry.ts);
@@ -2280,8 +2481,48 @@
 
   function renderActivityLists(nowEntries) {
     if (Array.isArray(nowEntries)) activityNow = nowEntries;
-    renderSideList('live-now', filterLiveEntries(activityNow), 'sin datos');
-    renderSideList('live-feed', filterLiveEntries(activityFeed), 'sin actividad');
+    renderNowList();
+    renderFeedList();
+  }
+
+  function loadMoreActivity() {
+    if (activityLoadingMore || !activityHasMore) return;
+    var oldest = oldestActivityTs();
+    if (oldest === null) return;
+    activityLoadingMore = true;
+    renderFeedList();
+    var url = '/api/tmux/activity?before=' + encodeURIComponent(String(oldest)) +
+      '&limit=' + encodeURIComponent(String(ACTIVITY_LIMIT));
+    fetch(url, { cache: 'no-store' })
+      .then(function (resp) {
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.json();
+      })
+      .then(function (doc) {
+        if (!doc) return;
+        if (doc.generated_at !== undefined && doc.generated_at !== null) {
+          activityGeneratedAt = doc.generated_at;
+        }
+        if (doc.last) activityLast = doc.last;
+        if (typeof doc.more === 'boolean') activityHasMore = doc.more;
+        if (Array.isArray(doc.feed) && doc.feed.length) mergeActivityFeed(doc.feed);
+        else activityHasMore = false;
+      })
+      .catch(function () {
+        /* el panel mantiene lo último que tenía */
+      })
+      .then(function () {
+        activityLoadingMore = false;
+        renderActivityLists(activityNow);
+      });
+  }
+
+  function onSideScroll() {
+    var box = document.getElementById('side-panel-body');
+    if (!box) return;
+    if (box.scrollTop + box.clientHeight >= box.scrollHeight - 40) {
+      loadMoreActivity();
+    }
   }
 
   function postJson(url, payload) {
@@ -2369,7 +2610,13 @@
         return resp.json();
       })
       .then(function (doc) {
-        mergeActivityFeed(doc && Array.isArray(doc.feed) ? doc.feed : []);
+        if (!doc) return;
+        if (doc.generated_at !== undefined && doc.generated_at !== null) {
+          activityGeneratedAt = doc.generated_at;
+        }
+        if (doc.last) activityLast = doc.last;
+        if (typeof doc.more === 'boolean') activityHasMore = doc.more;
+        if (Array.isArray(doc.feed)) mergeActivityFeed(doc.feed);
         renderActivityLists(doc && Array.isArray(doc.now) ? doc.now : []);
       })
       .catch(function () {
@@ -2563,6 +2810,8 @@
     if (closeBtn) closeBtn.addEventListener('click', closeDialog);
     var sidePanel = document.getElementById('side-panel');
     if (sidePanel) sidePanel.addEventListener('click', onActivityClick);
+    var sideBody = document.getElementById('side-panel-body');
+    if (sideBody) sideBody.addEventListener('scroll', onSideScroll);
     var sideToggle = document.getElementById('side-toggle');
     if (sideToggle) {
       sideToggle.addEventListener('click', function () {
