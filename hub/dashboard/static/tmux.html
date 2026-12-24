@@ -155,13 +155,40 @@
   .session-label { overflow-wrap: anywhere; }
   .windows { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }
   .window-card { background: var(--bg2); border: 1px solid var(--border); border-left: 3px solid var(--border); border-radius: 8px; padding: 12px; min-width: 0; }
-  .window-card.w-rojo { border-left-color: var(--red); }
-  .window-card.w-ambar { border-left-color: var(--amber); }
-  .window-card.w-verde { border-left-color: var(--green); }
-  .window-card.w-gris { border-left-color: var(--grey); }
-  .window-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .window-card.w-rojo, .window-card.w-ambar, .window-card.w-verde, .window-card.w-gris { border-left-color: var(--border); }
+  .window-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
   .window-title { font-weight: 600; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
   .window-light-lbl { margin-left: auto; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  .window-card.has-needs { border-left-color: var(--red); }
+  .window-card.muted { opacity: .68; }
+  .window-card.muted .window-body { display: none; }
+  .window-actions { display: flex; align-items: center; gap: 5px; margin-left: auto; flex-wrap: wrap; }
+  .window-btn { font: inherit; font-size: 10px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; }
+  .window-btn:hover { color: var(--text); border-color: var(--accent); }
+  .window-btn.window-mute { font-size: 12px; padding: 0 5px; line-height: 1.4; }
+  .window-badge { font-size: 10px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--border); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .window-badge.badge-needs { color: var(--red); border-color: rgba(229,72,77,.45); }
+  .window-badge.badge-review { color: var(--amber); border-color: rgba(245,165,36,.45); }
+  .window-dots { display: flex; flex-wrap: wrap; gap: 3px; margin: 0 0 6px 2px; }
+  .window-dots .dot { width: 8px; height: 8px; }
+  .label-chip { display: inline-block; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,.18); font-size: 11px; font-weight: 700; line-height: 1.4; max-width: 100%; overflow-wrap: anywhere; }
+  .window-head .label-chip { font-size: 12px; }
+  .filter-chip { font: inherit; font-size: 10px; padding: 2px 7px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer; white-space: nowrap; }
+  .filter-chip:hover { border-color: var(--accent); }
+  .filter-chip.active { border-color: var(--accent); color: var(--text); background: rgba(200,184,138,.12); }
+  .filter-chip.off { opacity: .48; text-decoration: line-through; }
+  .filter-chip.filter-project { color: #101115; font-weight: 700; }
+  .filter-chip.filter-project.off { opacity: .42; text-decoration: line-through; }
+  .filter-chip.filter-project.only { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .filter-chip:focus-visible, .window-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .filter-row { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }
+  .filter-row-lbl { font-size: 10px; color: var(--muted); align-self: center; }
+  .filter-attn { display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--text); margin-top: 4px; cursor: pointer; }
+  .side-entry-project { flex: 0 0 auto; }
+  .filter-note { display: block; font-size: 9px; color: var(--muted); margin-bottom: 5px; line-height: 1.35; }
+  .side-filters { border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 10px; }
+  .category-filters { background: var(--bg2); border-bottom: 1px solid var(--border); padding: 7px 16px; font-size: 11px; color: var(--muted); }
+  .category-filters .filter-row { margin-bottom: 0; align-items: center; }
   .window-summary { font-size: 12px; color: var(--text); overflow-wrap: anywhere; margin-bottom: 2px; }
   .window-age { font-size: 10px; color: var(--muted); margin-bottom: 4px; }
   .window-last { font-size: 11px; color: var(--text); overflow-wrap: anywhere; margin-bottom: 8px; }
@@ -213,6 +240,12 @@
   .pane-cat-editor, .pane-cat-ssh, .pane-cat-otro { padding: 6px 4px; }
   .pane-cat-editor .pane-line, .pane-cat-ssh .pane-line, .pane-cat-otro .pane-line { font-size: 11px; }
   .pane-phrase { font-size: 12px; color: var(--text); overflow-wrap: anywhere; }
+  .pane-reason { font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
+  .pane-body > .pane-reason { display: block; margin: 2px 0 4px; }
+  .dialog-reason { margin: 4px 0 6px; font-size: 11px; }
+  .pane-reason-inline { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+  .pane-reason-minimal { display: block; margin-top: 1px; }
+  .pane-cat-shell_ejecutando > .pane-reason { display: block; margin-top: 2px; }
   .pane-phrase.private-text, .dialog-phrase.private-text { color: var(--muted); font-style: italic; }
   .phrase-warn { color: var(--amber); cursor: help; font-size: 12px; flex: 0 0 auto; }
   .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
@@ -326,6 +359,8 @@
   </div>
 </details>
 
+<div class="category-filters" id="main-category-filters"></div>
+
 <main id="hosts"></main>
 
 <aside class="side-panel" id="side-panel" aria-label="En vivo">
@@ -334,6 +369,7 @@
     <button type="button" class="side-toggle" id="side-toggle" aria-label="Colapsar panel" aria-expanded="true">‹</button>
   </div>
   <div class="side-panel-body" id="side-panel-body">
+    <div class="side-filters" id="live-filters"></div>
     <section class="side-section">
       <h2 class="side-section-title">Ahora</h2>
       <div class="side-list" id="live-now"></div>
@@ -378,16 +414,88 @@
   var sideCollapsed = false;
   var drawerOpen = false;
   var activityFeed = [];
+  var activityNow = [];
   var activityLastTs = null;
   var activityPolling = false;
   var flashKey = '';
   var flashTimer = null;
+  var faviconLink = null;
+  var LIVE_FILTERS_KEY = 'tmux:live-filters';
+  var MAIN_FILTERS_KEY = 'tmux:main-filters';
+  var ALL_CATEGORIES = ['agente', 'monitor_sistema', 'monitor_flujo', 'servidor',
+                        'shell_ejecutando', 'shell_inactiva', 'editor', 'ssh', 'otro'];
+  var FILTER_CATEGORY_LABELS = {
+    agente: 'agente',
+    monitor_sistema: 'monitor del sistema',
+    monitor_flujo: 'monitor de flujo',
+    servidor: 'servidor',
+    shell_ejecutando: 'shell ejecutando',
+    shell_inactiva: 'shell inactiva',
+    editor: 'editor',
+    ssh: 'ssh',
+    otro: 'otro'
+  };
+  var liveFilters = {
+    hiddenCats: ['monitor_flujo', 'monitor_sistema'],
+    hiddenLabels: [],
+    onlyLabel: '',
+    attentionOnly: false
+  };
+  var mainHiddenCats = [];
+
+  /* Reusable project-label palette: FNV-1a (32-bit) hash of the label -> index in
+     12 curated colours. Copy this block to other dashboard views. The tones avoid the
+     traffic-light hues (no pure red, amber/orange, yellow or green) so a project chip
+     never reads as a status dot. Every text/background pair is >= 4.5:1 and every
+     background is >= 3:1 against the card colour #14141A. */
+  var LABEL_PALETTE = [
+    { bg: '#0277BD', fg: '#FFFFFF' },
+    { bg: '#5C6BC0', fg: '#FFFFFF' },
+    { bg: '#7E57C2', fg: '#FFFFFF' },
+    { bg: '#AB47BC', fg: '#FFFFFF' },
+    { bg: '#D81B60', fg: '#FFFFFF' },
+    { bg: '#EC407A', fg: '#101115' },
+    { bg: '#29B6F6', fg: '#101115' },
+    { bg: '#00ACC1', fg: '#101115' },
+    { bg: '#4DB6AC', fg: '#101115' },
+    { bg: '#8D6E63', fg: '#FFFFFF' },
+    { bg: '#657633', fg: '#FFFFFF' },
+    { bg: '#64748B', fg: '#FFFFFF' }
+  ];
+
+  function fnv1a(text) {
+    var h = 0x811c9dc5;
+    var s = String(text === null || text === undefined ? '' : text);
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h >>> 0;
+  }
+
+  function labelColor(label) {
+    return LABEL_PALETTE[fnv1a(label) % LABEL_PALETTE.length];
+  }
+
+  window.labelColor = labelColor;
+  window.TMUX_LABEL_PALETTE = LABEL_PALETTE;
 
   function el(tag, cls, text) {
     var node = document.createElement(tag);
     if (cls) node.className = cls;
     if (text !== undefined && text !== null) node.textContent = String(text);
     return node;
+  }
+
+  function labelChip(label, extraClass) {
+    var text = label === null || label === undefined ? '' : String(label);
+    var chip = el('span', 'label-chip' + (extraClass ? ' ' + extraClass : ''), text);
+    if (text) {
+      var colors = labelColor(text);
+      chip.style.backgroundColor = colors.bg;
+      chip.style.color = colors.fg;
+    }
+    return chip;
   }
 
   function normalizeLight(light) {
@@ -400,6 +508,133 @@
 
   function isAttention(light) {
     return light === 'rojo' || light === 'ambar';
+  }
+
+  function paneAttention(pane) {
+    if (!pane) return '';
+    var a = pane.attention;
+    if (a === 'te_necesita' || a === 'para_revisar' || a === 'nada') return a;
+    return '';
+  }
+
+  function paneNeedsAttention(pane) {
+    var a = paneAttention(pane);
+    if (a) return a === 'te_necesita' || a === 'para_revisar';
+    return isAttention(pane ? pane.light : 'gris');
+  }
+
+  function paneActivity(pane) {
+    if (pane && typeof pane.activity === 'string' && pane.activity) {
+      return normalizeLight(pane.activity);
+    }
+    return normalizeLight(pane ? pane.light : 'gris');
+  }
+
+  function paneReasonText(pane) {
+    if (!pane || pane.reason === null || pane.reason === undefined) return '';
+    var r = String(pane.reason).trim();
+    if (!r) return '';
+    if (pane.private === true) return 'oculto por privacidad';
+    return r;
+  }
+
+  function appendPaneReason(parent, pane, inline) {
+    var text = paneReasonText(pane);
+    if (!text) return;
+    var node = el('span', 'pane-reason' + (inline ? ' pane-reason-inline' : ''), text);
+    parent.appendChild(node);
+  }
+
+  function windowLabelOnly(win) {
+    if (win && win.label !== undefined && win.label !== null && String(win.label).trim() !== '') {
+      return String(win.label);
+    }
+    if (win && win.name) return String(win.name);
+    return '';
+  }
+
+  function legacyWindowTitle(index, name) {
+    return index + ' · ' + name;
+  }
+
+  function windowTitleText(win) {
+    var index = win && win.index !== undefined && win.index !== null ? String(win.index) : '—';
+    var name = win && win.name ? String(win.name) : '';
+    if (win && win.label !== undefined && win.label !== null && String(win.label).trim() !== '') {
+      return String(win.label);
+    }
+    return legacyWindowTitle(index, name);
+  }
+
+  function windowActivityColor(win, panes) {
+    if (win && typeof win.activity === 'string' && win.activity) {
+      return normalizeLight(win.activity);
+    }
+    var hasActivity = false;
+    var working = false;
+    var review = false;
+    (panes || []).forEach(function (p) {
+      if (p && typeof p.activity === 'string' && p.activity) hasActivity = true;
+      if (p && p.activity === 'trabajando') working = true;
+      if (paneAttention(p) === 'para_revisar') review = true;
+    });
+    if (hasActivity) {
+      if (working) return 'verde';
+      if (review) return 'ambar';
+      return 'gris';
+    }
+    if (win && typeof win.light === 'string' && win.light) return normalizeLight(win.light);
+    var lights = [];
+    (panes || []).forEach(function (p) { lights.push(normalizeLight(p && p.light)); });
+    if (lights.indexOf('rojo') >= 0) return 'rojo';
+    if (lights.indexOf('ambar') >= 0) return 'ambar';
+    if (lights.indexOf('verde') >= 0) return 'verde';
+    return 'gris';
+  }
+
+  function windowNeeds(win, panes) {
+    if (win && win.needs !== undefined && win.needs !== null) {
+      var n = Number(win.needs);
+      return isNaN(n) ? 0 : Math.max(0, n);
+    }
+    var count = 0;
+    (panes || []).forEach(function (p) {
+      if (paneAttention(p) === 'te_necesita') count += 1;
+      else if (!paneAttention(p) && p && p.light === 'rojo') count += 1;
+    });
+    return count;
+  }
+
+  function windowReview(win, panes) {
+    if (win && win.review !== undefined && win.review !== null) {
+      var n = Number(win.review);
+      return isNaN(n) ? 0 : Math.max(0, n);
+    }
+    var count = 0;
+    (panes || []).forEach(function (p) {
+      if (paneAttention(p) === 'para_revisar') count += 1;
+      else if (!paneAttention(p) && p && p.light === 'ambar') count += 1;
+    });
+    return count;
+  }
+
+  function windowDots(win, panes) {
+    if (win && Array.isArray(win.dots)) {
+      return win.dots.map(function (l) { return normalizeLight(l); });
+    }
+    return (panes || []).map(function (p) { return normalizeLight(p && p.light); });
+  }
+
+  function windowMuteKey(win, hostName, sessionName) {
+    if (win && win.mute_key !== undefined && win.mute_key !== null && String(win.mute_key).trim() !== '') {
+      return String(win.mute_key);
+    }
+    var name = win && win.name ? String(win.name) : (win && win.label ? String(win.label) : '');
+    return String(hostName || '') + ':' + String(sessionName || '') + ':' + name;
+  }
+
+  function isWindowMuted(win) {
+    return !!(win && win.muted === true);
   }
 
   function fmtAge(sec) {
@@ -457,11 +692,35 @@
     if (node) node.textContent = 'Última actualización: ' + fmtTime(generatedAt);
   }
 
+  function hasNewCounts(data) {
+    if (!data) return false;
+    return Object.prototype.hasOwnProperty.call(data, 'te_necesita') ||
+      Object.prototype.hasOwnProperty.call(data, 'para_revisar') ||
+      Object.prototype.hasOwnProperty.call(data, 'trabajando') ||
+      Object.prototype.hasOwnProperty.call(data, 'quietos');
+  }
+
   function renderCounts(counts) {
     var box = document.getElementById('counts');
     if (!box) return;
     box.textContent = '';
     var data = counts || {};
+    if (hasNewCounts(data)) {
+      [
+        ['te_necesita', 'te necesitan', 'rojo'],
+        ['para_revisar', 'para revisar', 'ambar'],
+        ['trabajando', 'trabajando', 'verde'],
+        ['quietos', 'quietos', 'gris']
+      ].forEach(function (def) {
+        var item = el('span', 'count-item count-' + def[0]);
+        item.appendChild(dot(def[2]));
+        var value = data[def[0]];
+        item.appendChild(el('span', 'count-num', value === null || value === undefined ? 0 : value));
+        item.appendChild(el('span', 'count-lbl', def[1]));
+        box.appendChild(item);
+      });
+      return;
+    }
     ['rojo', 'ambar', 'verde', 'gris'].forEach(function (key) {
       var item = el('span', 'count-item');
       item.appendChild(dot(key));
@@ -589,6 +848,7 @@
     phraseRow.appendChild(el('span', 'pane-phrase pane-phrase-agente' + (priv ? ' private-text' : ''), panePhraseText(pane)));
     appendPhraseWarn(phraseRow, pane, priv);
     body.appendChild(phraseRow);
+    appendPaneReason(body, pane, false);
 
     if (!priv && pane.detail && String(pane.detail).trim()) {
       var detail = el('div', 'pane-detail');
@@ -639,6 +899,7 @@
       line.appendChild(el('span', 'pane-cmd-line', pane.command));
     }
     appendInlinePhrase(line, pane, priv);
+    appendPaneReason(line, pane, true);
     line.appendChild(categoryTag(cat));
     row.appendChild(line);
   }
@@ -653,17 +914,21 @@
     row.appendChild(head);
     var phrase = el('div', 'pane-phrase pane-phrase-medium' + (priv ? ' private-text' : ''), panePhraseText(pane));
     row.appendChild(phrase);
+    appendPaneReason(row, pane, false);
   }
 
-  function renderMinimalPane(pane, row, priv, winIndex) {
+  function renderMinimalPane(pane, row, priv, winIndex, light) {
     var location = '';
     if (priv) {
       location = 'oculto por privacidad';
     } else if (pane.location && String(pane.location).trim()) {
       location = String(pane.location);
     }
+    row.appendChild(dot(light));
     var text = paneTmuxId(pane, winIndex) + ' · shell' + (location ? ' · ' + location : '');
     row.appendChild(el('span', 'pane-minimal-line', text));
+    var reason = paneReasonText(pane);
+    if (reason) row.appendChild(el('span', 'pane-reason pane-reason-minimal', reason));
   }
 
   function renderPane(pane, winIndex) {
@@ -688,33 +953,98 @@
     } else if (cat === 'shell_ejecutando') {
       renderMediumPane(pane, row, priv, winIndex, light);
     } else if (cat === 'shell_inactiva') {
-      renderMinimalPane(pane, row, priv, winIndex);
+      renderMinimalPane(pane, row, priv, winIndex, light);
     } else {
       renderInlinePane(pane, row, priv, winIndex, light, cat, true);
     }
     return row;
   }
 
-  function renderWindow(win, panes) {
+  function renderWindow(win, panes, hostName, sessionName, allPanes) {
+    var fullPanes = Array.isArray(allPanes) ? allPanes : panes;
     var light = normalizeLight(win ? win.light : 'gris');
-    var card = el('article', 'window-card w-' + light);
+    var activity = windowActivityColor(win, fullPanes);
+    var needs = windowNeeds(win, fullPanes);
+    var review = windowReview(win, fullPanes);
+    var muted = isWindowMuted(win);
+    var muteKey = windowMuteKey(win, hostName, sessionName);
+    var label = windowTitleText(win);
+    var card = el('article', 'window-card w-' + light + (needs > 0 ? ' has-needs' : '') + (muted ? ' muted' : ''));
+    card.dataset.muteKey = muteKey;
+    card.dataset.muted = muted ? '1' : '0';
+    card.dataset.label = windowLabelOnly(win);
+
     var head = el('div', 'window-head');
-    head.appendChild(dot(light));
-    var index = win && win.index !== undefined && win.index !== null ? String(win.index) : '—';
-    var name = win && win.name ? String(win.name) : '';
-    head.appendChild(el('span', 'window-title', index + ' · ' + name));
-    head.appendChild(el('span', 'window-light-lbl', LIGHT_LABELS[light]));
+    head.appendChild(dot(activity));
+    head.appendChild(labelChip(label, 'window-title'));
+
+    if (needs > 0) {
+      var needsBadge = el('span', 'window-badge badge-needs', '🔴 ' + needs);
+      needsBadge.title = needs + ' te necesita' + (needs === 1 ? '' : 'n');
+      head.appendChild(needsBadge);
+    }
+    if (!muted && review > 0) {
+      var reviewBadge = el('span', 'window-badge badge-review', '🟡 ' + review);
+      reviewBadge.title = review + ' para revisar';
+      head.appendChild(reviewBadge);
+    }
+
+    var actions = el('div', 'window-actions');
+    if (!muted && review > 0) {
+      var btnSeen = el('button', 'window-btn window-seen-all', 'marcar todo visto');
+      btnSeen.type = 'button';
+      btnSeen.addEventListener('click', function (ev) {
+        if (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+        postJson('/api/tmux/seen', { window: muteKey }).then(refreshNow, function () {});
+      });
+      actions.appendChild(btnSeen);
+    }
+    var btnMute = el('button', 'window-btn window-mute', muted ? '🔔' : '🔕');
+    btnMute.type = 'button';
+    btnMute.setAttribute('aria-label', muted
+      ? 'reactivar ventana'
+      : 'silencia para todos y deja de mandar a Qwen');
+    btnMute.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    btnMute.title = muted
+      ? 'reactivar ventana (vuelve a avisar y a mandar a Qwen)'
+      : 'silencia para todos y deja de mandar a Qwen';
+    btnMute.addEventListener('click', function (ev) {
+      if (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+      postJson('/api/tmux/mute', { key: muteKey, muted: !muted }).then(refreshNow, function () {});
+    });
+    actions.appendChild(btnMute);
+    head.appendChild(actions);
     card.appendChild(head);
 
+    var bodyWrap = el('div', 'window-body');
+    bodyWrap.hidden = muted;
+    var dots = windowDots(win, fullPanes);
+    if (dots.length) {
+      var dotsRow = el('div', 'window-dots');
+      dots.forEach(function (dotLight, idx) {
+        var pane = fullPanes[idx];
+        var d = dot(dotLight);
+        d.title = pane ? paneTmuxId(pane, win ? win.index : null) : '';
+        dotsRow.appendChild(d);
+      });
+      bodyWrap.appendChild(dotsRow);
+    }
+
     var summary = win && win.summary ? String(win.summary) : '';
-    card.appendChild(el('div', 'window-summary', summary || 'sin resumen todavía'));
-    card.appendChild(el('div', 'window-age', 'resumen de hace ' + fmtAge(win ? win.summary_age_s : null)));
+    bodyWrap.appendChild(el('div', 'window-summary', summary || 'sin resumen todavía'));
+    bodyWrap.appendChild(el('div', 'window-age', 'resumen de hace ' + fmtAge(win ? win.summary_age_s : null)));
 
     var last = win && win.last_activity ? win.last_activity : null;
     if (last) {
       var lastCmd = last.command ? String(last.command) : '—';
       var lastPhrase = last.phrase ? String(last.phrase) : 'sin frase todavía';
-      card.appendChild(el('div', 'window-last',
+      bodyWrap.appendChild(el('div', 'window-last',
         'Última actividad: ' + lastCmd + ' · hace ' + fmtAge(last.changed_ago_s) + ' · ' + lastPhrase));
     }
 
@@ -722,7 +1052,8 @@
     panes.forEach(function (pane) {
       list.appendChild(renderPane(pane, win ? win.index : null));
     });
-    card.appendChild(list);
+    bodyWrap.appendChild(list);
+    card.appendChild(bodyWrap);
     return card;
   }
 
@@ -730,16 +1061,23 @@
     var windows = sess && Array.isArray(sess.windows) ? sess.windows : [];
     var visible = [];
     var lights = [];
+    var sessionName = sess && sess.name ? String(sess.name) : '';
     windows.forEach(function (win) {
       var panes = win && Array.isArray(win.panes) ? win.panes : [];
-      var shown = onlyAttention ? panes.filter(function (p) { return isAttention(p && p.light); }) : panes;
+      var shown = [];
+      panes.forEach(function (p) {
+        var cat = normalizeCategory(p && p.category);
+        if (mainHiddenCats.indexOf(cat) >= 0) return;
+        if (onlyAttention && !paneNeedsAttention(p)) return;
+        shown.push(p);
+      });
       if (onlyAttention && !shown.length) return;
+      if (panes.length && !shown.length) return;
       shown.forEach(function (p) { lights.push(normalizeLight(p && p.light)); });
-      visible.push(renderWindow(win, shown));
+      visible.push(renderWindow(win, shown, hostName, sessionName, panes));
     });
     if (!visible.length) return null;
 
-    var sessionName = sess && sess.name ? String(sess.name) : '';
     var storageKey = 'tmux:sess:' + hostName + '/' + sessionName;
     var collapsed = isCollapsed(storageKey);
 
@@ -976,7 +1314,11 @@
     var priv = pane.private === true;
     var light = normalizeLight(pane.light);
 
-    body.appendChild(el('div', 'dialog-phrase' + (priv ? ' private-text' : ''), panePhraseText(pane)));
+    var phraseText = panePhraseText(pane);
+    body.appendChild(el('div', 'dialog-phrase' + (priv ? ' private-text' : ''), phraseText));
+    if (paneReasonText(pane)) {
+      body.appendChild(el('div', 'pane-reason dialog-reason', paneReasonText(pane)));
+    }
 
     if (!priv && pane.detail && String(pane.detail).trim()) {
       var detailSec = el('section', 'dialog-section');
@@ -1003,12 +1345,17 @@
     });
     if (reasonsBox.childNodes.length) addSignalRow(sigSec, 'Motivos', reasonsBox);
     else addSignalRow(sigSec, 'Motivos', '—');
+    addSignalRow(sigSec, 'Motivo', paneReasonText(pane) || '—');
 
     addSignalRow(sigSec, 'Ubicación',
       pane.location && String(pane.location).trim() ? String(pane.location) : '—');
     addSignalRow(sigSec, 'Comando', pane.command ? String(pane.command) : '—');
     addSignalRow(sigSec, 'Cambió', 'hace ' + fmtAge(pane.changed_ago_s));
     addSignalRow(sigSec, 'Frase', 'de hace ' + fmtAge(pane.phrase_age_s));
+    if (pane.finished_ago_s !== null && pane.finished_ago_s !== undefined) {
+      addSignalRow(sigSec, 'Terminó', 'hace ' + fmtAge(pane.finished_ago_s));
+    }
+    addSignalRow(sigSec, 'Visto', pane.seen === true ? 'sí' : (pane.seen === false ? 'no' : '—'));
 
     var agentValue = '—';
     if (!priv && pane.agent) {
@@ -1047,6 +1394,18 @@
     body.appendChild(tailSec);
 
     var actions = el('div', 'dialog-actions');
+    if (paneAttention(pane) === 'para_revisar') {
+      var btnSeen = el('button', 'dialog-btn dialog-seen', 'marcar visto');
+      btnSeen.type = 'button';
+      btnSeen.id = 'mark-seen';
+      btnSeen.addEventListener('click', function () {
+        postJson('/api/tmux/seen', { keys: [key] }).then(function () {
+          flashButton(btnSeen, 'visto');
+          refreshNow();
+        }, function () {});
+      });
+      actions.appendChild(btnSeen);
+    }
     var btnPhrase = el('button', 'dialog-btn', 'copiar frase y detalle');
     btnPhrase.type = 'button';
     btnPhrase.id = 'copy-phrase';
@@ -1179,21 +1538,278 @@
     }
   }
 
+  function sideEntryText(entry) {
+    if (entry && entry.text !== undefined && entry.text !== null) return String(entry.text);
+    if (entry && entry.label !== undefined && entry.label !== null) return String(entry.label);
+    return '';
+  }
+
+  function sideEntryWindowLabel(entry) {
+    if (entry && entry.text !== undefined) {
+      return entry.label !== undefined && entry.label !== null ? String(entry.label) : '';
+    }
+    if (entry && entry.key) {
+      var found = findPaneEntry(entry.key);
+      if (found && found.win) return windowLabelOnly(found.win);
+    }
+    return '';
+  }
+
+  function sideEntryCategory(entry) {
+    if (entry && typeof entry.category === 'string' && entry.category) {
+      return normalizeCategory(entry.category);
+    }
+    var found = entry && entry.key ? findPaneEntry(entry.key) : null;
+    return normalizeCategory(found && found.pane ? found.pane.category : 'otro');
+  }
+
+  function sideEntryAttention(entry) {
+    if (entry && typeof entry.attention === 'string') return entry.attention;
+    var found = entry && entry.key ? findPaneEntry(entry.key) : null;
+    if (found && found.pane && paneAttention(found.pane)) return paneAttention(found.pane);
+    if (entry && entry.light === 'rojo') return 'te_necesita';
+    if (entry && entry.light === 'ambar') return 'para_revisar';
+    return 'nada';
+  }
+
+  function sideEntryMuted(entry) {
+    if (entry && entry.muted === true) return true;
+    var found = entry && entry.key ? findPaneEntry(entry.key) : null;
+    return !!(found && found.win && isWindowMuted(found.win));
+  }
+
+  function liveEntryVisible(entry) {
+    if (!entry) return false;
+    if (sideEntryMuted(entry)) return false;
+    var cat = sideEntryCategory(entry);
+    if (liveFilters.hiddenCats.indexOf(cat) >= 0) return false;
+    if (liveFilters.attentionOnly) {
+      var attention = sideEntryAttention(entry);
+      if (attention !== 'te_necesita' && attention !== 'para_revisar') return false;
+    }
+    var label = sideEntryWindowLabel(entry);
+    if (liveFilters.onlyLabel) {
+      if (label !== liveFilters.onlyLabel) return false;
+    } else if (label && liveFilters.hiddenLabels.indexOf(label) >= 0) {
+      return false;
+    }
+    return true;
+  }
+
+  function filterLiveEntries(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (entry) {
+      if (liveEntryVisible(entry)) out.push(entry);
+    });
+    return out;
+  }
+
+  function loadLiveFilters() {
+    try {
+      var raw = localStorage.getItem(LIVE_FILTERS_KEY);
+      if (!raw) return;
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return;
+      if (Array.isArray(parsed.hiddenCats)) {
+        liveFilters.hiddenCats = [];
+        parsed.hiddenCats.forEach(function (cat) {
+          if (ALL_CATEGORIES.indexOf(cat) >= 0) liveFilters.hiddenCats.push(cat);
+        });
+      }
+      if (Array.isArray(parsed.hiddenLabels)) {
+        liveFilters.hiddenLabels = parsed.hiddenLabels.map(function (v) { return String(v); });
+      }
+      if (typeof parsed.onlyLabel === 'string') liveFilters.onlyLabel = parsed.onlyLabel;
+      liveFilters.attentionOnly = parsed.attentionOnly === true;
+    } catch (e) {
+      /* almacenamiento no disponible */
+    }
+  }
+
+  function saveLiveFilters() {
+    try {
+      localStorage.setItem(LIVE_FILTERS_KEY, JSON.stringify(liveFilters));
+    } catch (e) {
+      /* almacenamiento no disponible */
+    }
+  }
+
+  function loadMainHiddenCats() {
+    try {
+      var raw = localStorage.getItem(MAIN_FILTERS_KEY);
+      if (!raw) return;
+      var parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      mainHiddenCats = [];
+      parsed.forEach(function (cat) {
+        if (ALL_CATEGORIES.indexOf(cat) >= 0) mainHiddenCats.push(cat);
+      });
+    } catch (e) {
+      /* almacenamiento no disponible */
+    }
+  }
+
+  function saveMainHiddenCats() {
+    try {
+      localStorage.setItem(MAIN_FILTERS_KEY, JSON.stringify(mainHiddenCats));
+    } catch (e) {
+      /* almacenamiento no disponible */
+    }
+  }
+
+  function projectLabels() {
+    var labels = [];
+    if (!lastDoc || !Array.isArray(lastDoc.hosts)) return labels;
+    lastDoc.hosts.forEach(function (host) {
+      var sessions = host && Array.isArray(host.sessions) ? host.sessions : [];
+      sessions.forEach(function (sess) {
+        var windows = sess && Array.isArray(sess.windows) ? sess.windows : [];
+        windows.forEach(function (win) {
+          var label = windowLabelOnly(win);
+          if (label && labels.indexOf(label) < 0) labels.push(label);
+        });
+      });
+    });
+    return labels;
+  }
+
+  function renderMainFilters() {
+    var box = document.getElementById('main-category-filters');
+    if (!box) return;
+    box.textContent = '';
+    var row = el('div', 'filter-row');
+    row.appendChild(el('span', 'filter-row-lbl', 'Categorías:'));
+    ALL_CATEGORIES.forEach(function (cat) {
+      var active = mainHiddenCats.indexOf(cat) < 0;
+      var chip = el('button', 'filter-chip' + (active ? ' active' : ' off'), FILTER_CATEGORY_LABELS[cat]);
+      chip.type = 'button';
+      chip.title = active ? 'Ocultar ' + FILTER_CATEGORY_LABELS[cat] : 'Mostrar ' + FILTER_CATEGORY_LABELS[cat];
+      chip.setAttribute('aria-pressed', active ? 'true' : 'false');
+      chip.addEventListener('click', function () {
+        var idx = mainHiddenCats.indexOf(cat);
+        if (idx >= 0) mainHiddenCats.splice(idx, 1);
+        else mainHiddenCats.push(cat);
+        saveMainHiddenCats();
+        rerender();
+      });
+      row.appendChild(chip);
+    });
+    box.appendChild(row);
+    box.appendChild(el('span', 'filter-note', 'Filtros guardados solo en este navegador.'));
+  }
+
+  function renderLiveFilters() {
+    var box = document.getElementById('live-filters');
+    if (!box) return;
+    box.textContent = '';
+
+    var catRow = el('div', 'filter-row');
+    ALL_CATEGORIES.forEach(function (cat) {
+      var active = liveFilters.hiddenCats.indexOf(cat) < 0;
+      var chip = el('button', 'filter-chip' + (active ? ' active' : ' off'), FILTER_CATEGORY_LABELS[cat]);
+      chip.type = 'button';
+      chip.title = active ? 'Ocultar ' + FILTER_CATEGORY_LABELS[cat] + ' del panel' : 'Mostrar ' + FILTER_CATEGORY_LABELS[cat] + ' en el panel';
+      chip.setAttribute('aria-pressed', active ? 'true' : 'false');
+      chip.addEventListener('click', function () {
+        var idx = liveFilters.hiddenCats.indexOf(cat);
+        if (idx >= 0) liveFilters.hiddenCats.splice(idx, 1);
+        else liveFilters.hiddenCats.push(cat);
+        saveLiveFilters();
+        renderFilters();
+        renderActivityLists(activityNow);
+      });
+      catRow.appendChild(chip);
+    });
+    box.appendChild(catRow);
+
+    var projRow = el('div', 'filter-row');
+    projectLabels().forEach(function (label) {
+      var isOnly = liveFilters.onlyLabel === label;
+      var isHidden = liveFilters.onlyLabel ? !isOnly : liveFilters.hiddenLabels.indexOf(label) >= 0;
+      var cls = 'filter-chip filter-project' + (isOnly ? ' only active' : (isHidden ? ' off' : ''));
+      var chip = el('button', cls, label);
+      chip.type = 'button';
+      chip.title = 'Clic: ocultar/mostrar · Alt+clic o doble clic: solo este';
+      var colors = labelColor(label);
+      chip.style.backgroundColor = colors.bg;
+      chip.style.color = colors.fg;
+      chip.setAttribute('aria-pressed', isHidden ? 'false' : 'true');
+      chip.addEventListener('click', function (ev) {
+        if (ev && ev.altKey) {
+          liveFilters.onlyLabel = liveFilters.onlyLabel === label ? '' : label;
+        } else if (liveFilters.onlyLabel) {
+          liveFilters.onlyLabel = liveFilters.onlyLabel === label ? '' : label;
+        } else {
+          var idx = liveFilters.hiddenLabels.indexOf(label);
+          if (idx >= 0) liveFilters.hiddenLabels.splice(idx, 1);
+          else liveFilters.hiddenLabels.push(label);
+        }
+        saveLiveFilters();
+        renderFilters();
+        renderActivityLists(activityNow);
+      });
+      chip.addEventListener('dblclick', function (ev) {
+        if (ev) ev.preventDefault();
+        liveFilters.onlyLabel = liveFilters.onlyLabel === label ? '' : label;
+        saveLiveFilters();
+        renderFilters();
+        renderActivityLists(activityNow);
+      });
+      projRow.appendChild(chip);
+    });
+    var allBtn = el('button', 'filter-chip filter-reset', 'mostrar todos');
+    allBtn.type = 'button';
+    allBtn.title = 'Quitar todos los filtros de proyecto';
+    allBtn.addEventListener('click', function () {
+      liveFilters.hiddenLabels = [];
+      liveFilters.onlyLabel = '';
+      saveLiveFilters();
+      renderFilters();
+      renderActivityLists(activityNow);
+    });
+    projRow.appendChild(allBtn);
+    box.appendChild(projRow);
+
+    box.appendChild(el('span', 'filter-note',
+      'Filtros guardados solo en este navegador. El 🔕 silencia la ventana para todos y deja de mandar a Qwen.'));
+
+    var attLabel = el('label', 'filter-attn');
+    var attChk = el('input');
+    attChk.type = 'checkbox';
+    attChk.checked = liveFilters.attentionOnly;
+    attChk.addEventListener('change', function () {
+      liveFilters.attentionOnly = attChk.checked;
+      saveLiveFilters();
+      renderFilters();
+      renderActivityLists(activityNow);
+    });
+    attLabel.appendChild(attChk);
+    attLabel.appendChild(document.createTextNode(' solo lo que te necesita o está para revisar'));
+    box.appendChild(attLabel);
+  }
+
+  function renderFilters() {
+    renderMainFilters();
+    renderLiveFilters();
+  }
+
   function renderSideEntry(entry) {
     var btn = el('button', 'side-entry');
     btn.type = 'button';
     btn.dataset.key = entry && entry.key ? String(entry.key) : '';
     var ago = entry && entry.ago_s !== undefined ? entry.ago_s : (entry ? entry.changed_ago_s : null);
-    btn.appendChild(el('span', 'side-entry-when', 'hace ' + fmtAge(ago)));
-    btn.appendChild(el('span', 'side-entry-sep', '·'));
-    btn.appendChild(dot(entry ? entry.light : 'gris'));
-    btn.appendChild(el('span', 'side-entry-sep', '·'));
     var host = entry && entry.host ? String(entry.host) : '';
     var tmuxId = entry && entry.tmux_id !== undefined && entry.tmux_id !== null ? String(entry.tmux_id) : '';
-    var win = entry && entry.window ? String(entry.window) : '';
-    btn.appendChild(el('span', 'side-entry-where', host + ' · ' + tmuxId + ' · ' + win));
+    var label = sideEntryWindowLabel(entry);
+    var text = sideEntryText(entry);
+    btn.title = host ? host + ' · ' + tmuxId : tmuxId;
+    if (label) btn.appendChild(labelChip(label, 'side-entry-project'));
+    btn.appendChild(dot(entry ? entry.light : 'gris'));
+    btn.appendChild(el('span', 'side-entry-where', tmuxId));
     btn.appendChild(el('span', 'side-entry-sep', '·'));
-    btn.appendChild(el('span', 'side-entry-label', entry && entry.label ? String(entry.label) : ''));
+    btn.appendChild(el('span', 'side-entry-label', text || '—'));
+    btn.appendChild(el('span', 'side-entry-sep', '·'));
+    btn.appendChild(el('span', 'side-entry-when', 'hace ' + fmtAge(ago)));
     return btn;
   }
 
@@ -1244,8 +1860,81 @@
   }
 
   function renderActivityLists(nowEntries) {
-    renderSideList('live-now', nowEntries, 'sin datos');
-    renderSideList('live-feed', activityFeed, 'sin actividad');
+    if (Array.isArray(nowEntries)) activityNow = nowEntries;
+    renderSideList('live-now', filterLiveEntries(activityNow), 'sin datos');
+    renderSideList('live-feed', filterLiveEntries(activityFeed), 'sin actividad');
+  }
+
+  function postJson(url, payload) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    }).then(function (resp) {
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      if (resp && typeof resp.json === 'function') {
+        return resp.json().then(function (data) { return data; }, function () { return null; });
+      }
+      return null;
+    });
+  }
+
+  function refreshNow() {
+    return fetch('/api/tmux', { cache: 'no-store' })
+      .then(function (resp) {
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.json();
+      })
+      .then(function (doc) {
+        lastDoc = doc;
+        setServerError(false);
+        rerender();
+      })
+      .catch(function () {
+        setServerError(true);
+      });
+  }
+
+  function attentionCounts(doc) {
+    var counts = doc && doc.counts ? doc.counts : {};
+    var needs = Number(counts.te_necesita);
+    var review = Number(counts.para_revisar);
+    if (isNaN(needs)) needs = 0;
+    if (isNaN(review)) review = 0;
+    return {
+      needs: Math.max(0, needs),
+      review: Math.max(0, review),
+      total: Math.max(0, needs) + Math.max(0, review)
+    };
+  }
+
+  function drawFavicon(color) {
+    var canvas = document.createElement('canvas');
+    canvas.width = 32;
+    canvas.height = 32;
+    var ctx = canvas.getContext && canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, 32, 32);
+    ctx.beginPath();
+    ctx.arc(16, 16, 14, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    if (!faviconLink) {
+      faviconLink = document.createElement('link');
+      faviconLink.rel = 'icon';
+      faviconLink.type = 'image/png';
+      document.head.appendChild(faviconLink);
+    }
+    faviconLink.href = canvas.toDataURL('image/png');
+  }
+
+  function updateTitleAndFavicon(doc) {
+    var att = attentionCounts(doc);
+    document.title = att.total > 0 ? '(' + att.total + ') Terminales' : 'Terminales';
+    var color = '#6B7280';
+    if (att.needs > 0) color = '#E5484D';
+    else if (att.review > 0) color = '#F5A524';
+    drawFavicon(color);
   }
 
   function pollActivity() {
@@ -1361,6 +2050,9 @@
     renderUpdated(doc ? doc.generated_at : null);
     renderCounts(doc ? doc.counts : null);
     renderLlm(doc ? doc.llm : null);
+    updateTitleAndFavicon(doc);
+    renderFilters();
+    renderActivityLists(activityNow);
     renderHosts(doc);
   }
 
@@ -1477,10 +2169,13 @@
     } catch (e) {
       sideCollapsed = false;
     }
+    loadLiveFilters();
+    loadMainHiddenCats();
+    renderFilters();
     applySidePanel();
     window.addEventListener('resize', applySidePanel);
-    renderSideList('live-now', [], 'sin datos');
-    renderSideList('live-feed', [], 'sin actividad');
+    renderActivityLists([]);
+    updateTitleAndFavicon(lastDoc);
     pollActivity();
     var backdrop = document.getElementById('dialog-backdrop');
     if (backdrop) {
