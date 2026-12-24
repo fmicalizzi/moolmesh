@@ -191,6 +191,14 @@ def activity_payload(service, query: str = "", now: float | None = None) -> dict
     views = []
     if hasattr(store, "load_views") and hasattr(store, "load_history"):
         _, views = store.load_views()
+        # Stored views rebuild attention from the saved light only (no
+        # typing): the live one from the service wins, so "now" sees typing
+        # and the attention filter works.
+        live = (service.live_attention()
+                if hasattr(service, "live_attention") else {})
+        for view in views:
+            if view.raw.key in live:
+                view.attention = live[view.raw.key]
         retention = max(history_days * 86400.0, feed_hours * 3600.0)
         lower = moment - retention
         if since is not None:

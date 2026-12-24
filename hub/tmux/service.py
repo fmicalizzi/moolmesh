@@ -980,6 +980,11 @@ class TmuxService:
                   for k in pane_keys if k in signals]
         return Phrase(text=llm_mod.fallback_summary(states), generated_at=now)
 
+    def live_attention(self) -> dict:
+        """The current attention of every pane (key -> PaneAttention)."""
+        with self._lock:
+            return dict(self._attention)
+
     def document(self) -> dict:
         now = self._clock()
         with self._lock:

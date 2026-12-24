@@ -295,13 +295,17 @@ def activity_document(history_rows: list[tuple[float, str, str, str]],
         sig = view.signals
         att = view.attention
         attn = getattr(att, "attention", "nada") if att is not None else "nada"
-        if attention and attn not in ("te_necesita", "para_revisar"):
+        typing_now = bool(getattr(att, "typing", False)) if att is not None else False
+        # Typing is presence, not attention: it stays in "now" with the
+        # attention filter on.
+        if attention and attn not in ("te_necesita", "para_revisar") and not typing_now:
             continue
         changed_ago_s = _age_s(now, sig.changed_at)
         typing = bool(getattr(att, "typing", False)) if att is not None else False
+        needs_look = attention and attn in ("te_necesita", "para_revisar")
         if (sig.state != STATE_ACTIVE and not (
                 changed_ago_s is not None and changed_ago_s < NOW_ACTIVE_S)
-                and not typing):
+                and not typing and not needs_look):
             continue
         if typing:
             now_text = TYPING_TEXT
@@ -324,6 +328,7 @@ def activity_document(history_rows: list[tuple[float, str, str, str]],
             "typing": typing,
         })
     now_items.sort(key=lambda item: (
+        not item.get("typing"),
         item["changed_ago_s"] is None,
         item["changed_ago_s"] if item["changed_ago_s"] is not None else 0))
     now_items = now_items[:NOW_MAX]

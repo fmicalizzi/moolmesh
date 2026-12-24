@@ -562,3 +562,52 @@ def test_activity_endpoint_parses_filters(tmp_path):
         assert len(state["feed"]) >= 2
     finally:
         store.close()
+
+
+def _typing_attention(typing=True, attention="nada"):
+    return SimpleNamespace(light=LIGHT_GREY, attention=attention,
+                           typing=typing, activity="quieto")
+
+
+def test_typing_pane_is_in_now_without_screen_changes():
+    view = _view(changed_at=0.0)  # nothing changed on screen
+    view.attention = _typing_attention()
+    doc = activity_document([], [view], 1000.0)
+    assert [item["text"] for item in doc["now"]] == ["tú escribiendo"]
+    assert doc["now"][0]["typing"] is True
+
+
+def test_typing_stays_in_now_with_the_attention_filter():
+    typing = _view("devbox/%1", changed_at=0.0)
+    typing.attention = _typing_attention()
+    review = _view("devbox/%2", pidx=1, changed_at=0.0)
+    review.attention = _typing_attention(typing=False, attention="para_revisar")
+    idle = _view("devbox/%3", pidx=2, changed_at=995.0)
+    idle.attention = _typing_attention(typing=False)
+    doc = activity_document([], [typing, review, idle], 1000.0, attention=True)
+    assert [item["key"] for item in doc["now"]] == ["devbox/%1", "devbox/%2"]
+
+
+def test_typing_respects_category_filter_and_leaves_when_it_stops():
+    view = _view(changed_at=0.0, category="agente")
+    view.attention = _typing_attention()
+    assert activity_document([], [view], 1000.0, hide_cats=["agente"])["now"] == []
+    view.attention = _typing_attention(typing=False)
+    assert activity_document([], [view], 1000.0)["now"] == []
+
+
+def test_activity_payload_takes_live_attention_from_the_service(tmp_path):
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        view = _view(changed_at=0.0)
+        store.save_sweep([HostStatus("devbox", True, "ok", "", 1000.0)],
+                         [(view.raw, view.signals)], 1000.0)
+        service = SimpleNamespace(
+            store=store,
+            live_attention=lambda: {"devbox/%1": _typing_attention()})
+        doc = activity_payload(service, "", now=1000.0)
+        assert [item["text"] for item in doc["now"]] == ["tú escribiendo"]
+        doc = activity_payload(service, "attention=1", now=1000.0)
+        assert [item["key"] for item in doc["now"]] == ["devbox/%1"]
+    finally:
+        store.close()
