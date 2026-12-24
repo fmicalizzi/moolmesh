@@ -8,14 +8,15 @@ from hub.tmux.model import (CAT_AGENT, CAT_FLOW_MONITOR, CAT_SHELL_IDLE,
 
 
 def _raw(pid="%1", command="opencode", content="", dead=False, active=True,
-         window_active=True, attached=0, client_activity=0, procs=None):
+         window_active=True, attached=0, client_activity=0, procs=None,
+         input_hash=""):
     raw = PaneRaw(host="devbox", session="lab", window_index=0,
                   window_name="w", window_id="@1", pane_id=pid,
                   pane_index=0, pid=100, command=command, path="/tmp/acme",
                   title="", active=active, dead=dead, window_activity=0,
                   width=80, height=24, content=content,
                   window_active=window_active, session_attached=attached,
-                  client_activity=client_activity)
+                  client_activity=client_activity, input_hash=input_hash)
     raw.procs = list(procs or [])
     return raw
 
@@ -41,15 +42,15 @@ def _sweep(tracker, raw, sig, now, seen=None):
 def test_params_for_sweep_floors_and_multiples():
     p5 = Params.for_sweep(5)
     assert (p5.sweep_s, p5.green_exit, p5.color_entry, p5.stuck,
-            p5.error_red, p5.review_expires) == (
-        5, 120, 10, 600, 600, 8 * 3600)
+            p5.error_red, p5.review_expires, p5.typing_idle) == (
+        5, 120, 10, 600, 600, 8 * 3600, 15)
     p30 = Params.for_sweep(30)
     assert (p30.sweep_s, p30.green_exit, p30.color_entry, p30.stuck,
-            p30.error_red, p30.review_expires) == (
-        30, 720, 60, 3600, 3600, 8 * 3600)
+            p30.error_red, p30.review_expires, p30.typing_idle) == (
+        30, 720, 60, 3600, 3600, 8 * 3600, 90)
     p1 = Params.for_sweep(1)
-    assert (p1.green_exit, p1.color_entry, p1.stuck, p1.error_red) == (
-        120, 10, 600, 600)
+    assert (p1.green_exit, p1.color_entry, p1.stuck, p1.error_red,
+            p1.typing_idle) == (120, 10, 600, 600, 15)
 
 
 def test_claude_busy_and_shell_stay_working_green_without_screen_changes():
@@ -281,3 +282,99 @@ def test_panes_that_disappear_are_forgotten():
                                    content_hash="other"), 600.0)
     assert pa.activity == ACT_IDLE
     assert pa.attention == ATT_NONE
+
+
+def test_typing_detected_while_input_changes_and_stops_after_typing_idle():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    raw = _raw(command="opencode", content="fixed marker",
+               input_hash="draft-1")
+    sig = _sig(raw, content_hash="same")
+
+    pa = _sweep(tracker, raw, sig, 0.0)
+    assert pa.typing is True
+    assert pa.activity == ACT_IDLE
+    assert pa.reason == "tú escribiendo"
+    assert pa.light == LIGHT_GREY
+    assert pa.attention == ATT_NONE
+
+    raw.input_hash = "draft-12"
+    pa = _sweep(tracker, raw, sig, 5.0)
+    assert pa.typing is True and pa.light == LIGHT_GREY
+
+    raw.input_hash = "draft-123"
+    pa = _sweep(tracker, raw, sig, 10.0)
+    assert pa.typing is True
+    assert pa.activity == ACT_IDLE and pa.light == LIGHT_GREY
+
+    # unchanged: still typing before typing_idle (15 s), stopped at it
+    pa = _sweep(tracker, raw, sig, 20.0)
+    assert pa.typing is True
+    pa = _sweep(tracker, raw, sig, 25.0)
+    assert pa.typing is False
+    assert pa.reason == "quieto"
+    assert pa.light == LIGHT_GREY
+
+
+def test_typing_never_turns_green_and_empty_hash_stops_at_once():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    raw = _raw(command="opencode", content="same", input_hash="a")
+    sig = _sig(raw, content_hash="same")
+    for t, value in ((0.0, "a"), (5.0, "ab"), (10.0, "abc")):
+        raw.input_hash = value
+        pa = _sweep(tracker, raw, sig, t)
+        assert pa.typing is True and pa.activity == ACT_IDLE
+        assert pa.light == LIGHT_GREY
+    raw.input_hash = ""
+    pa = _sweep(tracker, raw, sig, 15.0)
+    assert pa.typing is False and pa.activity == ACT_IDLE
+    assert pa.light == LIGHT_GREY
+
+
+def test_typing_marks_finished_as_seen_clears_amber_and_persists_auto_seen():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    raw, pa = _finished_review(tracker)
+    finished = pa.finished_at
+    sig = _sig(raw, content_hash="same", agent=_event(0, session_id="s"))
+    raw.input_hash = "draft"
+    pa = _sweep(tracker, raw, sig, 130.0)
+    assert pa.typing is True and pa.seen is True
+    assert pa.attention == ATT_NONE
+    assert pa.light == LIGHT_GREY
+    assert pa.reason == "tú escribiendo"
+    assert tracker.drain_auto_seen() == {"devbox/%1": finished}
+    assert tracker.drain_auto_seen() == {}
+
+    seen = {"devbox/%1": finished}
+    raw.input_hash = "draft more"
+    pa = _sweep(tracker, raw, sig, 135.0, seen)
+    assert pa.typing is True and pa.seen is True
+    assert pa.light == LIGHT_GREY
+
+    # stops typing after typing_idle; the seen finish does not come back
+    pa = _sweep(tracker, raw, sig, 150.0, seen)
+    assert pa.typing is False
+    assert pa.attention == ATT_NONE and pa.seen is True
+    assert pa.light == LIGHT_GREY
+
+
+def test_typing_without_finished_does_not_emit_auto_seen():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    raw = _raw(command="opencode", content="same", input_hash="draft")
+    sig = _sig(raw, content_hash="same", agent=_event(0, session_id="s"))
+    pa = _sweep(tracker, raw, sig, 0.0)
+    assert pa.typing is True and pa.seen is False
+    assert tracker.drain_auto_seen() == {}
+
+
+def test_typing_suppresses_activity_from_marker_hash_change():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    raw = _raw(command="opencode", content="marker")
+    sig0 = _sig(raw, content_hash="placeholder")
+    pa = _sweep(tracker, raw, sig0, 0.0)
+    assert pa.activity == ACT_IDLE and pa.typing is False
+    raw.input_hash = "draft"
+    sig1 = _sig(raw, content_hash="typed-marker")
+    pa = _sweep(tracker, raw, sig1, 5.0)
+    assert pa.typing is True
+    assert pa.activity == ACT_IDLE and pa.light == LIGHT_GREY
+    assert pa.reason == "tú escribiendo"

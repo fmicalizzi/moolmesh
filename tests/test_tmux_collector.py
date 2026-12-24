@@ -168,15 +168,38 @@ def test_collect_local_normalizes_colours_and_grey_suggestion():
     status, panes = collect_local("devbox", runner=runner)
     assert status.status == "ok"
     assert panes[0].content == "❯\nready"
+    assert panes[0].input_hash == ""
+
+
+def test_collect_local_hashes_typed_text_without_storing_it():
+    import hashlib
+
+    raw = "\x1b[32m❯\x1b[0m fix the bug\x1b[2m and tests\x1b[0m\nready"
+    runner = FakeRunner([
+        _res(out=_row(pid="%1") + "\n"),
+        _res(out=""),
+        _res(out=""),
+        _res(out=raw),
+    ])
+    status, panes = collect_local("devbox", runner=runner)
+    assert status.status == "ok"
+    pane = panes[0]
+    assert pane.content == "❯ [texto escrito sin enviar]\nready"
+    assert "fix the bug" not in pane.content
+    assert pane.input_hash == hashlib.sha1(b"fix the bug").hexdigest()
 
 
 def test_parse_remote_output_normalizes_capture():
+    import hashlib
+
     output = "\n".join([_row(pid="%1"), "@@MOOL-CAPTURES@@",
                         "@@MOOL-PANE %1@@",
-                        "\x1b[32m❯\x1b[0m \x1b[2msuggested\x1b[0m",
+                        "\x1b[32m❯\x1b[0m\xa0secret draft\x1b[2m grey\x1b[0m",
                         "\x1b[33mwarn\x1b[0m"])
     panes = parse_remote_output(output, "far")
-    assert panes[0].content == "❯\nwarn"
+    assert panes[0].content == "❯ [texto escrito sin enviar]\nwarn"
+    assert "secret draft" not in panes[0].content
+    assert panes[0].input_hash == hashlib.sha1(b"secret draft").hexdigest()
 
 
 def test_parse_ps_and_descendant_procs_tree():

@@ -27,6 +27,7 @@ class Params:
     stuck: float
     error_red: float
     review_expires: float
+    typing_idle: float = 15.0
 
     @classmethod
     def for_sweep(cls, s: float) -> "Params":
@@ -38,6 +39,7 @@ class Params:
             stuck=max(120.0 * s, 600.0),
             error_red=max(120.0 * s, 600.0),
             review_expires=8.0 * 3600.0,
+            typing_idle=max(3.0 * s, 15.0),
         )
 
 
@@ -50,6 +52,7 @@ class PaneAttention:
     finished_at: float | None
     last_activity_at: float | None
     seen: bool
+    typing: bool = False
 
 
 @dataclass
@@ -65,6 +68,9 @@ class _PaneState:
     shown_light: str | None = None
     pending_light: str | None = None
     pending_since: float | None = None
+    prev_input_hash: str | None = None
+    typing: bool = False
+    typing_changed_at: float | None = None
 
 
 def _max_ts(current: float | None, candidate: float | None) -> float | None:
@@ -139,6 +145,22 @@ class AttentionTracker:
             st.last_hash = cur_hash
             st.last_event_at = cur_event
 
+            cur_input = raw.input_hash or ""
+            input_changed = cur_input != (st.prev_input_hash or "")
+            if cur_input:
+                if st.prev_input_hash is None or cur_input != st.prev_input_hash:
+                    st.typing = True
+                    st.typing_changed_at = now
+                elif (st.typing and st.typing_changed_at is not None
+                      and now - st.typing_changed_at >= self.params.typing_idle):
+                    st.typing = False
+            else:
+                st.typing = False
+                st.typing_changed_at = None
+            st.prev_input_hash = cur_input
+            typing = st.typing
+            screen_changed = hash_changed and not input_changed
+
             claude_exact = bool(
                 agent is not None and agent.provider == "claude"
                 and getattr(agent, "confidence", "exacto") == "exacto")
@@ -156,7 +178,7 @@ class AttentionTracker:
                 st.last_progress_at = now
             act_ts = st.last_activity_at
             if not claude_idle and not raw.dead:
-                if hash_changed:
+                if screen_changed:
                     act_ts = _max_ts(act_ts, now)
                     st.last_progress_at = now
                 if new_event:
@@ -193,7 +215,7 @@ class AttentionTracker:
                     st.error_since = now
                 st.finished_at = st.error_since
             elif st.error_since is not None:
-                if working or hash_changed:
+                if working or screen_changed:
                     st.error_since = None
                     if working:
                         st.finished_at = None
@@ -216,8 +238,16 @@ class AttentionTracker:
 
             seen_at = seen.get(key)
             seen_current = _finished_matches(seen_at, st.finished_at)
+            if (not seen_current and st.finished_at is not None
+                    and st.auto_seen_at == st.finished_at):
+                seen_current = True
             if not seen_current and st.finished_at is not None:
-                if (raw.active and raw.window_active
+                if typing:
+                    seen_current = True
+                    if st.auto_seen_at != st.finished_at:
+                        st.auto_seen_at = st.finished_at
+                        self._auto_pending[key] = st.finished_at
+                elif (raw.active and raw.window_active
                         and raw.session_attached > 0
                         and raw.client_activity > st.finished_at):
                     seen_current = True
@@ -256,6 +286,8 @@ class AttentionTracker:
                     reason = "trabajando"
                 else:
                     reason = "quieto"
+            if typing:
+                reason = "tú escribiendo"
 
             if attention == ATT_NEEDS:
                 desired = LIGHT_RED
@@ -277,6 +309,7 @@ class AttentionTracker:
                 finished_at=st.finished_at,
                 last_activity_at=st.last_activity_at,
                 seen=seen_current,
+                typing=typing,
             )
             new_states[key] = st
         self._state = new_states

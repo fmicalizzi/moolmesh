@@ -109,6 +109,7 @@ class PaneRaw:
     window_active: bool = False       # the pane's window is the active one
     session_attached: int = 0         # clients attached to the pane's session
     client_activity: int = 0          # newest client activity in the session (epoch)
+    input_hash: str = ""              # sha1 of the user's unsent input (never the text)
 
     @property
     def key(self) -> str:
@@ -288,6 +289,7 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
             "reasons": [redact(r) for r in sig.reasons],
             "finished_ago_s": _age(now, finished_at),
             "seen": seen,
+            "typing": bool(getattr(att, "typing", False)) if att is not None else False,
             "changed_ago_s": _age(now, sig.changed_at),
             "phrase": redact(ph.text) if ph else "",
             "phrase_age_s": _age(now, ph.generated_at) if ph else None,

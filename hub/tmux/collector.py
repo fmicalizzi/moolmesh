@@ -5,6 +5,7 @@ in this module writes to a pane, starts a session or kills anything.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import shlex
 import subprocess
@@ -234,6 +235,13 @@ def parse_list_panes(text: str, host: str) -> list[PaneRaw]:
     return panes
 
 
+def _input_hash(capture: str) -> str:
+    typed = screen.typed_text(capture)
+    if not typed:
+        return ""
+    return hashlib.sha1(typed.encode("utf-8", "replace")).hexdigest()
+
+
 def capture_args(pane_id: str, lines: int) -> list[str]:
     return ["tmux", "capture-pane", "-p", "-J", "-e", "-t", pane_id,
             "-S", f"-{lines}"]
@@ -273,7 +281,9 @@ def collect_local(host: str, lines: int = 300,
             cap = runner(capture_args(pane.pane_id, lines), capture_output=True,
                          text=True, timeout=10)
             if cap.returncode == 0:
-                pane.content = screen.normalize(cap.stdout or "")
+                capture = cap.stdout or ""
+                pane.content = screen.normalize(capture)
+                pane.input_hash = _input_hash(capture)
             else:
                 log.warning("capture-pane local falló en %s (rc=%d)",
                             pane.pane_id, cap.returncode)
@@ -362,7 +372,9 @@ def parse_remote_output(text: str, host: str) -> list[PaneRaw]:
     for pane in panes:
         chunk = captures.get(pane.pane_id)
         if chunk is not None:
-            pane.content = screen.normalize("\n".join(chunk))
+            capture = "\n".join(chunk)
+            pane.content = screen.normalize(capture)
+            pane.input_hash = _input_hash(capture)
         if ps_rows:
             pane.procs = descendant_procs(ps_rows, pane.pid)
         pane.client_activity = clients.get(pane.session, 0)
