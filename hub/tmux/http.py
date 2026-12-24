@@ -17,6 +17,89 @@ from hub.tmux.service import TmuxService
 log = get("tmux.http")
 
 _STATIC_DIR = Path(__file__).parent.parent / "dashboard" / "static"
+MAX_WRITE_BODY = 16 * 1024
+WRITE_PATHS = ("/api/tmux/seen", "/api/tmux/mute")
+
+
+def _header(headers, name: str) -> str | None:
+    if headers is None:
+        return None
+    if hasattr(headers, "items"):
+        for key, value in headers.items():
+            if str(key).lower() == name.lower():
+                if isinstance(value, (list, tuple)):
+                    return str(value[0]) if value else None
+                return str(value)
+    return None
+
+
+def check_write_request(headers, body) -> tuple[int, dict]:
+    """Validate a write request: JSON content type, same origin, size, JSON."""
+    content_type = (_header(headers, "Content-Type") or "")
+    if content_type.split(";", 1)[0].strip().lower() != "application/json":
+        return 415, {"ok": False,
+                     "error": "Content-Type debe ser application/json"}
+    origin = _header(headers, "Origin")
+    if origin is not None:
+        host = (_header(headers, "Host") or "").strip().lower()
+        parsed = urlparse(origin.strip())
+        if (parsed.scheme not in ("http", "https") or not parsed.netloc
+                or parsed.netloc.lower() != host):
+            return 403, {"ok": False, "error": "origen no permitido"}
+    if isinstance(body, str):
+        raw = body.encode("utf-8")
+    else:
+        raw = bytes(body or b"")
+    if len(raw) > MAX_WRITE_BODY:
+        return 400, {"ok": False, "error": "cuerpo demasiado grande"}
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return 400, {"ok": False, "error": "JSON inválido"}
+    if not isinstance(payload, dict):
+        return 400, {"ok": False, "error": "se espera un objeto JSON"}
+    return 200, payload
+
+
+def read_request_body(headers, stream) -> bytes:
+    """Read at most MAX_WRITE_BODY + 1 bytes of the request body."""
+    raw_length = _header(headers, "Content-Length")
+    try:
+        length = int(raw_length) if raw_length is not None else 0
+    except (TypeError, ValueError):
+        return b""
+    if length <= 0:
+        return b""
+    return stream.read(min(length, MAX_WRITE_BODY + 1))
+
+
+def handle_write(service, path: str, payload: dict) -> tuple[int, dict]:
+    """Run the write endpoint body after check_write_request passed."""
+    if path == "/api/tmux/seen":
+        if "keys" in payload:
+            keys = payload.get("keys")
+            if not isinstance(keys, list) or any(
+                    not isinstance(key, str) for key in keys):
+                return 400, {"ok": False,
+                             "error": "keys debe ser una lista de strings"}
+            marked = service.mark_seen(keys)
+            return 200, {"ok": True, "marked": int(marked)}
+        if "window" in payload:
+            window = payload.get("window")
+            if not isinstance(window, str) or not window:
+                return 400, {"ok": False, "error": "window inválido"}
+            marked = service.mark_window_seen(window)
+            return 200, {"ok": True, "marked": int(marked)}
+        return 400, {"ok": False, "error": "se espera keys o window"}
+    if path == "/api/tmux/mute":
+        key = payload.get("key")
+        muted = payload.get("muted")
+        if not isinstance(key, str) or not isinstance(muted, bool):
+            return 400, {"ok": False, "error": "se espera key y muted"}
+        if not service.set_muted(key, muted):
+            return 400, {"ok": False, "error": "clave inválida"}
+        return 200, {"ok": True, "muted": muted}
+    return 404, {"ok": False, "error": "no encontrado"}
 
 
 def parse_since(query: str) -> float | None:
@@ -47,7 +130,13 @@ def activity_payload(service, query: str = "", now: float | None = None) -> dict
         # state (the history table keeps days of transitions).
         lower = (since if since is not None else moment - 1800.0) - 6 * 3600.0
         rows = store.load_history(lower)
-    return activity_document(rows, views, moment, since=since)
+    muted = service.muted_keys() if hasattr(service, "muted_keys") else set()
+    try:
+        return activity_document(rows, views, moment, since=since, muted=muted)
+    except TypeError as exc:
+        if "muted" not in str(exc):
+            raise
+        return activity_document(rows, views, moment, since=since)
 
 
 def _handler_for(service: TmuxService):
@@ -86,6 +175,26 @@ def _handler_for(service: TmuxService):
                 })
                 return
             self.send_error(404)
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            if path not in WRITE_PATHS:
+                self.send_error(404)
+                return
+            body = read_request_body(self.headers, self.rfile)
+            status, data = check_write_request(self.headers, body)
+            if status == 200:
+                status, data = handle_write(service, path, data)
+            self._serve_write_json(status, data)
+
+        def _serve_write_json(self, status: int, data: dict) -> None:
+            body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type",
+                             "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
         def _serve_file(self, file_path: Path) -> None:
             try:

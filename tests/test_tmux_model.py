@@ -3,12 +3,21 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
-from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY, LIGHT_RED, HostStatus,
-                            PaneRaw, PaneView, Phrase, Signals, api_document, merge_light,
-                            severity, worst)
+from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY, LIGHT_RED,
+                            HostStatus, PaneRaw, PaneView, Phrase, Signals,
+                            api_document, merge_light, severity, worst)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "tmux"
+
+
+def _att(activity="quieto", attention="nada", light=LIGHT_GREY, reason="",
+         finished_at=None, seen=False):
+    return SimpleNamespace(activity=activity, attention=attention,
+                           light=light, reason=reason,
+                           finished_at=finished_at,
+                           last_activity_at=None, seen=seen)
 
 
 def _raw(pid="%1", widx=0, wid="@1", host="devbox", top=0, left=0, pidx=None):
@@ -35,21 +44,66 @@ def test_merge_light_never_turns_off_a_programmatic_red():
 
 
 def test_api_document_shape_counts_and_window_light():
-    views = [PaneView(_raw("%1"), Signals("ACTIVO", LIGHT_GREEN, content_hash="h1"),
-                      Phrase("ok", LIGHT_RED, generated_at=90, content_hash="h1")),
-             PaneView(_raw("%2"), Signals("QUIETO", LIGHT_GREY)),
-             PaneView(_raw("%3", 1, "@2"), Signals("QUIETO", LIGHT_GREY))]
-    doc = api_document([HostStatus("devbox", True), HostStatus("far", False, "sin conexión")],
-                       views, {"devbox/lab/@1": Phrase("resumen", generated_at=95)}, {}, 100.0)
+    views = [
+        PaneView(_raw("%1"),
+                 Signals("ACTIVO", LIGHT_GREEN, content_hash="h1"),
+                 Phrase("ok", LIGHT_RED, generated_at=90, content_hash="h1"),
+                 attention=_att("trabajando", "nada", LIGHT_GREEN,
+                                "trabajando", None, False)),
+        PaneView(_raw("%2"), Signals("QUIETO", LIGHT_GREY),
+                 attention=_att("quieto", "nada", LIGHT_GREY, "inactivo")),
+        PaneView(_raw("%3", 1, "@2", pidx=0), Signals("QUIETO", LIGHT_GREY),
+                 attention=_att("quieto", "te_necesita", LIGHT_RED,
+                                "pide permiso", 90.0, False)),
+        PaneView(_raw("%4", 1, "@2", pidx=1),
+                 Signals("QUIETO", LIGHT_GREY),
+                 attention=_att("quieto", "para_revisar", LIGHT_AMBER,
+                                "terminó", 80.0, True)),
+    ]
+    doc = api_document(
+        [HostStatus("devbox", True), HostStatus("far", False, "sin conexión")],
+        views, {"devbox/lab/@1": Phrase("resumen", generated_at=95)}, {}, 100.0)
     assert doc["version"] == 1
-    assert doc["counts"] == {"rojo": 1, "ambar": 0, "verde": 0, "gris": 2}
+    assert doc["counts"] == {
+        "rojo": 1, "ambar": 1, "verde": 1, "gris": 1,
+        "te_necesita": 1, "para_revisar": 1, "trabajando": 1, "quietos": 3}
     wins = doc["hosts"][0]["sessions"][0]["windows"]
-    assert [w["light"] for w in wins] == [LIGHT_RED, LIGHT_GREY]
+    assert [w["light"] for w in wins] == [LIGHT_GREEN, LIGHT_AMBER]
+    assert [w["activity"] for w in wins] == [LIGHT_GREEN, LIGHT_AMBER]
     assert wins[0]["summary"] == "resumen" and wins[0]["summary_age_s"] == 5
+    assert wins[0]["mute_key"] == "devbox:lab:w"
+    assert wins[0]["label"] == "w" and wins[0]["muted"] is False
     assert wins[0]["panes"][0]["phrase_age_s"] == 10
+    assert wins[0]["panes"][0]["light"] == LIGHT_GREEN
+    assert wins[0]["panes"][0]["activity"] == "trabajando"
+    assert wins[0]["panes"][0]["attention"] == "nada"
+    assert wins[0]["panes"][0]["reason"] == "trabajando"
+    assert wins[0]["panes"][0]["seen"] is False
+    assert wins[0]["dots"] == [LIGHT_GREEN, LIGHT_GREY]
+    second = wins[1]
+    assert second["needs"] == 1 and second["review"] == 1
+    assert second["dots"] == [LIGHT_RED, LIGHT_AMBER]
+    assert second["panes"][0]["finished_ago_s"] == 10
+    assert second["panes"][1]["seen"] is True
     assert doc["hosts"][1]["sessions"] == [] and doc["hosts"][1]["status"] == "sin conexión"
     # The raw screen never reaches the document.
     assert "secret screen" not in json.dumps(doc)
+
+
+def test_api_document_without_attention_is_grey_and_muted_label():
+    view = PaneView(_raw("%1"), Signals("ACTIVO", LIGHT_GREEN))
+    doc = api_document(
+        [HostStatus("devbox", True)], [view], {}, {}, 100.0,
+        hide_project_names=True, muted={"devbox:lab:w"})
+    pane = doc["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+    assert pane["light"] == LIGHT_GREY
+    assert pane["activity"] == "quieto" and pane["attention"] == "nada"
+    assert pane["finished_ago_s"] is None and pane["seen"] is False
+    window = doc["hosts"][0]["sessions"][0]["windows"][0]
+    assert window["light"] == LIGHT_GREY and window["activity"] == LIGHT_GREY
+    assert window["muted"] is True
+    assert window["label"].startswith("hidden:") and window["label"] != "w"
+    assert doc["counts"]["quietos"] == 1
 
 
 def test_api_document_orders_panes_by_tmux_index_and_labels_tmux_id():
@@ -74,13 +128,12 @@ def test_api_sample_fixture_is_current():
     assert (FIXTURES / "api_sample.json").read_text(encoding="utf-8") == before
 
 
-def test_llm_light_only_counts_for_the_screen_it_described():
-    from hub.tmux.model import PaneView, Phrase, Signals
+def test_pane_light_comes_from_attention_not_phrase():
     sig = Signals(state="ACTIVO", light="verde", reasons=[], content_hash="new",
                   changed_at=0.0)
-    stale = Phrase(text="x", light="rojo", generated_at=0.0, content_hash="old")
-    assert PaneView(raw=None, signals=sig, phrase=stale).light == "verde"
-    fresh = Phrase(text="x", light="ambar", generated_at=0.0, content_hash="new")
-    assert PaneView(raw=None, signals=sig, phrase=fresh).light == "ambar"
-    unhashed = Phrase(text="x", light="rojo", generated_at=0.0, content_hash="")
-    assert PaneView(raw=None, signals=sig, phrase=unhashed).light == "verde"
+    phrase = Phrase(text="x", light="rojo", generated_at=0.0,
+                    content_hash="new")
+    assert PaneView(raw=None, signals=sig, phrase=phrase).light == LIGHT_GREY
+    view = PaneView(raw=None, signals=sig, phrase=phrase,
+                    attention=_att(light=LIGHT_AMBER))
+    assert view.light == LIGHT_AMBER

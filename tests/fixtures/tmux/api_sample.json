@@ -5,7 +5,11 @@
   "rojo": 2,
   "ambar": 1,
   "verde": 1,
-  "gris": 2
+  "gris": 2,
+  "te_necesita": 2,
+  "para_revisar": 1,
+  "trabajando": 1,
+  "quietos": 5
  },
  "llm": {
   "servers": [
@@ -40,7 +44,17 @@
        "index": 1,
        "name": "acme",
        "id": "@1",
-       "light": "rojo",
+       "label": "acme",
+       "mute_key": "devbox:lab:acme",
+       "muted": false,
+       "light": "gris",
+       "activity": "gris",
+       "needs": 1,
+       "review": 0,
+       "dots": [
+        "rojo",
+        "gris"
+       ],
        "summary": "acme: Claude espera permiso; la shell está libre",
        "summary_age_s": 20,
        "last_activity": {
@@ -63,10 +77,15 @@
          "location": "proyecto acme",
          "detail": "git push origin main pendiente de aprobación; 3 commits locales sin subir",
          "state": "ESPERA",
+         "activity": "quieto",
+         "attention": "te_necesita",
          "light": "rojo",
+         "reason": "pide permiso",
          "reasons": [
           "pide permiso"
          ],
+         "finished_ago_s": null,
+         "seen": false,
          "changed_ago_s": 25,
          "phrase": "Claude espera permiso para ejecutar git push en acme",
          "phrase_age_s": 20,
@@ -95,8 +114,13 @@
          "location": "proyecto acme",
          "detail": "",
          "state": "QUIETO",
+         "activity": "quieto",
+         "attention": "nada",
          "light": "gris",
+         "reason": "inactiva",
          "reasons": [],
+         "finished_ago_s": null,
+         "seen": false,
          "changed_ago_s": 3600,
          "phrase": "Shell inactiva en el repo acme",
          "phrase_age_s": 900,
@@ -110,7 +134,17 @@
        "index": 2,
        "name": "globex",
        "id": "@2",
-       "light": "rojo",
+       "label": "globex",
+       "mute_key": "devbox:lab:globex",
+       "muted": false,
+       "light": "verde",
+       "activity": "verde",
+       "needs": 1,
+       "review": 0,
+       "dots": [
+        "verde",
+        "rojo"
+       ],
        "summary": "globex: tests en curso y un build roto",
        "summary_age_s": 45,
        "last_activity": {
@@ -133,10 +167,15 @@
          "location": "proyecto globex",
          "detail": "pytest: 412 pasaron, 0 fallaron, 3 omitidos hasta ahora; corriendo tests/test_api.py",
          "state": "ACTIVO",
+         "activity": "trabajando",
+         "attention": "nada",
          "light": "verde",
+         "reason": "trabajando",
          "reasons": [
           "trabajando"
          ],
+         "finished_ago_s": null,
+         "seen": false,
          "changed_ago_s": 5,
          "phrase": "OpenCode corre la suite de tests de globex",
          "phrase_age_s": 40,
@@ -165,10 +204,15 @@
          "location": "proyecto globex",
          "detail": "ImportError: cannot import name 'Client' from 'globex.api'",
          "state": "ERROR",
+         "activity": "quieto",
+         "attention": "te_necesita",
          "light": "rojo",
+         "reason": "error al final",
          "reasons": [
           "error al final"
          ],
+         "finished_ago_s": null,
+         "seen": false,
          "changed_ago_s": 60,
          "phrase": "El build de globex terminó con un error de importación",
          "phrase_age_s": 50,
@@ -182,7 +226,17 @@
        "index": 3,
        "name": "logs",
        "id": "@3",
+       "label": "logs",
+       "mute_key": "devbox:lab:logs",
+       "muted": true,
        "light": "ambar",
+       "activity": "ambar",
+       "needs": 0,
+       "review": 1,
+       "dots": [
+        "ambar",
+        "gris"
+       ],
        "summary": "",
        "summary_age_s": null,
        "last_activity": {
@@ -205,10 +259,15 @@
          "location": "proyecto widget-services",
          "detail": "",
          "state": "QUIETO",
+         "activity": "quieto",
+         "attention": "para_revisar",
          "light": "ambar",
+         "reason": "terminó, para revisar",
          "reasons": [
           "sin salida hace 12 min"
          ],
+         "finished_ago_s": 720,
+         "seen": false,
          "changed_ago_s": 720,
          "phrase": "",
          "phrase_age_s": null,
@@ -229,10 +288,15 @@
          "location": "",
          "detail": "",
          "state": "QUIETO",
+         "activity": "quieto",
+         "attention": "nada",
          "light": "gris",
+         "reason": "oculto por privacidad",
          "reasons": [
           "oculto por privacidad"
          ],
+         "finished_ago_s": null,
+         "seen": false,
          "changed_ago_s": 300,
          "phrase": "oculto por privacidad",
          "phrase_age_s": 300,

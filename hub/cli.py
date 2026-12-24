@@ -890,7 +890,7 @@ def cmd_tmux_status(args: argparse.Namespace) -> None:
     import time
 
     from hub.config import load_config
-    from hub.tmux.model import (LIGHTS, HostStatus, PaneView, api_document)
+    from hub.tmux.model import (HostStatus, PaneView, api_document)
     from hub.tmux.store import TmuxStore, default_db_path
 
     config = load_config()
@@ -899,8 +899,10 @@ def cmd_tmux_status(args: argparse.Namespace) -> None:
     hosts: list[HostStatus]
     views: list[PaneView]
     summaries = {}
+    muted: set[str] = set(getattr(config, "tmux_muted", []) or [])
     if _tmux_status_needs_sweep(db_path):
         from hub.tmux.agents import load_claude_sessions
+        from hub.tmux.attention import AttentionTracker, Params
         from hub.tmux.collector import collect_local
         from hub.tmux.signals import SignalTracker, load_denylist
 
@@ -912,45 +914,64 @@ def cmd_tmux_status(args: argparse.Namespace) -> None:
             hide_project_names=config.hide_project_names,
             denylist=denial_terms)
         signals = tracker.update(panes, agents)
+        attention_tracker = AttentionTracker(
+            Params.for_sweep(config.tmux_local_interval))
+        items = [(raw, signals[raw.key]) for raw in panes if raw.key in signals]
+        attention = attention_tracker.update(items, now, {})
         hosts = [status]
-        views = [PaneView(raw=raw, signals=signals[raw.key]) for raw in panes]
+        views = [PaneView(raw=raw, signals=signals[raw.key],
+                          attention=attention.get(raw.key))
+                 for raw in panes if raw.key in signals]
     else:
         store = TmuxStore(db_path)
         try:
             hosts, views = store.load_views()
             summaries = store.load_summaries()
+            muted |= set(store.load_muted())
         finally:
             store.close()
 
+    doc = api_document(
+        hosts, views, summaries, {}, now,
+        agent_url=config.tmux_dashboard_url,
+        hide_project_names=config.hide_project_names,
+        muted=muted)
     if getattr(args, "json_output", False):
-        doc = api_document(hosts, views, summaries, {}, time.time(),
-                           agent_url=config.tmux_dashboard_url)
         print(_json.dumps(doc, indent=1, ensure_ascii=False))
         return
 
-    for hs in hosts:
-        if hs.status != "ok":
-            line = f"{hs.host}: {hs.status}"
-            if hs.error:
-                line += f" {hs.error}"
+    for hs in doc["hosts"]:
+        if hs["status"] != "ok":
+            line = f"{hs['host']}: {hs['status']}"
+            if hs.get("error"):
+                line += f" {hs['error']}"
             print(line)
-    ordered = sorted(
-        views,
-        key=lambda v: (v.raw.host, v.raw.session, v.raw.window_index,
-                       v.raw.pane_index))
-    counts = {light: 0 for light in LIGHTS}
-    for view in ordered:
-        sig = view.signals
-        light = view.light
-        counts[light] = counts.get(light, 0) + 1
-        text = view.phrase.text if view.phrase and view.phrase.text else ", ".join(sig.reasons)
-        age = int(max(0.0, now - sig.changed_at)) if sig.changed_at else None
-        print(
-            f"{_TMUX_DOTS.get(light, '⚪')} {light:<5} {sig.state:<7} "
-            f"{view.raw.host} {view.raw.session}:{view.raw.window_index}."
-            f"{view.raw.pane_index} {view.raw.command} [{sig.project}] — {text} "
-            f"({_tmux_age(age)})")
-    print("  ".join(f"{light}: {counts[light]}" for light in LIGHTS))
+    for hs in doc["hosts"]:
+        for session in hs["sessions"]:
+            for window in session["windows"]:
+                label = window.get("label") or window.get("name") or ""
+                print(
+                    f"ventana {hs['host']} {session['name']}:{window['index']} · "
+                    f"{label}  actividad: {window['activity']}  "
+                    f"🔴 {window['needs']} 🟡 {window['review']}")
+                for pane in window["panes"]:
+                    light = pane["light"]
+                    text = pane["phrase"] or ", ".join(pane["reasons"])
+                    age = pane["changed_ago_s"]
+                    age_val = int(age) if age is not None else None
+                    print(
+                        f"{_TMUX_DOTS.get(light, '⚪')} {light:<5} "
+                        f"{pane['state']:<7} {pane['activity']:<10} "
+                        f"{pane['attention']:<13} "
+                        f"{hs['host']} {session['name']}:{window['index']}."
+                        f"{pane['index']} {pane['command']} "
+                        f"[{pane['project']}] — {text} ({_tmux_age(age_val)})")
+    counts = doc["counts"]
+    print(
+        f"te_necesita: {counts['te_necesita']}  "
+        f"para_revisar: {counts['para_revisar']}  "
+        f"trabajando: {counts['trabajando']}  "
+        f"quietos: {counts['quietos']}")
 
 
 def cmd_tmux_serve(args: argparse.Namespace) -> None:

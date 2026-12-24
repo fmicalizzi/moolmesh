@@ -14,8 +14,9 @@ from dataclasses import asdict
 from pathlib import Path
 
 from hub.log import get
-from hub.tmux.model import (AgentLink, HostStatus, PaneRaw, PaneView, Phrase,
-                            Signals)
+from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_RED, STATE_ACTIVE,
+                            STATE_DEAD, STATE_STUCK, AgentLink, HostStatus,
+                            PaneRaw, PaneView, Phrase, Signals)
 from hub.tmux.redact import redact
 
 log = get("tmux.store")
@@ -88,6 +89,17 @@ CREATE TABLE IF NOT EXISTS history (
     light TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_history_ts ON history(ts);
+CREATE TABLE IF NOT EXISTS tmux_seen (
+    pane_key TEXT NOT NULL,
+    finished_at REAL NOT NULL,
+    seen_at REAL NOT NULL,
+    source TEXT NOT NULL,
+    PRIMARY KEY (pane_key, finished_at)
+);
+CREATE TABLE IF NOT EXISTS tmux_muted (
+    key TEXT PRIMARY KEY,
+    muted_at REAL NOT NULL
+);
 """
 
 
@@ -153,6 +165,46 @@ def _phrase_from_row(row) -> Phrase:
     phrase.llm_category = row["llm_category"]
     phrase.llm_category_cmd = row["llm_category_cmd"]
     return phrase
+
+
+def _stored_attention(sig: Signals):
+    """Reconstruct a PaneAttention from the stored signals of a sweep."""
+    try:
+        from hub.tmux.attention import (ACT_DEAD, ACT_IDLE, ACT_WORKING,
+                                        ATT_NEEDS, ATT_NONE, ATT_REVIEW,
+                                        PaneAttention)
+    except ImportError:
+        from types import SimpleNamespace as PaneAttention
+        ACT_WORKING, ACT_IDLE, ACT_DEAD = "trabajando", "quieto", "muerto"
+        ATT_NEEDS, ATT_REVIEW, ATT_NONE = ("te_necesita", "para_revisar", "nada")
+    if sig.light == LIGHT_RED:
+        attention = ATT_NEEDS
+    elif sig.light == LIGHT_AMBER:
+        attention = ATT_REVIEW
+    else:
+        attention = ATT_NONE
+    if sig.state == STATE_DEAD:
+        activity = ACT_DEAD
+    elif sig.light == LIGHT_GREEN or (
+            sig.state in (STATE_ACTIVE, STATE_STUCK)
+            and sig.light == LIGHT_RED):
+        activity = ACT_WORKING
+    else:
+        activity = ACT_IDLE
+    if sig.reasons:
+        reason = sig.reasons[0]
+    elif attention == ATT_NEEDS:
+        reason = "te necesita"
+    elif attention == ATT_REVIEW:
+        reason = "para revisar"
+    elif activity == ACT_WORKING:
+        reason = "trabajando"
+    else:
+        reason = ""
+    return PaneAttention(
+        activity=activity, attention=attention, light=sig.light,
+        reason=redact(reason), finished_at=None, last_activity_at=None,
+        seen=False)
 
 
 class TmuxStore:
@@ -396,8 +448,59 @@ class TmuxStore:
                 agent=_agent_from_json(row["agent_json"]),
             )
             views.append(PaneView(raw=raw, signals=sig,
-                                  phrase=phrases.get(row["key"])))
+                                  phrase=phrases.get(row["key"]),
+                                  attention=_stored_attention(sig)))
         return hosts, views
+
+    def mark_seen(self, pane_key: str, finished_at: float, source: str,
+                  now: float) -> None:
+        """Record that ``finished_at`` of ``pane_key`` was seen."""
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO tmux_seen
+                       (pane_key, finished_at, seen_at, source)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(pane_key, finished_at) DO UPDATE SET
+                       seen_at = excluded.seen_at, source = excluded.source""",
+                (str(pane_key), float(finished_at), float(now), str(source)))
+            self._conn.commit()
+
+    def load_seen(self) -> dict[str, float]:
+        """The latest ``finished_at`` seen per pane."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT pane_key, MAX(finished_at) AS finished_at
+                   FROM tmux_seen GROUP BY pane_key""").fetchall()
+        return {str(row["pane_key"]): float(row["finished_at"])
+                for row in rows if row["finished_at"] is not None}
+
+    def prune_seen(self, now: float) -> int:
+        """Drop tmux_seen rows seen more than two days ago."""
+        cutoff = float(now) - 2 * 86400
+        with self._lock:
+            cursor = self._conn.execute(
+                "DELETE FROM tmux_seen WHERE seen_at < ?", (cutoff,))
+            self._conn.commit()
+        return cursor.rowcount
+
+    def set_muted(self, key: str, muted: bool, now: float) -> None:
+        with self._lock:
+            if muted:
+                self._conn.execute(
+                    """INSERT INTO tmux_muted (key, muted_at)
+                       VALUES (?, ?)
+                       ON CONFLICT(key) DO UPDATE SET
+                           muted_at = excluded.muted_at""",
+                    (str(key), float(now)))
+            else:
+                self._conn.execute(
+                    "DELETE FROM tmux_muted WHERE key = ?", (str(key),))
+            self._conn.commit()
+
+    def load_muted(self) -> set[str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT key FROM tmux_muted").fetchall()
+        return {str(row["key"]) for row in rows}
 
     def prune(self, days: int, now: float) -> int:
         cutoff = float(now) - float(days) * 86400
@@ -405,6 +508,7 @@ class TmuxStore:
             cursor = self._conn.execute(
                 "DELETE FROM history WHERE ts < ?", (cutoff,))
             self._conn.commit()
+        self.prune_seen(now)
         return cursor.rowcount
 
     def close(self) -> None:

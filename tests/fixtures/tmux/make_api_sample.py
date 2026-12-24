@@ -6,6 +6,7 @@ Neutral data only (acme / globex / widget-services), no real pane content.
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from hub.tmux.model import (AgentLink, HostStatus, PaneRaw, PaneView, Phrase,  # noqa: E402
@@ -61,6 +62,26 @@ for view, loc in zip(views, ["proyecto acme", "proyecto acme", "proyecto globex"
 views[0].phrase.detail = "git push origin main pendiente de aprobación; 3 commits locales sin subir"
 views[2].phrase.detail = "pytest: 412 pasaron, 0 fallaron, 3 omitidos hasta ahora; corriendo tests/test_api.py"
 views[3].phrase.detail = "ImportError: cannot import name 'Client' from 'globex.api'"
+for view, att in zip(views, [
+        SimpleNamespace(activity="quieto", attention="te_necesita", light="rojo",
+                        reason="pide permiso", finished_at=None,
+                        last_activity_at=None, seen=False),
+        SimpleNamespace(activity="quieto", attention="nada", light="gris",
+                        reason="inactiva", finished_at=None,
+                        last_activity_at=None, seen=False),
+        SimpleNamespace(activity="trabajando", attention="nada", light="verde",
+                        reason="trabajando", finished_at=None,
+                        last_activity_at=NOW - 5, seen=False),
+        SimpleNamespace(activity="quieto", attention="te_necesita", light="rojo",
+                        reason="error al final", finished_at=None,
+                        last_activity_at=None, seen=False),
+        SimpleNamespace(activity="quieto", attention="para_revisar", light="ambar",
+                        reason="terminó, para revisar", finished_at=NOW - 720,
+                        last_activity_at=None, seen=False),
+        SimpleNamespace(activity="quieto", attention="nada", light="gris",
+                        reason="oculto por privacidad", finished_at=None,
+                        last_activity_at=None, seen=False)]):
+    view.attention = att
 hosts = [HostStatus("devbox", True, "ok", "", NOW - 2),
          HostStatus("buildhost", False, "sin conexión", "ssh: tiempo de conexión agotado", NOW - 14),
          HostStatus("lab-mini", False, "sin sesiones", "", NOW - 9)]
@@ -71,7 +92,8 @@ summaries = {
 llm = {"servers": [{"name": "srv-a", "ok": True, "inflight": 1, "last_error": ""},
                    {"name": "srv-b", "ok": True, "inflight": 0, "last_error": ""}],
        "queue": 2, "requests_per_min": 6.0}
-doc = api_document(hosts, views, summaries, llm, NOW)
+doc = api_document(hosts, views, summaries, llm, NOW,
+                   muted={"devbox:lab:logs"})
 out = Path(__file__).with_name("api_sample.json")
 out.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 print(out)

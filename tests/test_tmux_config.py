@@ -25,6 +25,7 @@ def test_tmux_defaults():
     assert config.tmux_dashboard_url == ""
     assert config.tmux_ssh_options == []
     assert config.tmux_llm_servers == []
+    assert config.tmux_muted == []
     assert not hasattr(config, "tmux_api_key")
 
 
@@ -44,6 +45,7 @@ history_days = 14
 denylist_file = "~/.moolmesh/deny.txt"
 dashboard_url = "http://localhost:5200"
 ssh_options = ["-p", "2222"]
+muted = ["devbox:lab:w", "far:work:api"]
 
 [[tmux.llm_servers]]
 name = "srv-a"
@@ -72,6 +74,7 @@ key_var = ""
     assert config.tmux_denylist_file == "~/.moolmesh/deny.txt"
     assert config.tmux_dashboard_url == "http://localhost:5200"
     assert config.tmux_ssh_options == ["-p", "2222"]
+    assert config.tmux_muted == ["devbox:lab:w", "far:work:api"]
     assert [s["name"] for s in config.tmux_llm_servers] == ["srv-a", "srv-b"]
     assert config.tmux_llm_servers[0]["key_file"] == "~/.moolmesh/key-a"
     assert config.tmux_llm_servers[0]["key_var"] == "SRV_A_KEY"
@@ -88,7 +91,7 @@ key_var = ""
                   "tmux_max_chars", "tmux_agent_max_chars",
                   "tmux_max_per_server", "tmux_history_days",
                   "tmux_denylist_file", "tmux_dashboard_url",
-                  "tmux_ssh_options"):
+                  "tmux_ssh_options", "tmux_muted"):
         assert getattr(again, field) == getattr(config, field)
 
 
@@ -108,6 +111,7 @@ history_days = 1.5
 denylist_file = 42
 dashboard_url = ["x"]
 ssh_options = [1, 2]
+muted = "not-a-list"
 llm_servers = "nope"
 ''', encoding="utf-8")
     config = load_config()
@@ -124,6 +128,7 @@ llm_servers = "nope"
     assert config.tmux_denylist_file == defaults.tmux_denylist_file
     assert config.tmux_dashboard_url == defaults.tmux_dashboard_url
     assert config.tmux_ssh_options == defaults.tmux_ssh_options
+    assert config.tmux_muted == defaults.tmux_muted
     assert config.tmux_llm_servers == []
 
 

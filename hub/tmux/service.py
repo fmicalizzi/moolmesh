@@ -11,9 +11,9 @@ from hub.tmux.agents import (last_event_times, last_messages,
                              load_claude_sessions, map_other_agents,
                              session_counts)
 from hub.tmux.category import categorize
-from hub.tmux.model import (CAT_OTHER, CAT_SHELL_IDLE, CATEGORIES, LIGHT_RED,
-                            STATE_ACTIVE, PaneRaw, PaneView, Phrase, Signals,
-                            api_document)
+from hub.tmux.model import (CAT_OTHER, CAT_SHELL_IDLE, CATEGORIES, LIGHT_GREY,
+                            LIGHT_RED, STATE_ACTIVE, PaneRaw, PaneView, Phrase,
+                            Signals, api_document)
 from hub.tmux.redact import redact
 from hub.tmux.signals import SignalTracker, load_denylist
 
@@ -30,6 +30,7 @@ EVENT_TIMES_TTL = 15.0
 context = None
 llm = None
 scheduler = None
+attention = None
 
 
 def _context_module():
@@ -56,8 +57,38 @@ def _scheduler_module():
     return scheduler
 
 
+def _attention_module():
+    global attention
+    if attention is None:
+        from hub.tmux import attention as _attention
+        attention = _attention
+    return attention
+
+
 def _events_db_path() -> Path:
     return Path.home() / ".moolmesh" / "events.db"
+
+
+def window_mute_key(host: str, session: str, window_name: str) -> str:
+    return f"{host}:{session}:{window_name}"
+
+
+def mute_key(raw: PaneRaw) -> str:
+    return window_mute_key(raw.host, raw.session, raw.window_name)
+
+
+def is_valid_mute_key(key: str) -> bool:
+    if not isinstance(key, str) or not key or key != key.strip():
+        return False
+    parts = key.split(":", 2)
+    if len(parts) != 3 or not all(part.strip() for part in parts):
+        return False
+    host, session, window = parts
+    if any(ch.isspace() for ch in host) or any(ch.isspace() for ch in session):
+        return False
+    if any(part.startswith(("@", "%")) for part in (host, session, window)):
+        return False
+    return True
 
 
 def _minutes(seconds: float) -> int:
@@ -151,9 +182,16 @@ class TmuxService:
         self.tracker = SignalTracker(
             hide_project_names=config.hide_project_names, denylist=terms,
             clock=clock, local_hosts={self.local_host})
+        att_mod = _attention_module()
+        self._attention_tracker = att_mod.AttentionTracker(
+            att_mod.Params.for_sweep(getattr(config, "tmux_local_interval", 5.0)))
         self._lock = threading.Lock()
         self._raws: dict[str, PaneRaw] = {}
         self._signals: dict[str, Signals] = {}
+        self._attention: dict[str, object] = {}
+        self._seen: dict[str, float] = {}
+        if hasattr(self.store, "load_seen"):
+            self._seen = dict(self.store.load_seen())
         self._hosts: dict[str, object] = {}
         self._agents: dict = {}
         self._probable: dict = {}
@@ -223,12 +261,33 @@ class TmuxService:
                 if raw.host != self.local_host and raw.key in signals:
                     signals[raw.key].agent = None
             self._apply_categories(remaining, signals)
+            auto_seen = self._update_attention_locked(remaining, signals, now)
             self._signals = signals
             self._track_active(signals, now)
             self._hosts[host] = status
             host_panes = [(pane, signals[pane.key]) for pane in panes
                           if pane.key in signals]
+        for key, finished_at in auto_seen.items():
+            self.store.mark_seen(key, finished_at, "tmux", now)
         self.store.save_sweep([status], host_panes, now)
+
+    def _update_attention_locked(self, raws: dict[str, PaneRaw],
+                                 signals: dict[str, Signals],
+                                 now: float) -> dict[str, float]:
+        items = [(raw, signals[raw.key]) for raw in raws.values()
+                 if raw.key in signals]
+        self._attention = self._attention_tracker.update(
+            items, now, self._seen)
+        drain = getattr(self._attention_tracker, "drain_auto_seen", None)
+        auto_seen = drain() if drain is not None else {}
+        auto_seen = dict(auto_seen or {})
+        for key, finished_at in auto_seen.items():
+            self._seen[key] = max(self._seen.get(key, 0.0),
+                                  float(finished_at))
+        for raw, sig in items:
+            att = self._attention.get(raw.key)
+            sig.light = getattr(att, "light", LIGHT_GREY) if att else LIGHT_GREY
+        return auto_seen
 
     def _apply_categories(self, raws: dict[str, PaneRaw],
                           signals: dict[str, Signals]) -> None:
@@ -276,6 +335,68 @@ class TmuxService:
         for key in [k for k in self._last_active if k not in signals]:
             self._last_active.pop(key, None)
 
+    def _refresh_attention(self, now: float) -> None:
+        with self._lock:
+            raws = dict(self._raws)
+            signals = dict(self._signals)
+            auto_seen = self._update_attention_locked(raws, signals, now)
+        for key, finished_at in auto_seen.items():
+            self.store.mark_seen(key, finished_at, "tmux", now)
+
+    def mark_seen(self, keys: list[str], now: float | None = None) -> int:
+        """Mark the current finished_at of each pane as seen (source web)."""
+        moment = self._clock() if now is None else float(now)
+        updates: list[tuple[str, float]] = []
+        with self._lock:
+            for key in dict.fromkeys(keys or []):
+                if not isinstance(key, str):
+                    continue
+                att = self._attention.get(key)
+                finished = (getattr(att, "finished_at", None)
+                            if att is not None else None)
+                if finished is None or getattr(att, "seen", False):
+                    continue
+                updates.append((key, float(finished)))
+                self._seen[key] = max(self._seen.get(key, 0.0),
+                                      float(finished))
+        for key, finished in updates:
+            self.store.mark_seen(key, finished, "web", moment)
+        if updates:
+            self._refresh_attention(moment)
+            with self._lock:
+                hosts = list(self._hosts.values())
+                raws = dict(self._raws)
+                signals = dict(self._signals)
+            pairs = [(raw, signals[raw.key]) for raw in raws.values()
+                     if raw.key in signals]
+            if hosts:
+                self.store.save_sweep(hosts, pairs, moment)
+        return len(updates)
+
+    def mark_window_seen(self, window_key: str) -> int:
+        """Mark as seen every pane of the window identified by mute_key."""
+        if not is_valid_mute_key(window_key):
+            return 0
+        with self._lock:
+            keys = [key for key, raw in self._raws.items()
+                    if mute_key(raw) == window_key]
+        return self.mark_seen(keys)
+
+    def set_muted(self, key: str, muted: bool) -> bool:
+        """Persist the muted flag of a window key; False if invalid shape."""
+        if not is_valid_mute_key(key):
+            return False
+        self.store.set_muted(key, bool(muted), self._clock())
+        return True
+
+    def muted_keys(self) -> set[str]:
+        """Muted window keys: configured [tmux] muted plus the store's."""
+        muted = set(getattr(self.config, "tmux_muted", []) or [])
+        load_muted = getattr(self.store, "load_muted", None)
+        if load_muted is not None:
+            muted |= set(load_muted() or ())
+        return muted
+
     def refresh_phrases(self) -> None:
         if self.llm_client is None:
             return
@@ -302,9 +423,17 @@ class TmuxService:
                 max_per_server=getattr(self.config, "tmux_max_per_server", 2),
                 jitter=2.0)
         # Back off a pane whose last request failed, so a down LLM is not
-        # asked again on every 5-second pass.
-        planned = [k for k in self._scheduler.plan(items)
-                   if self._retry_after.get(k, 0.0) <= now]
+        # asked again on every 5-second pass. Muted windows never reach the
+        # LLM (neither their panes' phrases nor the window summary).
+        muted = self.muted_keys()
+        planned = []
+        for key in self._scheduler.plan(items):
+            if self._retry_after.get(key, 0.0) > now:
+                continue
+            raw = raws.get(key)
+            if raw is None or mute_key(raw) in muted:
+                continue
+            planned.append(key)
         self._queue = len(planned)
 
         jobs = {}
@@ -468,12 +597,14 @@ class TmuxService:
             hosts = list(self._hosts.values())
             raws = dict(self._raws)
             signals = dict(self._signals)
+            attention = dict(self._attention)
             phrases = dict(self._phrases)
             summaries = dict(self._summaries)
             queue = self._queue
         views = [
             PaneView(raw=raw, signals=signals[raw.key],
-                     phrase=phrases.get(raw.key))
+                     phrase=phrases.get(raw.key),
+                     attention=attention.get(raw.key))
             for raw in raws.values() if raw.key in signals
         ]
         if self.llm_client is not None:
@@ -487,7 +618,9 @@ class TmuxService:
             llm_status = {"servers": [], "queue": 0, "requests_per_min": 0}
         return api_document(
             hosts, views, summaries, llm_status, now,
-            agent_url=getattr(self.config, "tmux_dashboard_url", ""))
+            agent_url=getattr(self.config, "tmux_dashboard_url", ""),
+            hide_project_names=getattr(self.config, "hide_project_names", False),
+            muted=self.muted_keys())
 
     def pane_tail(self, key: str) -> dict:
         with self._lock:

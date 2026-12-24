@@ -261,23 +261,19 @@ def pane_kind(command: str, title: str) -> str:
 
 SYSTEM_PANE = (
     "Recibís la pantalla de un pane de tmux. Respondé SOLO un objeto JSON "
-    'con la forma {"frase": "...", "detalle": "...", "semaforo": '
-    '"verde|ambar|rojo|gris", "motivo": "...", "categoria": "..."}, sin texto '
-    "adicional ni bloque de código. La frase y el detalle van en español; "
-    "respetá el formato y el tope de caracteres de la pista. La frase dice el "
-    "dato concreto más importante del momento, nunca una frase genérica como "
-    '"monitorea el sistema". El detalle resume los datos concretos que se '
-    "ven: números, nombres de tests, último comando. No copies secretos, "
-    "claves, tokens ni rutas largas. Usá semaforo \"rojo\" si necesita al "
-    "usuario (permiso, pregunta o error), \"ambar\" si terminó y espera "
-    "instrucción, \"verde\" si trabaja normalmente y \"gris\" si está "
-    "inactivo. El campo opcional \"categoria\" es tu corrección de la "
-    "categoría programática si la ves mal; debe ser una de: agente, "
-    "monitor_sistema, monitor_flujo, servidor, shell_ejecutando, "
-    "shell_inactiva, editor, ssh, otro; omitilo si está bien. Ejemplos: "
-    "\"CPU 34% · carga 2.1 · RAM 18/31G · 61°C · top: python\", "
-    "\"4 roles: 1 activo, 3 quietos\", \"claude completó 3 pasos y espera "
-    "permiso\"."
+    'con la forma {"frase": "...", "detalle": "...", "categoria": "..."}, sin '
+    "texto adicional ni bloque de código. La frase y el detalle van en "
+    "español; respetá el formato y el tope de caracteres de la pista. La "
+    "frase dice el dato concreto más importante del momento, nunca una frase "
+    'genérica como "monitorea el sistema". El detalle resume los datos '
+    "concretos que se ven: números, nombres de tests, último comando. No "
+    "copies secretos, claves, tokens ni rutas largas. El campo opcional "
+    '"categoria" es tu corrección de la categoría programática si la ves '
+    "mal; debe ser una de: agente, monitor_sistema, monitor_flujo, servidor, "
+    "shell_ejecutando, shell_inactiva, editor, ssh, otro; omitilo si está "
+    "bien. Ejemplos: \"CPU 34% · carga 2.1 · RAM 18/31G · 61°C · top: "
+    "python\", \"4 roles: 1 activo, 3 quietos\", \"claude completó 3 pasos "
+    "y espera permiso\"."
 )
 
 SYSTEM_SUMMARY = (
@@ -305,19 +301,6 @@ def _first_json_object(text: str) -> dict[str, Any] | None:
         idx = start + 1
 
 
-_LIGHT_ALIASES = {"ámbar": "ambar", "amarillo": "ambar", "amarilla": "ambar",
-                  "gray": "gris", "grey": "gris", "red": "rojo", "green": "verde",
-                  "amber": "ambar", "yellow": "ambar"}
-
-
-def _normal_light(value) -> str | None:
-    """The light word as the model wrote it, folded to one of LIGHTS."""
-    if not isinstance(value, str):
-        return None
-    word = value.strip().lower()
-    return _LIGHT_ALIASES.get(word, word)
-
-
 def _llm_category(value) -> str:
     if not isinstance(value, str):
         return ""
@@ -326,13 +309,12 @@ def _llm_category(value) -> str:
 
 
 def _validated_phrase(raw: str, category: str = CAT_OTHER
-                      ) -> tuple[str, str, str, str, str] | None:
+                      ) -> tuple[str, str, str, str] | None:
     obj = _first_json_object(raw)
     if obj is None:
         return None
-    light = _normal_light(obj.get("semaforo"))
     frase = obj.get("frase")
-    if light not in LIGHTS or not isinstance(frase, str):
+    if not isinstance(frase, str):
         return None
     frase = frase.strip()
     if not frase:
@@ -347,14 +329,14 @@ def _validated_phrase(raw: str, category: str = CAT_OTHER
         detalle = str(detalle)
     limit = CATEGORY_LIMITS.get(category, 120)
     frase = redact(frase)[:limit]
-    return frase, light, motivo.strip(), detalle.strip(), _llm_category(
-        obj.get("categoria"))
+    return (frase, motivo.strip(), detalle.strip(),
+            _llm_category(obj.get("categoria")))
 
 
 def phrase_for_pane(client: QwenClient, context_text: str,
                     signals_summary: str, category: str = CAT_OTHER,
                     kind: str | None = None) -> Phrase:
-    """Ask the LLM for the phrase and light of one pane (one retry)."""
+    """Ask the LLM for the phrase of one pane (one retry)."""
     if kind is not None:
         category = kind
     cat = category if category in CATEGORIES else CAT_OTHER
@@ -366,9 +348,9 @@ def phrase_for_pane(client: QwenClient, context_text: str,
         raw, server = client.complete(SYSTEM_PANE, user)
         parsed = _validated_phrase(raw, cat)
         if parsed is not None:
-            text, light, motivo, detalle, llm_category = parsed
+            text, motivo, detalle, llm_category = parsed
             phrase = Phrase(
-                text=redact(text)[:limit], light=light,
+                text=redact(text)[:limit], light=None,
                 reason=redact(motivo), detail=redact(detalle)[:300],
                 generated_at=time.time(), server=server)
             phrase.llm_category = llm_category

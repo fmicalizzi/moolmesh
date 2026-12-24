@@ -885,6 +885,30 @@ class DashboardServer:
                     case _:
                         self.send_error(404)
 
+            def do_POST(self):
+                from urllib.parse import urlparse
+                from hub.tmux.http import (WRITE_PATHS, check_write_request,
+                                           handle_write, read_request_body)
+                path = urlparse(self.path).path
+                if path not in WRITE_PATHS:
+                    self.send_error(404)
+                    return
+                if server_ref.tmux_service is None:
+                    self.send_error(404)
+                    return
+                body = read_request_body(self.headers, self.rfile)
+                status, data = check_write_request(self.headers, body)
+                if status == 200:
+                    status, data = handle_write(server_ref.tmux_service,
+                                                path, data)
+                payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type",
+                                 "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
             def _serve_file(self, path: Path, content_type: str):
                 try:
                     data = path.read_bytes()

@@ -3,6 +3,8 @@ import json
 import sys
 import time
 
+import pytest
+
 import hub.cli as cli
 import hub.config as config_module
 import hub.tmux.store as store_module
@@ -10,6 +12,12 @@ from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_RED,
                             STATE_ACTIVE, STATE_IDLE, STATE_WAITING,
                             HostStatus, PaneRaw, Phrase, Signals)
 from hub.tmux.store import TmuxStore
+from tests import test_tmux_attention_stub as attention_stub
+
+
+@pytest.fixture(autouse=True)
+def _attention_stub(monkeypatch):
+    monkeypatch.setitem(sys.modules, "hub.tmux.attention", attention_stub)
 
 
 def _raw(pid="%1", host="devbox", session="lab", widx=0, pidx=0,
@@ -66,7 +74,11 @@ def test_tmux_status_text(tmp_path, monkeypatch, capsys):
     second = next(line for line in lines if "lab:0.1" in line)
     assert "🟢" in second and "ACTIVO" in second
     assert "[widget-services]" in second and "trabajando" in second
-    assert lines[-1] == "rojo: 1  ambar: 0  verde: 1  gris: 0"
+    window_line = next(line for line in lines if line.startswith("ventana "))
+    assert "actividad: verde" in window_line
+    assert "🔴 1 🟡 0" in window_line
+    assert lines[-1] == (
+        "te_necesita: 1  para_revisar: 0  trabajando: 1  quietos: 1")
 
 
 def test_tmux_status_json(tmp_path, monkeypatch, capsys):
@@ -75,14 +87,25 @@ def test_tmux_status_json(tmp_path, monkeypatch, capsys):
     cli.main()
     doc = json.loads(capsys.readouterr().out)
     assert doc["version"] == 1
-    assert doc["counts"] == {"rojo": 1, "ambar": 0, "verde": 1, "gris": 0}
+    assert doc["counts"] == {
+        "rojo": 1, "ambar": 0, "verde": 1, "gris": 0,
+        "te_necesita": 1, "para_revisar": 0, "trabajando": 1, "quietos": 1}
     devbox = next(h for h in doc["hosts"] if h["host"] == "devbox")
     far = next(h for h in doc["hosts"] if h["host"] == "far")
     assert far["status"] == "sin conexión" and far["error"] == "timeout"
-    panes = devbox["sessions"][0]["windows"][0]["panes"]
+    window = devbox["sessions"][0]["windows"][0]
+    assert window["activity"] == "verde" and window["light"] == "verde"
+    assert window["needs"] == 1 and window["review"] == 0
+    assert window["dots"] == ["rojo", "verde"]
+    assert window["mute_key"] == "devbox:lab:w" and window["muted"] is False
+    panes = window["panes"]
     first = next(p for p in panes if p["key"] == "devbox/%1")
     assert first["light"] == "rojo" and first["state"] == STATE_WAITING
     assert first["phrase"] == "revisando permiso"
+    assert first["activity"] == "quieto"
+    assert first["attention"] == "te_necesita"
+    assert first["reason"] == "pide permiso"
+    assert first["seen"] is False and first["finished_ago_s"] is None
     assert first["agent"] is None and first["private"] is False
 
 
@@ -112,7 +135,7 @@ def test_tmux_status_one_shot_sweep_does_not_write_db(tmp_path, monkeypatch,
     out = capsys.readouterr().out
     assert not db.exists()
     assert "lab:0.0" in out and "bash" in out and "[widget-services]" in out
-    assert "gris" in out and "gris: 1" in out
+    assert "gris" in out and "quietos: 1" in out
 
 
 def test_tmux_status_without_tmux_exits_zero(tmp_path, monkeypatch, capsys):
@@ -132,7 +155,8 @@ def test_tmux_status_without_tmux_exits_zero(tmp_path, monkeypatch, capsys):
     cli.main()
     out = capsys.readouterr().out
     assert "sin tmux" in out
-    assert "rojo: 0  ambar: 0  verde: 0  gris: 0" in out
+    assert ("te_necesita: 0  para_revisar: 0  trabajando: 0  quietos: 0"
+            in out)
     assert not db.exists()
 
 
