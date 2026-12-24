@@ -534,3 +534,47 @@ def user_messages_since(session_ids, db_path: Path | str,
 
 
 new_user_messages = user_messages_since
+
+
+def last_agent_turns(session_ids, db_path: Path | str,
+                     max_chars: int = 2000) -> dict[str, tuple[float, str]]:
+    """Per session, the agent's last message when it came **after** the last
+    user message: ``{session_id: (epoch, text)}`` (read-only, two queries for
+    all sessions). Sessions whose last word is the user's are left out."""
+    ids = sorted({str(sid) for sid in session_ids or () if sid})
+    db = Path(db_path)
+    if not ids or not db.exists():
+        return {}
+    marks = ",".join("?" for _ in ids)
+    conn = None
+    out: dict[str, tuple[float, str]] = {}
+    try:
+        conn = connect_ro(db)
+        rows = conn.execute(
+            f"""SELECT session_id,
+                       MAX(CASE WHEN event_type = 'assistant' THEN id END),
+                       MAX(CASE WHEN event_type <> 'assistant' THEN id END)
+                FROM events
+                WHERE session_id IN ({marks})
+                  AND event_type IN ('assistant', 'user')
+                GROUP BY session_id""", ids).fetchall()
+        wanted = {int(a): str(sid) for sid, a, u in rows
+                  if a is not None and (u is None or int(a) > int(u))}
+        if wanted:
+            id_marks = ",".join("?" for _ in wanted)
+            for event_id, ts, summary, full_text in conn.execute(
+                    f"""SELECT e.id, e.timestamp, e.summary, ec.full_text
+                        FROM events e
+                        LEFT JOIN event_content ec ON ec.event_id = e.id
+                        WHERE e.id IN ({id_marks})""", list(wanted)):
+                when = _epoch(ts)
+                text = str(full_text or summary or "")
+                if when is not None and text.strip():
+                    out[wanted[int(event_id)]] = (when, text[-max_chars:])
+    except (sqlite3.Error, OSError) as exc:
+        log.debug("no pude leer los últimos turnos de %s: %s", db, exc)
+        return {}
+    finally:
+        if conn is not None:
+            conn.close()
+    return out

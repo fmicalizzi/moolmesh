@@ -10,7 +10,9 @@ from pathlib import Path
 from hub.log import get
 from hub.tmux.agents import (last_event_times, last_messages,
                              load_claude_sessions, map_other_agents,
-                             session_counts, user_messages_since)
+                             last_agent_turns, session_counts,
+                             user_messages_since)
+from hub.tmux import question as question_mod
 from hub.tmux.category import categorize
 from hub.tmux.model import (CAT_OTHER, CAT_SHELL_IDLE, CATEGORIES, LIGHT_GREY,
                             LIGHT_RED, STATE_ACTIVE, PaneRaw, PaneView, Phrase,
@@ -226,6 +228,11 @@ class TmuxService:
         self._saved_reviews: dict[str, float] | None = None
         # Origin of the last instruction per pane ("tuya" / "automática"), for rule A.
         self._last_origin: dict[str, str] = {}
+        # Agents whose last message asks the user something (key -> moment).
+        self._questions: dict[str, float] = {}
+        self._session_questions: dict[str, float] = {}
+        self._question_sessions: set[str] = set()
+        self._questions_at: float | None = None
         self._lock = threading.RLock()
         self._raws: dict[str, PaneRaw] = {}
         self._signals: dict[str, Signals] = {}
@@ -307,6 +314,7 @@ class TmuxService:
                     self._probable_at = now
                 merged = {**self._probable, **exact}
                 self._refresh_event_times(merged, now)
+                self._refresh_questions(merged, now)
                 self._agents = merged
                 for pane in panes:
                     if pane.key in signals:
@@ -546,7 +554,7 @@ class TmuxService:
         items = [(raw, signals[raw.key]) for raw in raws.values()
                  if raw.key in signals]
         self._attention = self._attention_tracker.update(
-            items, now, self._seen, self._last_origin)
+            items, now, self._seen, self._last_origin, self._questions)
         pending_fn = getattr(self._attention_tracker, "pending_reviews", None)
         pending = dict(pending_fn() or {}) if pending_fn is not None else {}
         if pending != self._saved_reviews and hasattr(self.store, "save_reviews"):
@@ -586,6 +594,30 @@ class TmuxService:
         clear = getattr(self.store, "clear_llm_category", None)
         if clear is not None:
             clear(key)
+
+    def _refresh_questions(self, links: dict, now: float) -> None:
+        """Which mapped agents ended their turn asking the user something
+        (``hub.tmux.question``); cached like the event times."""
+        session_ids = sorted({link.session_id for link in links.values()
+                              if link.session_id})
+        if (self._questions_at is None
+                or now - self._questions_at >= EVENT_TIMES_TTL
+                or set(session_ids) != self._question_sessions):
+            turns = last_agent_turns(session_ids, _events_db_path())
+            self._session_questions = {
+                sid: when for sid, (when, text) in turns.items()
+                if question_mod.classify(text) is not None}
+            self._questions_at = now
+            self._question_sessions = set(session_ids)
+        self._questions = {}
+        for pane_id, link in links.items():
+            when = self._session_questions.get(link.session_id)
+            if when is not None:
+                key = next((r.key for r in self._raws.values()
+                            if r.pane_id == pane_id and r.host == self.local_host),
+                           None)
+                if key is not None:
+                    self._questions[key] = when
 
     def _refresh_event_times(self, links: dict, now: float) -> None:
         session_ids = sorted({link.session_id for link in links.values()

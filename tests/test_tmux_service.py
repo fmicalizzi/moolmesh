@@ -1209,7 +1209,7 @@ def test_typing_feed_event_on_false_to_true_only(tmp_path, monkeypatch):
             def __init__(self):
                 self.typing = False
 
-            def update(self, items, now, seen=None, origins=None):
+            def update(self, items, now, seen=None, origins=None, questions=None):
                 return {
                     raw.key: SimpleNamespace(
                         activity="trabajando" if self.typing else "quieto",
@@ -1388,7 +1388,7 @@ class _FakeAttentionTracker:
     def set(self, key, **values):
         self.by_key.setdefault(key, {}).update(values)
 
-    def update(self, items, now, seen=None, origins=None):
+    def update(self, items, now, seen=None, origins=None, questions=None):
         out = {}
         for raw, _sig in items:
             props = dict(self.default)

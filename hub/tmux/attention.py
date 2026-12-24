@@ -150,13 +150,17 @@ class AttentionTracker:
 
     def update(self, items: list[tuple[PaneRaw, Signals]], now: float,
                seen: dict[str, float] | None = None,
-               origins: dict[str, str] | None = None
+               origins: dict[str, str] | None = None,
+               questions: dict[str, float] | None = None
                ) -> dict[str, PaneAttention]:
         """``origins``: pane key -> origin of its last instruction
-        (``"tuya"`` / ``"automática"``); a pane without one is unknown."""
+        (``"tuya"`` / ``"automática"``); a pane without one is unknown.
+        ``questions``: pane key -> moment of the agent's last message when it
+        ends with a question for the user (see ``hub.tmux.question``)."""
         now = float(now)
         seen = seen or {}
         origins = origins or {}
+        questions = questions or {}
         pending: dict[str, float] = {}
         out: dict[str, PaneAttention] = {}
         new_states: dict[str, _PaneState] = {}
@@ -282,6 +286,15 @@ class AttentionTracker:
                 st.error_since is not None
                 and now - st.error_since < self.params.error_red)
 
+            # A quiet agent whose last message asks the user something: the
+            # question's moment is the "finish" a seen mark has to match.
+            asked_at = questions.get(key)
+            asking = (asked_at is not None and not working and not raw.dead
+                      and _category(raw, sig) == CAT_AGENT)
+            if asking and (st.finished_at is None
+                           or abs(st.finished_at - float(asked_at)) > 1e-6):
+                st.finished_at = float(asked_at)
+                st.review_wanted = True
             seen_at = seen.get(key)
             seen_current = _finished_matches(seen_at, st.finished_at)
             if (not seen_current and st.finished_at is not None
@@ -315,6 +328,9 @@ class AttentionTracker:
             elif error_needed:
                 attention = ATT_NEEDS
                 reason = "te necesita: error al final"
+            elif asking and not seen_current:
+                attention = ATT_NEEDS
+                reason = "te necesita: te hizo una pregunta"
             elif st.finished_at is not None and not seen_current:
                 error_origin = (
                     st.error_since is not None

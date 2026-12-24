@@ -513,3 +513,18 @@ def test_restored_review_survives_a_restart():
     tracker = AttentionTracker(Params.for_sweep(5))
     tracker.restore_reviews({"devbox/%1": 1000.0})
     assert _sweep(tracker, raw, sig, 1000.0 + 3700).attention == ATT_NONE
+
+
+def test_question_for_the_user_turns_red_until_seen():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    raw = _raw()
+    _finish(tracker, raw, {"devbox/%1": "automática"})
+    sig = _sig(raw, content_hash="same", agent=_event(0, session_id="s"))
+    asked = {"devbox/%1": 100.0}
+    pa = tracker.update([(raw, sig)], 400.0, None, None, asked)["devbox/%1"]
+    assert pa.attention == "te_necesita" and pa.reason == "te necesita: te hizo una pregunta"
+    pa = tracker.update([(raw, sig)], 405.0, {"devbox/%1": 100.0}, None, asked)["devbox/%1"]
+    assert pa.attention == ATT_NONE
+    # The question goes away (the user answered): no red.
+    pa = tracker.update([(raw, sig)], 410.0, None, None, {})["devbox/%1"]
+    assert pa.attention != "te_necesita"
