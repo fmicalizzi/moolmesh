@@ -1,4 +1,4 @@
-"""E13 W3 behavior in the static /tmux page: activity, keyboard, search, deep links."""
+"""Behavior of the static /tmux page: activity, keyboard, search and deep links."""
 import json
 import shutil
 import subprocess

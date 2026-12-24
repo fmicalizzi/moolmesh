@@ -669,3 +669,53 @@ def test_tmux_page_board_columns_pure_function_splits_and_sorts():
         "devbox/%6", "devbox/%7", "devbox/%8"]
     assert all(c["hidden"] is False for c in out["columns"])
     assert out["only"] == [False, False, True, True]
+
+
+def test_tmux_page_board_search_filters_and_skips_muted_cards():
+    raw = _html()
+    filters = _js_function(raw, "boardFilters")
+    assert "matchesSearch: paneMatchesSearch" in filters
+    board = _js_function(raw, "boardColumns")
+    assert "opts.matchesSearch" in board
+    assert "if (matchesSearch && !matchesSearch(pane, win)) return;" in board
+    card = _js_function(raw, "renderBoardCard")
+    assert "card.dataset.muted = entry && entry.muted ? '1' : '0';" in card
+    nav = _js_function(raw, "navigateAttentionPane")
+    assert "nodes[i].dataset && nodes[i].dataset.muted === '1'" in nav
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not available")
+def test_tmux_page_board_columns_respect_search_match():
+    raw = _html()
+    source = _js_function(raw, "boardColumns")
+    doc = {
+        "hosts": [
+            {"host": "devbox", "sessions": [{"name": "lab", "windows": [
+                {"index": 1, "id": "@1", "name": "acme", "label": "acme",
+                 "muted": False, "panes": [
+                     {"key": "devbox/%1", "tmux_id": "1.0", "category": "agente",
+                      "command": "keep-me", "attention": "te_necesita",
+                      "activity": "quieto", "light": "rojo", "state_since_s": 30},
+                     {"key": "devbox/%2", "tmux_id": "1.1", "category": "agente",
+                      "command": "drop-me", "attention": "te_necesita",
+                      "activity": "quieto", "light": "rojo", "state_since_s": 40},
+                 ]}]}]}
+        ]
+    }
+    script = source + """
+const doc = %s;
+const filters = {
+  hiddenCats: [],
+  onlyAttention: false,
+  visibleHosts: ['devbox'],
+  matchesSearch: function (pane, win) { return pane.command === 'keep-me'; }
+};
+const cols = boardColumns(doc, filters);
+console.log(JSON.stringify(cols.map(function (c) {
+  return c.panes.map(function (e) { return e.key; });
+})));
+""" % json.dumps(doc)
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True,
+                         timeout=30, check=True).stdout
+    cols = json.loads(out)
+    assert cols == [["devbox/%1"], [], [], []]

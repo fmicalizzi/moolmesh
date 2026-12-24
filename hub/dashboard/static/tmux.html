@@ -2004,6 +2004,7 @@
     var hiddenHosts = Array.isArray(opts.hiddenHosts) ? opts.hiddenHosts.map(String) : [];
     var onlyHost = opts.onlyHost ? String(opts.onlyHost) : '';
     var applyHostsMain = opts.applyHostsMain === true;
+    var matchesSearch = typeof opts.matchesSearch === 'function' ? opts.matchesSearch : null;
     var knownCats = ['agente', 'monitor_sistema', 'monitor_flujo', 'servidor',
                      'shell_ejecutando', 'shell_inactiva', 'editor', 'ssh', 'otro'];
     var columns = [
@@ -2048,6 +2049,7 @@
             var rawCat = pane.category ? String(pane.category) : 'otro';
             var cat = knownCats.indexOf(rawCat) >= 0 ? rawCat : 'otro';
             if (hiddenCats.indexOf(cat) >= 0) return;
+            if (matchesSearch && !matchesSearch(pane, win)) return;
             var att = pane.attention === 'te_necesita' || pane.attention === 'para_revisar' ||
               pane.attention === 'nada' ? pane.attention : '';
             var light = pane.light === 'rojo' || pane.light === 'ambar' ||
@@ -2108,7 +2110,8 @@
     return {
       hiddenCats: mainHiddenCats,
       onlyAttention: onlyAttention,
-      hostVisible: hostVisibleForMain
+      hostVisible: hostVisibleForMain,
+      matchesSearch: paneMatchesSearch
     };
   }
 
@@ -2120,6 +2123,7 @@
     var light = normalizeLight(pane.light);
     var card = el('article', 'pane board-card board-col-card-' + colId);
     card.dataset.key = key;
+    card.dataset.muted = entry && entry.muted ? '1' : '0';
     card.setAttribute('role', 'button');
     card.setAttribute('tabindex', '0');
     if (flashKey && key === flashKey) card.classList.add('pane-flash');
@@ -2711,6 +2715,7 @@
     var current = -1;
     for (var i = 0; i < nodes.length; i++) {
       if (nodes[i].closest && nodes[i].closest('.window-card.muted')) continue;
+      if (nodes[i].dataset && nodes[i].dataset.muted === '1') continue;
       var mark = nodes[i].querySelector('.dot');
       if (!mark || !mark.classList || !mark.classList.contains(cls)) continue;
       if (nodes[i] === activePane) current = matches.length;
