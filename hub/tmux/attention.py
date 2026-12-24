@@ -148,7 +148,9 @@ class AttentionTracker:
             cur_input = raw.input_hash or ""
             input_changed = cur_input != (st.prev_input_hash or "")
             if cur_input:
-                if st.prev_input_hash is None or cur_input != st.prev_input_hash:
+                # Only a change between two sweeps is typing: text left in the
+                # box when the pane is first seen is not.
+                if st.prev_input_hash is not None and cur_input != st.prev_input_hash:
                     st.typing = True
                     st.typing_changed_at = now
                 elif (st.typing and st.typing_changed_at is not None

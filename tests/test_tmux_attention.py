@@ -286,10 +286,11 @@ def test_panes_that_disappear_are_forgotten():
 
 def test_typing_detected_while_input_changes_and_stops_after_typing_idle():
     tracker = AttentionTracker(Params.for_sweep(5))
-    raw = _raw(command="opencode", content="fixed marker",
-               input_hash="draft-1")
+    raw = _raw(command="opencode", content="fixed marker", input_hash="")
     sig = _sig(raw, content_hash="same")
+    _sweep(tracker, raw, sig, -5.0)
 
+    raw.input_hash = "draft-1"
     pa = _sweep(tracker, raw, sig, 0.0)
     assert pa.typing is True
     assert pa.activity == ACT_IDLE
@@ -317,8 +318,9 @@ def test_typing_detected_while_input_changes_and_stops_after_typing_idle():
 
 def test_typing_never_turns_green_and_empty_hash_stops_at_once():
     tracker = AttentionTracker(Params.for_sweep(5))
-    raw = _raw(command="opencode", content="same", input_hash="a")
+    raw = _raw(command="opencode", content="same", input_hash="")
     sig = _sig(raw, content_hash="same")
+    _sweep(tracker, raw, sig, -5.0)
     for t, value in ((0.0, "a"), (5.0, "ab"), (10.0, "abc")):
         raw.input_hash = value
         pa = _sweep(tracker, raw, sig, t)
@@ -359,8 +361,10 @@ def test_typing_marks_finished_as_seen_clears_amber_and_persists_auto_seen():
 
 def test_typing_without_finished_does_not_emit_auto_seen():
     tracker = AttentionTracker(Params.for_sweep(5))
-    raw = _raw(command="opencode", content="same", input_hash="draft")
+    raw = _raw(command="opencode", content="same", input_hash="")
     sig = _sig(raw, content_hash="same", agent=_event(0, session_id="s"))
+    _sweep(tracker, raw, sig, -5.0)
+    raw.input_hash = "draft"
     pa = _sweep(tracker, raw, sig, 0.0)
     assert pa.typing is True and pa.seen is False
     assert tracker.drain_auto_seen() == {}
@@ -378,3 +382,13 @@ def test_typing_suppresses_activity_from_marker_hash_change():
     assert pa.typing is True
     assert pa.activity == ACT_IDLE and pa.light == LIGHT_GREY
     assert pa.reason == "tú escribiendo"
+
+
+def test_text_left_in_the_box_on_first_sight_is_not_typing():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    raw = _raw(command="opencode", content="same", input_hash="old draft")
+    sig = _sig(raw, content_hash="same")
+    assert _sweep(tracker, raw, sig, 0.0).typing is False
+    assert _sweep(tracker, raw, sig, 5.0).typing is False
+    raw.input_hash = "old draft edited"
+    assert _sweep(tracker, raw, sig, 10.0).typing is True
