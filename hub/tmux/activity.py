@@ -239,7 +239,12 @@ def activity_document(history_rows: list[tuple[float, str, str, str]],
                       before: float | None = None,
                       limit: int | None = None,
                       feed_hours: float = DEFAULT_FEED_HOURS,
-                      history_days: float = DEFAULT_HISTORY_DAYS
+                      history_days: float = DEFAULT_HISTORY_DAYS,
+                      attention: bool = False,
+                      hide_cats: list[str] | set[str] | None = None,
+                      hide_labels: list[str] | set[str] | None = None,
+                      only_label: str | None = None,
+                      kinds: list[str] | set[str] | None = None
                       ) -> dict[str, Any]:
     """Build the ``/api/tmux/activity`` document.
 
@@ -258,6 +263,23 @@ def activity_document(history_rows: list[tuple[float, str, str, str]],
     history_days = float(history_days or DEFAULT_HISTORY_DAYS)
     limit_value = _clamp_limit(limit)
     muted_set = set(muted or ())
+    hide_cats_set = {str(c) for c in (hide_cats or []) if str(c)}
+    hide_labels_set = {str(label) for label in (hide_labels or [])
+                       if str(label)}
+    only_label_value = str(only_label) if only_label else None
+    kinds_set = ({str(kind) for kind in kinds}
+                 if kinds is not None else None)
+
+    def common_ok(item: dict[str, Any]) -> bool:
+        if str(item.get("category", "")) in hide_cats_set:
+            return False
+        label = str(item.get("label", ""))
+        if label in hide_labels_set:
+            return False
+        if only_label_value is not None and label != only_label_value:
+            return False
+        return True
+
     views_by_key: dict[str, PaneView] = {}
     view_metas: dict[str, dict[str, Any]] = {}
     now_items: list[dict[str, Any]] = []
@@ -268,9 +290,15 @@ def activity_document(history_rows: list[tuple[float, str, str, str]],
         view_metas[key] = meta
         if meta["window_key"] in muted_set:
             continue
+        if not common_ok(meta):
+            continue
         sig = view.signals
+        att = view.attention
+        attn = getattr(att, "attention", "nada") if att is not None else "nada"
+        if attention and attn not in ("te_necesita", "para_revisar"):
+            continue
         changed_ago_s = _age_s(now, sig.changed_at)
-        typing = bool(getattr(view.attention, "typing", False))
+        typing = bool(getattr(att, "typing", False)) if att is not None else False
         if (sig.state != STATE_ACTIVE and not (
                 changed_ago_s is not None and changed_ago_s < NOW_ACTIVE_S)
                 and not typing):
@@ -378,6 +406,8 @@ def activity_document(history_rows: list[tuple[float, str, str, str]],
             continue
         text = _state_text(state, previous_s, light, previous_l,
                            private=meta.get("private", False))
+        resolution = (previous_l in (LIGHT_RED, LIGHT_AMBER)
+                      and light not in (LIGHT_RED, LIGHT_AMBER))
         entry = {
             "ts": ts,
             "key": key,
@@ -391,6 +421,9 @@ def activity_document(history_rows: list[tuple[float, str, str, str]],
             "ago_s": int(max(0.0, now - ts)),
             "host": meta["host"],
             "state": state,
+            "_resolution": resolution,
+            "_resolution_text": ("visto" if previous_l == LIGHT_AMBER
+                                 else "resuelto") if resolution else "",
         }
         events.append((ts, seq, entry))
         seq += 1
@@ -426,31 +459,66 @@ def activity_document(history_rows: list[tuple[float, str, str, str]],
         seq += 1
 
     events.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    ordered_entries = [entry for _ts, _seq, entry in events]
-    last = None
-    if ordered_entries:
-        newest = ordered_entries[0]
-        last = {
+    all_entries = [entry for _ts, _seq, entry in events]
+
+    def is_attention_entry(entry: dict[str, Any]) -> bool:
+        if entry["kind"] != "estado":
+            return False
+        if entry.get("_resolution"):
+            return True
+        return entry.get("light") in (LIGHT_RED, LIGHT_AMBER)
+
+    def public_entry(entry: dict[str, Any]) -> dict[str, Any]:
+        out = {key: value for key, value in entry.items()
+               if not key.startswith("_")}
+        if attention and entry.get("_resolution"):
+            out["text"] = entry.get("_resolution_text") or out["text"]
+        return out
+
+    def last_of(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+        if not entries:
+            return None
+        newest = entries[0]
+        return {
             "label": newest["label"],
             "tmux_id": newest["tmux_id"],
             "ago_s": newest["ago_s"],
         }
 
+    filtered_entries = []
+    for entry in all_entries:
+        if not common_ok(entry):
+            continue
+        if attention and not is_attention_entry(entry):
+            continue
+        if kinds_set is not None and entry["kind"] not in kinds_set:
+            continue
+        filtered_entries.append(entry)
+
+    last = last_of(filtered_entries)
+    attention_entries = [
+        entry for entry in all_entries
+        if entry["kind"] == "estado"
+        and entry.get("light") in (LIGHT_RED, LIGHT_AMBER)
+        and common_ok(entry)]
+    last_attention = last_of(attention_entries)
+
     retention_lower = now - history_days * 86400.0
     if since is not None:
-        eligible = [entry for entry in ordered_entries
+        eligible = [entry for entry in filtered_entries
                     if entry["ts"] > float(since)
                     and entry["ts"] >= retention_lower]
     elif before is not None:
-        eligible = [entry for entry in ordered_entries
+        eligible = [entry for entry in filtered_entries
                     if entry["ts"] < float(before)
                     and entry["ts"] >= retention_lower]
     else:
         lower = max(now - feed_hours * 3600.0, retention_lower)
-        eligible = [entry for entry in ordered_entries
+        eligible = [entry for entry in filtered_entries
                     if lower <= entry["ts"] <= now]
-    page = eligible[:limit_value]
-    more = len(eligible) > len(page)
+    page_source = eligible[:limit_value]
+    page = [public_entry(entry) for entry in page_source]
+    more = len(eligible) > len(page_source)
 
     return {
         "version": 1,
@@ -459,4 +527,5 @@ def activity_document(history_rows: list[tuple[float, str, str, str]],
         "feed": page,
         "more": more,
         "last": last,
+        "last_attention": last_attention,
     }

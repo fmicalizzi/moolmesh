@@ -1055,7 +1055,7 @@ def test_two_sweeps_do_one_candidate_query(tmp_path, monkeypatch):
         candidates = [q for q in queries
                       if "GROUP BY provider, session_id, cwd" in q]
         assert len(candidates) == 1
-        assert len(queries) == 2
+        assert len([q for q in queries if "event_type = 'user'" in q]) == 2
         pane = service.document()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
         assert pane["agent"]["session_id"] == "oc-1"
         assert pane["agent"]["confidence"] == "probable"
@@ -1371,5 +1371,403 @@ def test_resolve_served_keys_for_mute_order_and_seen(tmp_path, monkeypatch):
         assert store.load_seen()["devbox/%1"] == 123.0
         assert service.set_order(
             "devbox", "lab", ["devbox:lab:#deadbeef00"]) is False
+    finally:
+        store.close()
+
+
+class _FakeAttentionTracker:
+    def __init__(self):
+        self.default = {
+            "activity": "quieto", "attention": "nada", "light": "gris",
+            "reason": "", "finished_at": None, "last_activity_at": None,
+            "seen": False, "typing": False, "last_typing_at": None,
+            "input_sent_at": None,
+        }
+        self.by_key = {}
+
+    def set(self, key, **values):
+        self.by_key.setdefault(key, {}).update(values)
+
+    def update(self, items, now, seen=None):
+        out = {}
+        for raw, _sig in items:
+            props = dict(self.default)
+            props.update(self.by_key.get(raw.key, {}))
+            out[raw.key] = SimpleNamespace(**props)
+        return out
+
+    def drain_auto_seen(self):
+        return {}
+
+
+def _iso_ts(ts):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_indication_from_events_db_filters_system_tool_and_private(
+        tmp_path, monkeypatch):
+    now = 1_800_000_000.0
+    events_db = tmp_path / "events.db"
+    events = EventStore(db_path=events_db)
+    try:
+        for sid in ("sess-1", "sess-2"):
+            events.store({
+                "provider": "claude", "project": "widget-services",
+                "event_type": "assistant",
+                "timestamp": _iso_ts(now - 100.0), "session_id": sid,
+                "summary": "baseline",
+            })
+    finally:
+        events.close()
+    deny = tmp_path / "deny.txt"
+    deny.write_text("privado\n", encoding="utf-8")
+    config = HubConfig(tmux_denylist_file=str(deny))
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(
+            service_module, "load_claude_sessions",
+            lambda d: {"%1": AgentLink("claude", "sess-1", "", ""),
+                       "%2": AgentLink("claude", "sess-2", "", "")})
+        monkeypatch.setattr(service_module, "map_other_agents",
+                            lambda *args, **kwargs: {})
+        monkeypatch.setattr(service_module, "_events_db_path",
+                            lambda: events_db)
+        clock = Clock(now)
+        collector = FakeCollector(local=[
+            _raw("%1", wname="w", path="/tmp/acme", content="pantalla"),
+            _raw("%2", pidx=1, wname="w", path="/home/u/privado/app",
+                 content="pantalla"),
+        ])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=None,
+                              clock=clock)
+        service._attention_tracker = _FakeAttentionTracker()
+        service.sweep_local()
+
+        events = EventStore(db_path=events_db)
+        try:
+            events.store({
+                "provider": "claude", "project": "widget-services",
+                "event_type": "user", "timestamp": _iso_ts(now - 20.0),
+                "session_id": "sess-1", "summary": "primer mensaje humano",
+                "full_text": "primer mensaje humano",
+            })
+            events.store({
+                "provider": "claude", "project": "widget-services",
+                "event_type": "user", "timestamp": _iso_ts(now - 19.0),
+                "session_id": "sess-1",
+                "summary": "<system-reminder> recordatorio",
+                "full_text": "<system-reminder> recordatorio",
+            })
+            events.store({
+                "provider": "claude", "project": "widget-services",
+                "event_type": "user", "timestamp": _iso_ts(now - 18.0),
+                "session_id": "sess-1", "summary": "tool output",
+                "full_text": "tool output", "tool_name": "Bash",
+            })
+            events.store({
+                "provider": "claude", "project": "widget-services",
+                "event_type": "user", "timestamp": _iso_ts(now - 17.0),
+                "session_id": "sess-1", "summary": "", "full_text": "",
+            })
+            events.store({
+                "provider": "claude", "project": "widget-services",
+                "event_type": "user", "timestamp": _iso_ts(now - 16.0),
+                "session_id": "sess-2", "summary": "contenido secreto",
+                "full_text": "contenido secreto",
+            })
+        finally:
+            events.close()
+        clock.now = now + 5.0
+        service.sweep_local()
+        rows = store.load_feed()
+        indications = [r for r in rows if r["kind"] == "indicacion"]
+        assert len(indications) == 2
+        by_key = {r["pane_key"]: r for r in indications}
+        first = by_key["devbox/%1"]
+        assert first["text"] == (
+            "📨 recibió indicación (automática): primer mensaje humano")
+        assert first["ts"] == now - 20.0
+        assert first["window_key"] == "devbox:lab:w"
+        assert first["category"] == "agente"
+        assert first["tmux_id"] == "0.0"
+        private = by_key["devbox/%2"]
+        assert private["text"] == "📨 recibió indicación (automática)"
+        assert "contenido secreto" not in private["text"]
+
+        clock.now = now + 10.0
+        service.sweep_local()
+        assert len([r for r in store.load_feed()
+                    if r["kind"] == "indicacion"]) == 2
+    finally:
+        store.close()
+
+
+def test_indication_origin_tuya_and_collapse_two_messages(tmp_path,
+                                                           monkeypatch):
+    from datetime import datetime, timezone
+    now = 1_800_000_000.0
+    events_db = tmp_path / "events.db"
+    events = EventStore(db_path=events_db)
+    try:
+        events.store({
+            "provider": "claude", "project": "widget-services",
+            "event_type": "assistant", "timestamp": _iso_ts(now - 100.0),
+            "session_id": "sess-1", "summary": "baseline",
+        })
+    finally:
+        events.close()
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(
+            service_module, "load_claude_sessions",
+            lambda d: {"%1": AgentLink("claude", "sess-1", "", "")})
+        monkeypatch.setattr(service_module, "map_other_agents",
+                            lambda *args, **kwargs: {})
+        monkeypatch.setattr(service_module, "_events_db_path",
+                            lambda: events_db)
+        clock = Clock(now)
+        collector = FakeCollector(local=[_raw("%1", content="pantalla")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=None,
+                              clock=clock)
+        tracker = _FakeAttentionTracker()
+        service._attention_tracker = tracker
+        service.sweep_local()
+        tracker.set("devbox/%1", last_typing_at=now - 15.0)
+        events = EventStore(db_path=events_db)
+        try:
+            events.store({
+                "provider": "claude", "project": "widget-services",
+                "event_type": "user", "timestamp": _iso_ts(now - 5.0),
+                "session_id": "sess-1", "summary": "primero",
+                "full_text": "primero",
+            })
+            events.store({
+                "provider": "claude", "project": "widget-services",
+                "event_type": "user", "timestamp": _iso_ts(now - 2.0),
+                "session_id": "sess-1", "summary": "segundo",
+                "full_text": "segundo",
+            })
+        finally:
+            events.close()
+        clock.now = now + 5.0
+        service.sweep_local()
+        rows = [r for r in store.load_feed() if r["kind"] == "indicacion"]
+        assert len(rows) == 1
+        assert rows[0]["text"] == "📨 recibió indicación (tuya): segundo"
+        assert rows[0]["ts"] == now - 2.0
+    finally:
+        store.close()
+
+
+def test_indication_hide_project_names_masks_message(tmp_path, monkeypatch):
+    now = 1_800_000_000.0
+    events_db = tmp_path / "events.db"
+    events = EventStore(db_path=events_db)
+    try:
+        events.store({
+            "provider": "claude", "project": "widget-services",
+            "event_type": "assistant", "timestamp": _iso_ts(now - 100.0),
+            "session_id": "sess-1", "summary": "baseline",
+        })
+    finally:
+        events.close()
+    config = HubConfig(hide_project_names=True)
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(
+            service_module, "load_claude_sessions",
+            lambda d: {"%1": AgentLink("claude", "sess-1", "", "")})
+        monkeypatch.setattr(service_module, "map_other_agents",
+                            lambda *args, **kwargs: {})
+        monkeypatch.setattr(service_module, "_events_db_path",
+                            lambda: events_db)
+        clock = Clock(now)
+        collector = FakeCollector(local=[
+            _raw("%1", wname="acme-billing",
+                 path="/home/u/acme-billing", content="pantalla")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=None,
+                              clock=clock)
+        service._attention_tracker = _FakeAttentionTracker()
+        service.sweep_local()
+        events = EventStore(db_path=events_db)
+        try:
+            events.store({
+                "provider": "claude", "project": "widget-services",
+                "event_type": "user", "timestamp": _iso_ts(now - 5.0),
+                "session_id": "sess-1",
+                "summary": "Trabaja en ACME-BILLING por favor",
+                "full_text": "Trabaja en ACME-BILLING por favor",
+            })
+        finally:
+            events.close()
+        clock.now = now + 5.0
+        service.sweep_local()
+        rows = [r for r in store.load_feed() if r["kind"] == "indicacion"]
+        assert len(rows) == 1
+        assert "acme-billing" not in rows[0]["text"].lower()
+        assert masked_label("acme-billing", True) in rows[0]["text"]
+    finally:
+        store.close()
+
+
+def test_indication_fallback_input_sent_then_working_and_expiry(
+        tmp_path, monkeypatch):
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        monkeypatch.setattr(service_module, "_events_db_path",
+                            lambda: tmp_path / "absent.db")
+        clock = Clock(1000.0)
+        collector = FakeCollector(local=[_raw("%1", content="pantalla")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=None,
+                              clock=clock)
+        tracker = _FakeAttentionTracker()
+        service._attention_tracker = tracker
+        service.sweep_local()
+        assert store.load_feed() == []
+
+        clock.now = 1005.0
+        tracker.set("devbox/%1", input_sent_at=1005.0,
+                    last_typing_at=1000.0, activity="quieto")
+        service.sweep_local()
+        assert store.load_feed() == []
+        clock.now = 1010.0
+        tracker.set("devbox/%1", activity="trabajando")
+        service.sweep_local()
+        rows = [r for r in store.load_feed() if r["kind"] == "indicacion"]
+        assert len(rows) == 1
+        assert rows[0]["text"] == "📨 recibió indicación (tuya)"
+        assert rows[0]["ts"] == 1005.0
+
+        # A new send that never becomes working expires after two sweeps.
+        tracker.set("devbox/%1", activity="quieto", input_sent_at=1020.0,
+                    last_typing_at=None)
+        clock.now = 1020.0
+        service.sweep_local()
+        clock.now = 1025.0
+        service.sweep_local()
+        clock.now = 1030.0
+        service.sweep_local()
+        clock.now = 1035.0
+        tracker.set("devbox/%1", activity="trabajando")
+        service.sweep_local()
+        assert len([r for r in store.load_feed()
+                    if r["kind"] == "indicacion"]) == 1
+    finally:
+        store.close()
+
+
+def test_indication_fallback_suppressed_by_db_message_and_muted(
+        tmp_path, monkeypatch):
+    now = 1_800_000_000.0
+    events_db = tmp_path / "events.db"
+    events = EventStore(db_path=events_db)
+    try:
+        events.store({
+            "provider": "claude", "project": "widget-services",
+            "event_type": "assistant", "timestamp": _iso_ts(now - 100.0),
+            "session_id": "sess-1", "summary": "baseline",
+        })
+    finally:
+        events.close()
+    config = HubConfig(tmux_muted=["devbox:lab:muted"])
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(
+            service_module, "load_claude_sessions",
+            lambda d: {"%1": AgentLink("claude", "sess-1", "", "")})
+        monkeypatch.setattr(service_module, "map_other_agents",
+                            lambda *args, **kwargs: {})
+        monkeypatch.setattr(service_module, "_events_db_path",
+                            lambda: events_db)
+        clock = Clock(now)
+        collector = FakeCollector(local=[
+            _raw("%1", content="pantalla"),
+            _raw("%2", pidx=1, wname="muted", content="pantalla"),
+        ])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=None,
+                              clock=clock)
+        tracker = _FakeAttentionTracker()
+        service._attention_tracker = tracker
+        service.sweep_local()
+        events = EventStore(db_path=events_db)
+        try:
+            events.store({
+                "provider": "claude", "project": "widget-services",
+                "event_type": "user", "timestamp": _iso_ts(now - 5.0),
+                "session_id": "sess-1", "summary": "mensaje real",
+                "full_text": "mensaje real",
+            })
+        finally:
+            events.close()
+        clock.now = now + 1.0
+        tracker.set("devbox/%1", input_sent_at=now - 5.0, activity="quieto")
+        tracker.set("devbox/%2", input_sent_at=now - 5.0, activity="trabajando")
+        service.sweep_local()
+        clock.now = now + 6.0
+        tracker.set("devbox/%1", activity="trabajando")
+        service.sweep_local()
+        rows = [r for r in store.load_feed() if r["kind"] == "indicacion"]
+        assert len(rows) == 1
+        assert rows[0]["pane_key"] == "devbox/%1"
+        assert rows[0]["text"] == "📨 recibió indicación (automática): mensaje real"
+    finally:
+        store.close()
+
+
+def test_user_messages_query_once_per_sweep_for_mapped_sessions(
+        tmp_path, monkeypatch):
+    now = 1_800_000_000.0
+    calls = []
+
+    def fake_user_messages(session_ids, db_path, since):
+        calls.append((sorted(session_ids), since))
+        return []
+
+    monkeypatch.setattr(service_module, "user_messages_since",
+                        fake_user_messages)
+    monkeypatch.setattr(
+        service_module, "load_claude_sessions",
+        lambda d: {"%1": AgentLink("claude", "sess-1", "", ""),
+                   "%2": AgentLink("claude", "sess-1", "", "")})
+    monkeypatch.setattr(service_module, "map_other_agents",
+                        lambda *args, **kwargs: {})
+    monkeypatch.setattr(service_module, "_events_db_path",
+                        lambda: tmp_path / "absent.db")
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=FakeCollector(local=[
+                                  _raw("%1"), _raw("%2", pidx=1)]),
+                              llm_client=None, clock=Clock(now))
+        service._attention_tracker = _FakeAttentionTracker()
+        service.sweep_local()
+        assert len(calls) == 1
+        assert calls[0][0] == ["sess-1"]
+        clock = service._clock
+        service._clock = Clock(now + 5.0)
+        service.sweep_local()
+        assert len(calls) == 2
     finally:
         store.close()

@@ -385,3 +385,180 @@ def test_parse_before_and_limit_and_feed_endpoint(tmp_path):
         assert page["more"] is False
     finally:
         store.close()
+
+
+def _with_attention(view, attention="nada", light=LIGHT_GREY, typing=False):
+    view.attention = SimpleNamespace(light=light, attention=attention,
+                                     typing=typing)
+    return view
+
+
+def test_activity_attention_filter_excludes_monitor_and_non_attention():
+    now = 1_000_000.0
+    monitor = _with_attention(
+        _view("devbox/%1", wname="monitor", category="monitor_sistema",
+              state=STATE_ACTIVE, light=LIGHT_GREEN, changed_at=now - 1.0))
+    agent = _with_attention(
+        _view("devbox/%2", wname="acme", category="agente",
+              state=STATE_IDLE, light=LIGHT_GREY, changed_at=now - 100.0))
+    old_ts = now - 3 * 86400.0
+    rows = [
+        (old_ts, "devbox/%2", STATE_WAITING, LIGHT_RED),
+        (old_ts + 1.0, "devbox/%2", STATE_IDLE, LIGHT_GREY),
+        (now - 500.0, "devbox/%1", STATE_WAITING, LIGHT_RED),
+        (now - 400.0, "devbox/%1", STATE_ACTIVE, LIGHT_GREEN),
+        (now - 300.0, "devbox/%2", STATE_ACTIVE, LIGHT_GREEN),
+        (now - 200.0, "devbox/%2", STATE_IDLE, LIGHT_GREY),
+    ]
+    feed_rows = [
+        {"ts": now - 30.0, "pane_key": "devbox/%2", "kind": "frase",
+         "text": "frase del agente", "window_key": "devbox:lab:acme",
+         "category": "agente", "tmux_id": "0.1"},
+        {"ts": now - 20.0, "pane_key": "devbox/%2", "kind": "indicacion",
+         "text": "📨 recibió indicación (tuya)", "window_key": "devbox:lab:acme",
+         "category": "agente", "tmux_id": "0.1"},
+    ]
+    doc = activity_document(
+        rows, [monitor, agent], now, feed_rows=feed_rows,
+        attention=True,
+        hide_cats=["monitor_sistema", "monitor_flujo"])
+    assert doc["feed"] == []
+    assert doc["now"] == []
+    assert doc["last"] == {"label": "acme", "tmux_id": "1.0",
+                           "ago_s": int(now - (old_ts + 1.0))}
+    assert doc["last_attention"] == {"label": "acme", "tmux_id": "1.0",
+                                     "ago_s": int(now - old_ts)}
+
+    unfiltered = activity_document(
+        rows, [monitor, agent], now, feed_rows=feed_rows)
+    assert any(e["key"] == "devbox/%1" for e in unfiltered["feed"])
+
+
+def test_activity_attention_filter_keeps_red_amber_and_resolutions():
+    now = 5000.0
+    agent = _with_attention(
+        _view("devbox/%1", wname="acme", state=STATE_IDLE,
+              light=LIGHT_RED, changed_at=now - 10.0),
+        attention="te_necesita", light=LIGHT_RED)
+    monitor = _with_attention(
+        _view("devbox/%2", wname="monitor", category="monitor_sistema",
+              state=STATE_IDLE, light=LIGHT_GREY, changed_at=now - 50.0))
+    rows = [
+        (now - 600.0, "devbox/%1", STATE_WAITING, LIGHT_RED),
+        (now - 500.0, "devbox/%1", STATE_IDLE, LIGHT_GREY),
+        (now - 450.0, "devbox/%1", STATE_ACTIVE, LIGHT_GREEN),
+        (now - 400.0, "devbox/%1", STATE_IDLE, LIGHT_AMBER),
+        (now - 300.0, "devbox/%1", STATE_IDLE, LIGHT_GREY),
+        (now - 200.0, "devbox/%1", STATE_ACTIVE, LIGHT_GREEN),
+        (now - 100.0, "devbox/%1", STATE_ERROR, LIGHT_RED),
+    ]
+    doc = activity_document(rows, [agent, monitor], now, attention=True)
+    assert [e["ts"] for e in doc["feed"]] == [
+        now - 100.0, now - 300.0, now - 400.0, now - 500.0, now - 600.0]
+    by_ts = {e["ts"]: e for e in doc["feed"]}
+    assert by_ts[now - 600.0]["text"] == "te necesita"
+    assert by_ts[now - 500.0]["text"] == "resuelto"
+    assert by_ts[now - 400.0]["text"] == "terminó"
+    assert by_ts[now - 300.0]["text"] == "visto"
+    assert by_ts[now - 100.0]["text"] == "te necesita"
+    assert all(e["kind"] == "estado" for e in doc["feed"])
+    assert [item["key"] for item in doc["now"]] == ["devbox/%1"]
+
+
+def test_activity_kinds_hide_labels_only_label_and_combined_filters():
+    now = 5000.0
+    one = _with_attention(
+        _view("devbox/%1", wname="acme", category="agente",
+              state=STATE_IDLE, light=LIGHT_AMBER, changed_at=now - 10.0),
+        attention="para_revisar", light=LIGHT_AMBER)
+    two = _with_attention(
+        _view("devbox/%2", wname="globex", category="monitor_flujo",
+              state=STATE_IDLE, light=LIGHT_AMBER, changed_at=now - 20.0),
+        attention="para_revisar", light=LIGHT_AMBER)
+    feed_rows = [
+        {"ts": now - 50.0, "pane_key": "devbox/%1", "kind": "frase",
+         "text": "frase acme", "window_key": "devbox:lab:acme",
+         "category": "agente", "tmux_id": "0.0"},
+        {"ts": now - 40.0, "pane_key": "devbox/%1", "kind": "indicacion",
+         "text": "📨 recibió indicación (tuya)", "window_key": "devbox:lab:acme",
+         "category": "agente", "tmux_id": "0.0"},
+        {"ts": now - 30.0, "pane_key": "devbox/%2", "kind": "frase",
+         "text": "frase globex", "window_key": "devbox:lab:globex",
+         "category": "monitor_flujo", "tmux_id": "0.1"},
+    ]
+    rows = [(now - 60.0, "devbox/%1", STATE_IDLE, LIGHT_AMBER),
+            (now - 55.0, "devbox/%2", STATE_IDLE, LIGHT_AMBER)]
+    only_kinds = activity_document(rows, [one, two], now,
+                                   feed_rows=feed_rows,
+                                   kinds=["frase", "indicacion"])
+    assert {e["kind"] for e in only_kinds["feed"]} == {"frase", "indicacion"}
+    assert len(only_kinds["feed"]) == 3
+
+    hidden_cat = activity_document(rows, [one, two], now,
+                                   feed_rows=feed_rows,
+                                   hide_cats=["monitor_flujo"])
+    assert "globex" not in [e["label"] for e in hidden_cat["feed"]]
+    assert "devbox/%2" not in [e["key"] for e in hidden_cat["feed"]]
+    assert "globex" not in [i["label"] for i in hidden_cat["now"]]
+
+    hidden_label = activity_document(rows, [one, two], now,
+                                     feed_rows=feed_rows,
+                                     hide_labels=["acme"])
+    assert all(e["label"] != "acme" for e in hidden_label["feed"])
+    assert all(i["label"] != "acme" for i in hidden_label["now"])
+
+    only = activity_document(rows, [one, two], now, feed_rows=feed_rows,
+                             only_label="globex")
+    assert {e["label"] for e in only["feed"]} == {"globex"}
+    assert [i["label"] for i in only["now"]] == ["globex"]
+
+    paged = activity_document(rows, [one, two], now, feed_rows=feed_rows,
+                              hide_cats=["agente"], limit=1)
+    assert len(paged["feed"]) == 1
+    assert paged["last"]["label"] == "globex"
+    assert paged["last_attention"]["label"] == "globex"
+    older = activity_document(rows, [one, two], now, feed_rows=feed_rows,
+                              hide_cats=["agente"], before=now - 30.0,
+                              limit=10)
+    assert [e["key"] for e in older["feed"]] == ["devbox/%2"]
+
+
+def test_activity_endpoint_parses_filters(tmp_path):
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        now = 1_000_000.0
+        store.save_sweep(
+            [HostStatus("devbox", True, "ok", "", now)],
+            [(_view("devbox/%1", wname="acme", category="agente").raw,
+              Signals(state=STATE_IDLE, light=LIGHT_GREY, reasons=[],
+                      content_hash="h", changed_at=now - 5.0,
+                      category="agente")),
+             (_view("devbox/%2", wname="monitor",
+                    category="monitor_sistema").raw,
+              Signals(state=STATE_IDLE, light=LIGHT_GREEN, reasons=[],
+                      content_hash="h2", changed_at=now - 5.0,
+                      category="monitor_sistema"))],
+            now=now)
+        store.add_feed_event(now - 10.0, "devbox/%1", "frase", "hola",
+                             "devbox:lab:acme", "agente", "0.0")
+        store.add_feed_event(now - 20.0, "devbox/%2", "frase", "monitor",
+                             "devbox:lab:monitor", "monitor_sistema", "0.1")
+        service = SimpleNamespace(store=store, config=SimpleNamespace(
+            tmux_feed_hours=24, tmux_history_days=7,
+            hide_project_names=False))
+        doc = activity_payload(
+            service,
+            "attention=1&hide_cats=monitor_sistema,monitor_flujo", now=now)
+        assert doc["feed"] == []
+        assert doc["now"] == []
+        assert doc["last"] is None and doc["last_attention"] is None
+        kinds = activity_payload(service, "kinds=frase&only_label=acme",
+                                 now=now)
+        assert {e["text"] for e in kinds["feed"]} == {"hola"}
+        hidden = activity_payload(service, "hide_labels=acme", now=now)
+        assert {e["label"] for e in hidden["feed"]} == {"monitor"}
+        # history (estado) is filtered too
+        state = activity_payload(service, "kinds=estado&limit=5", now=now)
+        assert len(state["feed"]) >= 2
+    finally:
+        store.close()
