@@ -211,6 +211,12 @@ class HubConfig:
     tmux_feed_hours: int = 24
     tmux_review_expires_minutes: int = 60
     tmux_denylist_file: str = "~/.moolmesh/privacy-denylist.txt"
+    # What the /tmux view hides: "shared" (the denylist file above, default),
+    # "own" (tmux_privacy_terms + tmux_privacy_file) or "off" (nothing).
+    # Session text from events.db and the MCP tool always use the shared list.
+    tmux_privacy: str = "shared"
+    tmux_privacy_terms: list[str] = field(default_factory=list)
+    tmux_privacy_file: str = "~/.moolmesh/tmux-privacy-denylist.txt"
     tmux_dashboard_url: str = ""
     tmux_ssh_options: list[str] = field(default_factory=list)
     tmux_llm_servers: list[dict[str, Any]] = field(default_factory=list)
@@ -562,6 +568,14 @@ def _serialize_toml(config: HubConfig) -> str:
     if config.tmux_denylist_file != tmux_defaults.tmux_denylist_file:
         tmux_lines.append(
             f'denylist_file = "{_toml_escape(config.tmux_denylist_file)}"')
+    if config.tmux_privacy != tmux_defaults.tmux_privacy:
+        tmux_lines.append(f'privacy = "{_toml_escape(config.tmux_privacy)}"')
+    if config.tmux_privacy_terms:
+        terms = ", ".join(f'"{_toml_escape(t)}"' for t in config.tmux_privacy_terms)
+        tmux_lines.append(f"privacy_terms = [{terms}]")
+    if config.tmux_privacy_file != tmux_defaults.tmux_privacy_file:
+        tmux_lines.append(
+            f'privacy_file = "{_toml_escape(config.tmux_privacy_file)}"')
     if config.tmux_dashboard_url != tmux_defaults.tmux_dashboard_url:
         tmux_lines.append(
             f'dashboard_url = "{_toml_escape(config.tmux_dashboard_url)}"')
@@ -915,6 +929,22 @@ def load_config() -> HubConfig:
                     config.tmux_denylist_file = raw
                 else:
                     _tmux_warn("denylist_file")
+            if "privacy" in tmux:
+                raw = tmux["privacy"]
+                if isinstance(raw, str) and raw.strip().lower() in (
+                        "shared", "own", "off"):
+                    config.tmux_privacy = raw.strip().lower()
+                else:
+                    _tmux_warn("privacy")
+            if "privacy_terms" in tmux:
+                config.tmux_privacy_terms = _tmux_str_list(
+                    tmux["privacy_terms"], [], "privacy_terms")
+            if "privacy_file" in tmux:
+                raw = tmux["privacy_file"]
+                if isinstance(raw, str):
+                    config.tmux_privacy_file = raw
+                else:
+                    _tmux_warn("privacy_file")
             if "dashboard_url" in tmux:
                 raw = tmux["dashboard_url"]
                 if isinstance(raw, str):

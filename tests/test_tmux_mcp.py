@@ -203,3 +203,26 @@ def test_tool_is_registered_and_marks_stale_server(tmux_db, monkeypatch):
     assert stale["stale_server"]["running"] == "1.0.0"
     assert stale["stale_server"]["installed"] == "2.0.0"
     assert "Restart" in stale["stale_server"]["hint"]
+
+
+def test_overview_hides_shared_denylist_even_when_view_privacy_is_off(
+        tmux_db, tmp_path, monkeypatch):
+    import hub.config as config_module
+    from hub.mcp_server import _get_tmux_overview
+
+    deny = tmp_path / "deny.txt"
+    deny.write_text("globex\n", encoding="utf-8")
+    monkeypatch.setattr(config_module, "load_config", lambda: config_module.HubConfig(
+        tmux_denylist_file=str(deny), tmux_privacy="off"))
+    store = TmuxStore(tmux_db)
+    store.save_phrase("devbox/%3", Phrase("globex compila", generated_at=990.0))
+    store.save_summary("devbox/lab/@2", Phrase("globex: compila", generated_at=990.0))
+    store.close()
+    doc = _get_tmux_overview(tmux_db, now=1000.0)
+    panes = {p["pane_id"]: p for h in doc["hosts"] for s in h["sessions"]
+             for w in s["windows"] for p in w["panes"]}
+    hidden = panes["%3"]
+    assert hidden["private"] is True and "globex" not in repr(hidden)
+    assert panes["%1"]["private"] is False
+    windows = [w for h in doc["hosts"] for s in h["sessions"] for w in s["windows"]]
+    assert all("globex: compila" not in repr(w.get("summary")) for w in windows)

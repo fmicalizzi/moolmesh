@@ -213,3 +213,15 @@ def test_tmux_llm_servers_invalid_optional_fields_fall_back(
             'url = "http://localhost:1"\nmodel = "m"\n' + extra + "\n",
             encoding="utf-8")
         assert load_config().tmux_llm_servers == [], extra
+
+
+def test_tmux_privacy_keys_parse_and_round_trip(tmp_path, monkeypatch):
+    path = _use_tmp_config(tmp_path, monkeypatch)
+    path.write_text('[tmux]\nprivacy = "own"\nprivacy_terms = ["acme"]\n', encoding="utf-8")
+    cfg = load_config()
+    assert cfg.tmux_privacy == "own" and cfg.tmux_privacy_terms == ["acme"]
+    save_config(cfg)
+    again = load_config()
+    assert again.tmux_privacy == "own" and again.tmux_privacy_terms == ["acme"]
+    path.write_text('[tmux]\nprivacy = "everything"\n', encoding="utf-8")
+    assert load_config().tmux_privacy == "shared"

@@ -1956,6 +1956,35 @@ def _get_delivery_candidates(db_path: str, limit: int = 100) -> list[dict[str, A
     return out
 
 
+def _apply_shared_tmux_privacy(views, summaries) -> None:
+    """Re-apply the shared privacy denylist to stored tmux views.
+
+    ``[tmux] privacy = "own" | "off"`` only changes what the /tmux view shows;
+    the MCP tool keeps hiding the shared denylist: those panes become private
+    (no phrase, no project, no location) and their windows lose the summary.
+    """
+    from hub.config import load_config
+    from hub.tmux.signals import is_private, load_denylist
+
+    try:
+        shared_path = load_config().tmux_denylist_file
+    except Exception:  # noqa: BLE001 - a broken config keeps the default
+        shared_path = "~/.moolmesh/privacy-denylist.txt"
+    terms = load_denylist(Path(shared_path).expanduser()) if shared_path else []
+    if not terms:
+        return
+    for view in views:
+        if view.signals.private or not is_private(view.raw.path or "", terms):
+            continue
+        view.signals.private = True
+        view.signals.project = ""
+        view.signals.location = ""
+        view.phrase = None
+        if isinstance(summaries, dict):
+            summaries.pop(
+                f"{view.raw.host}/{view.raw.session}/{view.raw.window_id}", None)
+
+
 def _get_tmux_overview(db_path: str | Path, only_attention: bool = False,
                        now: float | None = None) -> dict[str, Any]:
     """``/api/tmux`` overview from the stored snapshot in ``tmux.db``.
@@ -1987,6 +2016,7 @@ def _get_tmux_overview(db_path: str | Path, only_attention: bool = False,
         store = TmuxStore(path)
         hosts, views = store.load_views()
         summaries = store.load_summaries()
+        _apply_shared_tmux_privacy(views, summaries)
         muted = store.load_muted()
         orders = store.load_orders()
     except (sqlite3.Error, OSError) as exc:
