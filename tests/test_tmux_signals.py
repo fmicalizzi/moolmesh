@@ -5,8 +5,9 @@ import time
 from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY, LIGHT_RED,
                             STATE_ACTIVE, STATE_DEAD, STATE_ERROR, STATE_IDLE,
                             STATE_STUCK, STATE_WAITING, AgentLink, PaneRaw)
-from hub.tmux.signals import (AGENT_COMMANDS, SHELLS, SignalTracker, bottom,
-                              fingerprint, is_private, load_denylist)
+from hub.tmux.patterns import load_patterns
+from hub.tmux.signals import (SignalTracker, bottom, fingerprint, is_private,
+                              load_denylist)
 
 
 class Clock:
@@ -32,9 +33,10 @@ def test_bottom_takes_last_non_empty_lines():
     assert bottom("", 5) == []
 
 
-def test_agent_and_shell_sets():
-    assert {"claude", "opencode", "codex", "pi"} <= AGENT_COMMANDS
-    assert {"bash", "zsh", "sh"} <= SHELLS
+def test_agent_and_shell_sets_come_from_the_registry():
+    patterns = load_patterns()
+    assert {"claude", "opencode", "codex", "pi", "agy"} <= patterns.agent_commands
+    assert {"bash", "zsh", "sh"} <= set(patterns.shells)
 
 
 def test_dead_pane_is_red():
@@ -47,13 +49,16 @@ def test_dead_pane_is_red():
 def test_waiting_beats_active():
     tracker = SignalTracker(clock=Clock(1000))
     content = "esc to interrupt\nDo you want to proceed?\nAllow once"
-    sig = tracker.update([_raw(content=content)])["devbox/%1"]
+    sig = tracker.update([_raw(command="claude", content=content)])["devbox/%1"]
     assert sig.state == STATE_WAITING and sig.light == LIGHT_RED
     assert "pide permiso" in sig.reasons
     for phrase in ("Permission required", "(y/n)", "[y/N]", "[Y/n]"):
         sig = SignalTracker(clock=Clock(1000)).update(
-            [_raw(content=phrase)])["devbox/%1"]
+            [_raw(command="claude", content=phrase)])["devbox/%1"]
         assert sig.state == STATE_WAITING and sig.light == LIGHT_RED
+    sig = SignalTracker(clock=Clock(1000)).update(
+        [_raw(command="bash", content="[y/N]")])["devbox/%1"]
+    assert sig.state == STATE_WAITING and sig.light == LIGHT_RED
 
 
 def test_active_and_stuck_after_600_seconds():

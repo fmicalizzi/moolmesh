@@ -1,0 +1,113 @@
+# Default patterns for the tmux observer (hub/tmux/patterns.py).
+#
+# User overrides live in ~/.moolmesh/tmux-patterns.toml and are merged on top
+# of this file, per agent and per key:
+#   - a list from the user REPLACES the default list of that key;
+#   - a key ending in _extra APPENDS its list to the default list.
+# Example:
+#   [agents.claude]
+#   needs_you_extra = ['(?i)trust this folder']   # adds one pattern
+#   working = ['(?i)esc (to )?interrupt']         # replaces the whole list
+# A new [agents.<name>] table adds a new agent.  Regexes are Python re
+# patterns compiled as written (use inline (?i) for case-insensitive).
+# An unparseable file or an invalid regex logs a warning and the defaults are
+# used.  verificado = true means the real screens were observed on the
+# development machine; the other agents are best-effort defaults.
+#
+# The flow-monitor words below are intentionally generic and in English: the
+# defaults do not assume any station or personal workflow.  Each user can add
+# their own station words in their file, e.g.:
+#   [categories]
+#   flow_words_extra = ["mi-panel", "consola"]
+
+version = 1
+
+[general]
+# Apply to every pane, in addition to the detected agent's own patterns.
+needs_you = ['\(y/n\)', '\[y/N\]', '\[Y/n\]']
+working = ['(?i)esc (to )?interrupt']
+
+[agents.claude]
+commands = ["claude"]
+process_args = []
+needs_you = ['Permission required', 'Allow once', 'Allow always', 'Do you want to']
+working = ['(?i)esc (to )?interrupt']
+error = []
+verificado = true
+
+[agents.opencode]
+commands = ["opencode"]
+process_args = ["/opencode", "opencode-ai"]
+needs_you = ['Permission required', 'Allow once', 'Allow always', 'Do you want to']
+working = ['(?i)esc (to )?interrupt']
+error = []
+verificado = true
+
+[agents.codex]
+commands = ["codex"]
+process_args = ["/codex", "@openai/codex", "codex-cli"]
+needs_you = ['(?i)allow', '(?i)do you want to', '(?i)would you like to']
+working = ['(?i)esc (to )?interrupt', '(?i)\bworking\b']
+error = []
+verificado = false
+
+[agents.gemini]
+commands = ["gemini"]
+process_args = ["gemini-cli", "@google/gemini-cli"]
+needs_you = ['(?i)allow', '(?i)do you want to', '(?i)permission required']
+working = ['(?i)esc (to )?interrupt', '(?i)\bthinking\b']
+error = []
+verificado = false
+
+[agents.qwen]
+commands = ["qwen"]
+process_args = ["qwen-cli", "@qwen/qwen-code", "/qwen"]
+needs_you = ['(?i)allow', '(?i)do you want to', '(?i)permission required']
+working = ['(?i)esc (to )?interrupt']
+error = []
+verificado = false
+
+[agents.pi]
+commands = ["pi"]
+process_args = ["@mariozechner/pi-coding-agent", "pi-coding-agent"]
+needs_you = ['(?i)allow', '(?i)do you want to', '(?i)permission required']
+working = ['(?i)esc (to )?interrupt']
+error = []
+verificado = false
+
+[agents.cursor-agent]
+commands = ["cursor-agent", "cursor"]
+process_args = ["cursor-agent"]
+needs_you = ['(?i)allow', '(?i)do you want to', '(?i)permission required']
+working = ['(?i)esc (to )?interrupt']
+error = []
+verificado = false
+
+[agents.agy]
+commands = ["agy", "antigravity"]
+process_args = ["/agy", "antigravity"]
+needs_you = ['(?i)allow', '(?i)do you want to', '(?i)permission required']
+working = ['(?i)esc (to )?interrupt']
+error = []
+verificado = false
+
+[shell]
+error = [
+    'Traceback \(most recent call last\)',
+    '^\s*\w*Error:',
+    '^error[:\[]',
+    'FAILED',
+    'command not found',
+    'Segmentation fault',
+]
+
+[categories]
+flow_words = ["monitor", "status", "dashboard", "watch"]
+system_monitors = ["htop", "btop", "top", "nvtop", "glances", "atop", "sensors", "nvidia-smi"]
+log_commands = ["tail", "journalctl", "less", "lnav"]
+server_words = ["log", "serve", "server", "daemon"]
+server_commands = ["uvicorn", "gunicorn", "node"]
+package_runners = ["npm", "pnpm", "yarn"]
+editors = ["vim", "nvim", "nano", "emacs", "hx"]
+ssh = ["ssh", "mosh"]
+shells = ["bash", "zsh", "sh", "fish", "dash"]

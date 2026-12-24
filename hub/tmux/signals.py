@@ -13,19 +13,9 @@ from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY, LIGHT_RED,
                             STATE_ACTIVE, STATE_DEAD, STATE_ERROR, STATE_IDLE,
                             STATE_STUCK, STATE_WAITING, AgentLink, PaneRaw,
                             Signals)
+from hub.tmux.patterns import load_patterns
 
 log = get("tmux.signals")
-
-AGENT_COMMANDS = {"claude", "opencode", "codex", "qwen", "gemini",
-                  "cursor-agent", "pi"}
-SHELLS = {"bash", "zsh", "sh", "fish", "dash"}
-
-_WAITING_RE = re.compile(
-    r"Permission required|Allow once|Allow always|Do you want to|\(y/n\)|\[y/N\]|\[Y/n\]")
-_ACTIVE_RE = re.compile(r"esc (to )?interrupt", re.IGNORECASE)
-_ERROR_RE = re.compile(
-    r"Traceback \(most recent call last\)|^\s*\w*Error:|^error[:\[]|FAILED|"
-    r"command not found|Segmentation fault")
 
 _SPINNERS = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✻✶✳✢·*◐◓◑◒|/\\-"
 _SPINNER_LINE_RE = re.compile(r"(?m)^([ \t]*)[%s]" % re.escape(_SPINNERS))
@@ -98,7 +88,7 @@ class SignalTracker:
                  denylist: list[str] | None = None,
                  home: str = str(Path.home()),
                  local_hosts: set[str] | None = None,
-                 clock=time.time):
+                 clock=time.time, patterns=None):
         self.stuck_after = stuck_after
         self.silent_after = silent_after
         self.idle_agent_after = idle_agent_after
@@ -107,6 +97,7 @@ class SignalTracker:
         self.home = home
         self.local_hosts = set(local_hosts) if local_hosts is not None else None
         self.clock = clock
+        self.patterns = patterns if patterns is not None else load_patterns()
         self._seen: dict[str, tuple[str, float]] = {}
         self._first_seen: dict[str, float] = {}
 
@@ -143,7 +134,15 @@ class SignalTracker:
         text = raw.content or ""
         tail = bottom(text)
         command = (raw.command or "").strip()
-        is_shell = command in SHELLS
+        patterns = self.patterns
+        agent = patterns.find_agent(command, raw.procs, raw.proc_args)
+        is_shell = patterns.is_shell(command)
+        waiting = patterns.general_needs_you + (
+            agent.needs_you if agent is not None else ())
+        working = patterns.general_working + (
+            agent.working if agent is not None else ())
+        errors = (patterns.shell_error if is_shell else ()) + (
+            agent.error if agent is not None else ())
         reasons: list[str] = []
         state = STATE_IDLE
         light = LIGHT_GREY
@@ -151,24 +150,25 @@ class SignalTracker:
         if raw.dead:
             state, light = STATE_DEAD, LIGHT_RED
             reasons.append("proceso terminado")
-        elif any(_WAITING_RE.search(line) for line in tail):
+        elif any(pat.search(line) for pat in waiting for line in tail):
             state, light = STATE_WAITING, LIGHT_RED
             reasons.append("pide permiso")
-        elif is_shell and any(_ERROR_RE.search(line) for line in bottom(text, 6)):
+        elif any(pat.search(line) for pat in errors
+                 for line in bottom(text, 6)):
             state, light = STATE_ERROR, LIGHT_RED
             reasons.append("error al final")
-        elif any(_ACTIVE_RE.search(line) for line in tail):
+        elif any(pat.search(line) for pat in working for line in tail):
             if now - since >= self.stuck_after:
                 state, light = STATE_STUCK, LIGHT_RED
                 reasons.append(f"sin cambios hace {_minutes(now, since)} min")
             else:
                 state, light = STATE_ACTIVE, LIGHT_GREEN
                 reasons.append("trabajando")
-        elif command in AGENT_COMMANDS:
+        elif agent is not None:
             if now - since < self.idle_agent_after:
                 state, light = STATE_IDLE, LIGHT_AMBER
                 reasons.append("terminó, espera instrucción")
-        elif command not in SHELLS:
+        elif not is_shell:
             if now - since >= self.silent_after:
                 state, light = STATE_IDLE, LIGHT_AMBER
                 reasons.append(f"sin salida hace {_minutes(now, since)} min")
@@ -189,7 +189,7 @@ class SignalTracker:
             location = describe(path, local=local, home=self.home,
                                 hide_project_names=self.hide_project_names)
 
-        agent = agents.get(raw.pane_id) if agents else None
+        link = agents.get(raw.pane_id) if agents else None
         return Signals(
             state=state,
             light=light,
@@ -199,5 +199,5 @@ class SignalTracker:
             project=project,
             location=location,
             private=private,
-            agent=agent,
+            agent=link,
         )

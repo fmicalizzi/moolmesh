@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from hub.log import get
 from hub.tmux import screen
 from hub.tmux.model import HostStatus, PaneRaw
+from hub.tmux.patterns import load_patterns
 
 log = get("tmux.collector")
 
@@ -173,6 +174,45 @@ def descendant_procs(ps_rows, root_pid: int) -> list[str]:
     return names
 
 
+def descendant_proc_args(ps_rows, root_pid: int,
+                         needles) -> list[str]:
+    """Matched ``process_args`` substrings in descendant arguments.
+
+    Only the configured needles are returned (unique, in order, max
+    ``_MAX_PROCS``); complete argument strings are never kept.
+    """
+    pairs = [(str(needle), str(needle).lower())
+             for needle in (needles or ()) if str(needle)]
+    if not pairs:
+        return []
+    children: dict[int, list[tuple[int, str]]] = {}
+    for raw in ps_rows or ():
+        row = _ps_row(raw)
+        if row is None:
+            continue
+        pid, ppid, _comm, args = row
+        children.setdefault(ppid, []).append((pid, args))
+    out: list[str] = []
+    seen: set[str] = set()
+    queue = [int(root_pid)]
+    visited = {int(root_pid)}
+    while queue and len(out) < _MAX_PROCS:
+        parent = queue.pop(0)
+        for child_pid, args in children.get(parent, []):
+            if child_pid in visited:
+                continue
+            visited.add(child_pid)
+            low = (args or "").lower()
+            for needle, needle_low in pairs:
+                if needle_low in low and needle not in seen:
+                    seen.add(needle)
+                    out.append(needle)
+                    if len(out) >= _MAX_PROCS:
+                        return out
+            queue.append(child_pid)
+    return out
+
+
 def parse_list_panes(text: str, host: str) -> list[PaneRaw]:
     """Parse ``tmux list-panes -a -F LIST_FORMAT`` output into raw rows.
 
@@ -256,7 +296,8 @@ def capture_args(pane_id: str, lines: int) -> list[str]:
 
 
 def collect_local(host: str, lines: int = 300,
-                  runner=subprocess.run) -> tuple[HostStatus, list[PaneRaw]]:
+                  runner=subprocess.run,
+                  patterns=None) -> tuple[HostStatus, list[PaneRaw]]:
     """Collect the local machine's panes and captured screens."""
     now = time.time()
     args = ["tmux", "list-panes", "-a", "-F", LIST_FORMAT]
@@ -279,8 +320,12 @@ def collect_local(host: str, lines: int = 300,
     if panes:
         rows = _local_ps(runner)
         if rows:
+            pats = patterns if patterns is not None else load_patterns()
+            needles = pats.process_arg_needles()
             for pane in panes:
                 pane.procs = descendant_procs(rows, pane.pid)
+                pane.proc_args = descendant_proc_args(
+                    rows, pane.pid, needles)
         clients = _local_clients(runner)
         for pane in panes:
             pane.client_activity = clients.get(pane.session, 0)
@@ -342,7 +387,8 @@ def remote_script(lines: int) -> str:
     )
 
 
-def parse_remote_output(text: str, host: str) -> list[PaneRaw]:
+def parse_remote_output(text: str, host: str,
+                        patterns=None) -> list[PaneRaw]:
     """Inverse of :func:`remote_script`."""
     lines = (text or "").splitlines()
     header: list[str] = []
@@ -377,6 +423,8 @@ def parse_remote_output(text: str, host: str) -> list[PaneRaw]:
         idx += 1
     ps_rows = parse_ps("\n".join(procs_lines))
     clients = parse_client_activity("\n".join(clients_lines))
+    pats = patterns if patterns is not None else load_patterns()
+    needles = pats.process_arg_needles()
     for pane in panes:
         chunk = captures.get(pane.pane_id)
         if chunk is not None:
@@ -385,13 +433,15 @@ def parse_remote_output(text: str, host: str) -> list[PaneRaw]:
             pane.input_hash = _input_hash(capture)
         if ps_rows:
             pane.procs = descendant_procs(ps_rows, pane.pid)
+            pane.proc_args = descendant_proc_args(ps_rows, pane.pid, needles)
         pane.client_activity = clients.get(pane.session, 0)
     return panes
 
 
 def collect_remote(host: str, lines: int = 300,
                    ssh_options: list[str] | None = None,
-                   runner=subprocess.run, timeout: float = 20
+                   runner=subprocess.run, timeout: float = 20,
+                   patterns=None
                    ) -> tuple[HostStatus, list[PaneRaw]]:
     """Collect a remote host's panes through one read-only SSH command."""
     now = time.time()
@@ -421,7 +471,7 @@ def collect_remote(host: str, lines: int = 300,
                           scanned_at=now), []
     if "no server running" in low or "error connecting" in low:
         return HostStatus(host, False, "sin sesiones", scanned_at=now), []
-    panes = parse_remote_output(result.stdout or "", host)
+    panes = parse_remote_output(result.stdout or "", host, patterns=patterns)
     if not panes:
         return HostStatus(host, False, "sin sesiones", scanned_at=now), []
     return HostStatus(host, False, "ok", scanned_at=now), panes
