@@ -184,7 +184,27 @@ def create_demo(runner=subprocess.run, which=None) -> Path:
     return script_dir
 
 
+def _script_dirs() -> list[Path]:
+    """Script folders a previous demo left (only ours: prefix and scripts)."""
+    parents = {Path(tempfile.gettempdir())}
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    if base:
+        parents.add(Path(base).expanduser())
+    out = []
+    for parent in parents:
+        try:
+            for path in parent.glob("mool-demo-*"):
+                if path.is_dir() and set(SCRIPT_FILES) >= {
+                        child.name for child in path.iterdir()}:
+                    out.append(path)
+        except OSError:
+            continue
+    return out
+
+
 def stop_demo(runner=subprocess.run) -> bool:
-    """Kill only the ``mool-demo`` tmux session."""
+    """Kill only the ``mool-demo`` tmux session and remove its scripts."""
     result = _run_tmux(runner, ["tmux", "kill-session", "-t", DEMO_SESSION])
+    for path in _script_dirs():
+        shutil.rmtree(path, ignore_errors=True)
     return result.returncode == 0

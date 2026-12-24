@@ -197,3 +197,12 @@ def test_demo_marks_the_finishing_agent_as_supervised(tmp_path, monkeypatch):
     roles = [c for c in runner.calls if c[1] == "set-option"]
     assert roles == [["tmux", "set-option", "-p", "-t", "mool-demo:agentes.2",
                       "@mool-role", "supervisado"]]
+
+
+def test_stop_removes_the_demo_script_folder(tmp_path, monkeypatch):
+    runner, directory = _create(tmp_path, monkeypatch)
+    other = tmp_path / "mool-demo-keep"
+    other.mkdir()
+    (other / "notes.txt").write_text("x")
+    assert demo.stop_demo(runner=_Runner()) is True
+    assert not directory.exists() and other.exists()
