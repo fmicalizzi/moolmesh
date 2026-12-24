@@ -6,6 +6,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ---
 
+## [Unreleased]
+
+Hardening of the dashboard and tmux HTTP surface (#170), privacy modes for the `/tmux` view, and a machine filter in the live panel. No new dependencies and no migrations.
+
+### Security
+- **The dashboard and the tmux server drop CORS and check the `Host` header on every request (#170).** Responses (JSON, SSE, HTML and writes) no longer carry `Access-Control-Allow-Origin`, so the dashboard is used from its own origin; a page on another origin can no longer read the API. Every request (`GET`, SSE, `POST`) to the dashboard or `mool tmux serve` must arrive with `Host` equal to `localhost`, `127.0.0.1`, `::1`, an explicit bind host (not a wildcard) or this machine's name; anything else answers **421** with `{"ok": false, "error": "Host no permitido"}` and logs one warning per rejected host. Non-local names (a tailnet / MagicDNS name, a LAN IP, a reverse-proxy host) go in the new `[dashboard] allowed_hosts` in `config.toml`, shared by the dashboard and the standalone tmux server (for example `allowed_hosts = ["devbox.example.ts.net", "100.64.0.10"]`).
+
+### Added
+- **`[tmux] privacy = "shared" | "own" | "off"`** (`privacy_terms`, `privacy_file`) chooses what the `/tmux` view hides and excludes from the LLM: `shared` (default) uses the shared `denylist_file`, `own` uses `privacy_terms` plus `privacy_file` (default `~/.moolmesh/tmux-privacy-denylist.txt`), and `off` hides nothing in the view. The view's list also decides which session messages from `events.db` reach the LLM for `/tmux` phrases: `shared` excludes the shared denylist, `own` decides by its own list, and `off` sends them too; screen and session text still pass through secret redaction, and a cloud LLM logs `[tmux] privacy = <mode>: la pantalla y los mensajes de sesión de los proyectos de la denylist compartida también van a <name>` at start. Only the MCP tool `get_tmux_overview` (and the rest of MoolMesh) always applies the shared denylist: those panes come out private without phrase, project, location or window summary.
+- **Machine filter in the live panel.** Machine chips (4-character abbreviation plus name) filter server-side through `hide_hosts`/`only_host`: click hides or shows, Alt+click or double click leaves only that machine, **mostrar todas** clears it; the **aplicar también a la vista principal** switch (off by default) applies only that machine filter to the main view. Each entry shows the machine's abbreviation before the project, project chips are grouped by machine, and `hide_labels`/`only_label` accept `host/label` (a bare label still applies to every machine).
+
+### Changed
+- **`/api/generate-reports` is POST-only behind the same-origin write gate (#170).** `GET` answers **405** with `Allow: POST`; `POST` requires `Content-Type: application/json`, a same-origin `Origin` when present and a JSON object body such as `{}`.
+- **`mool doctor` exits 1 when a check fails (#170).** Warnings (no GitHub token, daemon not running, stale MCP servers) do not count and keep exit 0.
+
+### Upgrade notes
+- `pipx upgrade moolmesh --pip-args=--no-cache-dir` (or `uv tool upgrade moolmesh --no-cache`), then `mool daemon restart`, then restart open agent sessions so their MCP servers load the new code.
+- **`[dashboard] allowed_hosts`:** anyone reaching the dashboard or `mool tmux serve` through a name that is not local (a tailnet name, a LAN IP or a reverse-proxy host) must add it to `allowed_hosts` under `[dashboard]` in `config.toml`, or requests answer 421.
+- **No CORS:** a page served from another origin can no longer read the API; use the dashboard from its own origin (or proxy it under the same origin).
+- **`/api/generate-reports` is POST-only:** update scripts that called it with GET; send a JSON object such as `{}`.
+- **`mool doctor` exit code:** it now exits 1 when a check fails (warnings still exit 0); update scripts that relied on the old code.
+
+---
+
 ## [1.37.0] — 2026-12-24
 
 The tmux observer: a `/tmux` view, `mool tmux status|serve|demo` and the MCP tool `get_tmux_overview`. It only reads tmux, keeps its own `~/.moolmesh/tmux.db` and is off by default. No new dependencies; no migrations of `events.db`, `workspace.db` or `github.db`.
