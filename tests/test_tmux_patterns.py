@@ -45,7 +45,7 @@ def test_default_toml_parses_and_validates():
     assert verified == {"claude", "opencode"}
     assert {"monitor", "status", "dashboard", "watch"} <= set(
         pats.categories.flow_words)
-    assert "vigia" not in pats.categories.flow_words
+    assert "centinela" not in pats.categories.flow_words
     assert "estado" not in pats.categories.flow_words
     assert {"bash", "zsh", "sh", "fish", "dash"} <= set(pats.shells)
     assert pats.shell_error and pats.general_needs_you
@@ -63,7 +63,7 @@ working = ['REPLACED']
 needs_you_extra = ['EXTRA']
 
 [categories]
-flow_words_extra = ["vigia"]
+flow_words_extra = ["centinela"]
 """, encoding="utf-8")
     pats = load_patterns(path)
     claude = pats.agents["claude"]
@@ -71,7 +71,7 @@ flow_words_extra = ["vigia"]
     codex_default = load_patterns("/nonexistent/x").agents["codex"]
     assert [p.pattern for p in pats.agents["codex"].needs_you] == (
         [p.pattern for p in codex_default.needs_you] + ["EXTRA"])
-    assert "vigia" in pats.categories.flow_words
+    assert "centinela" in pats.categories.flow_words
     assert "monitor" in pats.categories.flow_words
 
 
@@ -124,23 +124,23 @@ def test_agy_is_an_agent_and_antigravity_alias():
     assert sig.state == STATE_IDLE and sig.light == LIGHT_AMBER
 
 
-def test_vigia_flow_word_is_not_default_but_user_can_add_it(tmp_path):
+def test_centinela_flow_word_is_not_default_but_user_can_add_it(tmp_path):
     _reset_cache()
     default = load_patterns("/nonexistent/no-user")
-    assert categorize("bash", ["bash", "vigia.sh"], "",
+    assert categorize("bash", ["bash", "centinela.sh"], "",
                       patterns=default) != CAT_FLOW_MONITOR
-    assert categorize("bash", [], "vigia del flujo",
+    assert categorize("bash", [], "centinela del flujo",
                       patterns=default) == CAT_SHELL_IDLE
-    assert categorize("bash", ["bash", "vigia.sh"], "",
+    assert categorize("bash", ["bash", "centinela.sh"], "",
                       patterns=default) == CAT_SHELL_RUNNING
 
     path = tmp_path / "user.toml"
-    path.write_text('[categories]\nflow_words_extra = ["vigia"]\n',
+    path.write_text('[categories]\nflow_words_extra = ["centinela"]\n',
                     encoding="utf-8")
     custom = load_patterns(path)
-    assert categorize("bash", ["bash", "vigia.sh"], "",
+    assert categorize("bash", ["bash", "centinela.sh"], "",
                       patterns=custom) == CAT_FLOW_MONITOR
-    assert categorize("bash", [], "vigia del flujo",
+    assert categorize("bash", [], "centinela del flujo",
                       patterns=custom) == CAT_FLOW_MONITOR
 
 
