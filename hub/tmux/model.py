@@ -188,14 +188,17 @@ def _age(now: float, then: float) -> int | None:
 
 def api_document(hosts: list[HostStatus], panes: list[PaneView],
                  summaries: dict[str, Phrase], llm_status: dict[str, Any],
-                 now: float, *, agent_url: str = "",
+                 now: float,
+                 orders: dict[str, list[str]] | None = None, *,
+                 agent_url: str = "",
                  hide_project_names: bool = False,
                  muted: set[str] | None = None) -> dict[str, Any]:
     """The ``/api/tmux`` JSON document (contract version 1).
 
     ``summaries`` maps ``"<host>/<session>/<window_id>"`` to the window's
     summary. ``agent_url`` is the base URL of the sessions view ("" means
-    the same origin). ``muted`` is the set of muted window keys
+    the same origin). ``muted`` is the set of muted window keys, and
+    ``orders`` maps ``"<host>:<session>"`` to saved window keys
     (``<host>:<session>:<window_name>``). Shape::
 
         {"version": 1, "generated_at": epoch,
@@ -204,7 +207,7 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                     "trabajando": n, "quietos": n},
          "llm": {...llm_status...},
          "hosts": [{"host", "local", "status", "error", "scanned_at",
-                    "sessions": [{"name", "windows": [{
+                    "sessions": [{"name", "custom_order", "windows": [{
                         "index", "name", "id", "label", "mute_key", "muted",
                         "light", "activity", "needs", "review", "dots",
                         "summary", "summary_age_s", "last_activity": null |
@@ -224,7 +227,10 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
     attention); the window ``light`` equals its ``activity``: ``verde`` if
     any pane works, else ``ambar`` if any is for review, else ``gris``.
     ``dots`` are the pane lights in tmux index order. ``counts`` carries the
-    Model B counters plus the colour counters for compatibility.
+    Model B counters plus the colour counters for compatibility. When a
+    session has a saved ``orders`` entry (``custom_order`` true), its
+    windows listed there come first in that order and the rest follow by
+    tmux index; a window's ``index`` and its panes' order never change.
     """
     counts = {light: 0 for light in LIGHTS}
     counts.update({"te_necesita": 0, "para_revisar": 0,
@@ -288,10 +294,25 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
             "phrase_error": redact(ph.error) if ph else "",
             "private": sig.private, "agent": agent})
     out_hosts = []
+    orders_map = orders or {}
     for hs in hosts:
         sessions_out = []
         for sname, windows in sorted(tree.get(hs.host, {}).items()):
-            wins = sorted(windows.values(), key=lambda w: w["index"])
+            scope = f"{hs.host}:{sname}"
+            has_custom = scope in orders_map
+            saved_order = orders_map.get(scope) if has_custom else None
+            position = {key: index for index, key
+                        in enumerate(saved_order or [])}
+
+            def _window_sort_key(window):
+                pos = position.get(window["mute_key"])
+                if pos is not None:
+                    return (0, pos, window["index"])
+                return (1, window["index"], window["index"])
+
+            wins = sorted(windows.values(),
+                          key=_window_sort_key if has_custom
+                          else (lambda w: w["index"]))
             for w in wins:
                 panes_out = w["panes"]
                 working = any(p["activity"] == "trabajando" for p in panes_out)
@@ -315,7 +336,8 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                 if summ:
                     w["summary"] = redact(summ.text)
                     w["summary_age_s"] = _age(now, summ.generated_at)
-            sessions_out.append({"name": sname, "windows": wins})
+            sessions_out.append({"name": sname, "custom_order": has_custom,
+                                 "windows": wins})
         out_hosts.append({"host": hs.host, "local": hs.local, "status": hs.status,
                           "error": hs.error, "scanned_at": hs.scanned_at,
                           "sessions": sessions_out})

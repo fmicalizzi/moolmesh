@@ -143,6 +143,8 @@ class FakeWriteService(FakeService):
         self.window_seen_calls = []
         self.mute_calls = []
         self.muted = set()
+        self.orders = {}
+        self.order_calls = []
 
     def muted_keys(self):
         return set(self.muted)
@@ -164,6 +166,25 @@ class FakeWriteService(FakeService):
             self.muted.add(key)
         else:
             self.muted.discard(key)
+        return True
+
+    def set_order(self, host, session, keys):
+        scope = f"{host}:{session}"
+        prefix = scope + ":"
+        if not isinstance(keys, list) or any(
+                not isinstance(key, str) or not key.startswith(prefix)
+                for key in keys):
+            return False
+        if len(set(keys)) != len(keys):
+            return False
+        self.order_calls.append(("set", scope, list(keys)))
+        self.orders[scope] = list(keys)
+        return True
+
+    def reset_order(self, host, session):
+        scope = f"{host}:{session}"
+        self.order_calls.append(("reset", scope))
+        self.orders.pop(scope, None)
         return True
 
 
@@ -284,6 +305,44 @@ def test_http_write_endpoints_validate_origin_body_and_mutate(monkeypatch):
             {"Content-Type": "application/json"})
         assert status == 400
 
+        order_body = json.dumps({
+            "host": "devbox", "session": "lab",
+            "order": ["devbox:lab:w2", "devbox:lab:w1"]}).encode()
+        status, headers, raw = _request(
+            port, "POST", "/api/tmux/order", order_body,
+            {"Content-Type": "application/json"})
+        assert status == 200 and json.loads(raw) == {"ok": True}
+        assert "access-control-allow-origin" not in headers
+        assert service.orders == {
+            "devbox:lab": ["devbox:lab:w2", "devbox:lab:w1"]}
+        reset_body = json.dumps({
+            "host": "devbox", "session": "lab", "reset": True}).encode()
+        status, _, raw = _request(
+            port, "POST", "/api/tmux/order", reset_body,
+            {"Content-Type": "application/json"})
+        assert status == 200 and json.loads(raw) == {"ok": True}
+        assert "devbox:lab" not in service.orders
+
+        for bad in (
+                {"host": "devbox", "session": "lab"},
+                {"host": "devbox", "session": "lab", "order": "nope"},
+                {"host": "devbox", "session": "lab",
+                 "order": ["other:lab:w1"]},
+                {"session": "lab", "order": []}):
+            status, _, _ = _request(
+                port, "POST", "/api/tmux/order", json.dumps(bad).encode(),
+                {"Content-Type": "application/json"})
+            assert status == 400
+        status, _, _ = _request(
+            port, "POST", "/api/tmux/order", order_body,
+            {"Content-Type": "application/json",
+             "Origin": "http://evil.example"})
+        assert status == 403
+        status, _, _ = _request(
+            port, "POST", "/api/tmux/order", order_body,
+            {"Content-Type": "text/plain"})
+        assert status == 415
+
         status, _, _ = _request(port, "GET", "/api/tmux/seen")
         assert status == 404
         status, _, _ = _request(
@@ -319,6 +378,11 @@ def test_dashboard_post_tmux_routes_404_when_disabled():
             port, "POST", "/api/tmux/seen", body,
             {"Content-Type": "application/json"})
         assert status == 404
+        status, _, _ = _request(
+            port, "POST", "/api/tmux/order",
+            b'{"host": "devbox", "session": "lab", "order": []}',
+            {"Content-Type": "application/json"})
+        assert status == 404
         status, _, _ = _request(port, "GET", "/api/tmux")
         assert status == 404
     finally:
@@ -346,6 +410,36 @@ def test_dashboard_post_tmux_routes_with_service_and_no_cors():
         assert status == 200 and json.loads(raw) == {"ok": True, "muted": True}
         assert service.muted == {"devbox:lab:w"}
         assert "access-control-allow-origin" not in headers
+
+        order_body = json.dumps({
+            "host": "devbox", "session": "lab",
+            "order": ["devbox:lab:w1"]}).encode()
+        status, headers, raw = _request(
+            port, "POST", "/api/tmux/order", order_body,
+            {"Content-Type": "application/json"})
+        assert status == 200 and json.loads(raw) == {"ok": True}
+        assert service.orders == {"devbox:lab": ["devbox:lab:w1"]}
+        assert "access-control-allow-origin" not in headers
+        reset_body = json.dumps({
+            "host": "devbox", "session": "lab", "reset": True}).encode()
+        status, _, raw = _request(
+            port, "POST", "/api/tmux/order", reset_body,
+            {"Content-Type": "application/json"})
+        assert status == 200 and json.loads(raw) == {"ok": True}
+        assert service.orders == {}
+        status, _, _ = _request(
+            port, "POST", "/api/tmux/order", b'{"host": "devbox"}',
+            {"Content-Type": "application/json"})
+        assert status == 400
+        status, _, _ = _request(
+            port, "POST", "/api/tmux/order", order_body,
+            {"Content-Type": "application/json",
+             "Origin": "http://evil.example"})
+        assert status == 403
+        status, _, _ = _request(
+            port, "POST", "/api/tmux/order", order_body,
+            {"Content-Type": "text/plain"})
+        assert status == 415
 
         status, _, _ = _request(
             port, "POST", "/api/tmux/seen", body,

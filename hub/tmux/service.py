@@ -91,6 +91,20 @@ def is_valid_mute_key(key: str) -> bool:
     return True
 
 
+def _valid_scope_part(part) -> bool:
+    if not isinstance(part, str) or not part or part != part.strip():
+        return False
+    if ":" in part or any(ch.isspace() for ch in part):
+        return False
+    return not part.startswith(("@", "%"))
+
+
+def order_scope(host: str, session: str) -> str | None:
+    if _valid_scope_part(host) and _valid_scope_part(session):
+        return f"{host}:{session}"
+    return None
+
+
 def _minutes(seconds: float) -> int:
     return max(1, int(max(0.0, seconds) // 60))
 
@@ -397,6 +411,43 @@ class TmuxService:
             muted |= set(load_muted() or ())
         return muted
 
+    def set_order(self, host: str, session: str,
+                  keys: list[str]) -> bool:
+        """Validate and persist a session's window order, keeping old extras."""
+        scope = order_scope(host, session)
+        if scope is None:
+            return False
+        if not isinstance(keys, list) or len(keys) > 500:
+            return False
+        prefix = f"{scope}:"
+        seen: set[str] = set()
+        for key in keys:
+            if not isinstance(key, str) or key in seen:
+                return False
+            if not is_valid_mute_key(key) or not key.startswith(prefix):
+                return False
+            seen.add(key)
+        load_orders = getattr(self.store, "load_orders", None)
+        previous = load_orders().get(scope, []) if load_orders else []
+        result = list(keys)
+        for old_key in previous:
+            if old_key not in seen:
+                seen.add(old_key)
+                result.append(old_key)
+        self.store.save_order(scope, result, self._clock())
+        return True
+
+    def reset_order(self, host: str, session: str) -> bool:
+        scope = order_scope(host, session)
+        if scope is None:
+            return False
+        self.store.clear_order(scope)
+        return True
+
+    def orders(self) -> dict[str, list[str]]:
+        load_orders = getattr(self.store, "load_orders", None)
+        return dict(load_orders() or {}) if load_orders else {}
+
     def refresh_phrases(self) -> None:
         if self.llm_client is None:
             return
@@ -620,7 +671,7 @@ class TmuxService:
             hosts, views, summaries, llm_status, now,
             agent_url=getattr(self.config, "tmux_dashboard_url", ""),
             hide_project_names=getattr(self.config, "hide_project_names", False),
-            muted=self.muted_keys())
+            muted=self.muted_keys(), orders=self.orders())
 
     def pane_tail(self, key: str) -> dict:
         with self._lock:

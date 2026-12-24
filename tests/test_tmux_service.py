@@ -869,6 +869,47 @@ def test_mark_window_seen_and_muted_key_validation(tmp_path, monkeypatch):
         store.close()
 
 
+def test_set_order_merges_absent_and_validates(tmp_path):
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=FakeCollector(), llm_client=None,
+                              clock=Clock(1000.0))
+        assert service.set_order(
+            "devbox", "lab",
+            ["devbox:lab:w1", "devbox:lab:w2"]) is True
+        assert store.load_orders() == {
+            "devbox:lab": ["devbox:lab:w1", "devbox:lab:w2"]}
+        assert service.set_order(
+            "devbox", "lab",
+            ["devbox:lab:w3", "devbox:lab:w1"]) is True
+        saved = ["devbox:lab:w3", "devbox:lab:w1", "devbox:lab:w2"]
+        assert store.load_orders()["devbox:lab"] == saved
+
+        assert service.set_order(
+            "devbox", "lab", ["devbox:other:w1"]) is False
+        assert service.set_order(
+            "devbox", "lab", ["devbox:lab:w1", "devbox:lab:w1"]) is False
+        assert service.set_order(
+            "devbox", "lab", ["devbox/%1"]) is False
+        assert service.set_order("devbox", "lab", ["devbox:lab:w1", "x"]) is False
+        assert service.set_order(
+            "devbox", "lab",
+            [f"devbox:lab:w{i}" for i in range(501)]) is False
+        assert service.set_order(
+            "bad:host", "lab", ["bad:host:lab:w"]) is False
+        assert service.set_order("devbox", "lab", "not-a-list") is False
+        assert store.load_orders()["devbox:lab"] == saved
+
+        assert service.reset_order("devbox", "lab") is True
+        assert "devbox:lab" not in store.load_orders()
+        assert service.reset_order("devbox:lab", "x") is False
+        assert service.reset_order("devbox", "lab") is True
+    finally:
+        store.close()
+
+
 def test_start_and_stop_threads(tmp_path, monkeypatch):
     config = HubConfig(tmux_local_interval=0.01, tmux_remote_interval=0.01,
                        tmux_hosts=["far"], tmux_history_days=7)

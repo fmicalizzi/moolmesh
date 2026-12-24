@@ -128,6 +128,49 @@ def test_api_sample_fixture_is_current():
     assert (FIXTURES / "api_sample.json").read_text(encoding="utf-8") == before
 
 
+def test_api_document_orders_windows_by_saved_order_and_keeps_index():
+    raw1 = _raw("%1", widx=0, wid="@0", pidx=0)
+    raw1.window_name = "w1"
+    raw2 = _raw("%2", widx=1, wid="@1", pidx=0)
+    raw2.window_name = "w2"
+    raw3 = _raw("%3", widx=2, wid="@2", pidx=0)
+    raw3.window_name = "w3"
+    raw4 = _raw("%4", widx=1, wid="@1", pidx=1)
+    raw4.window_name = "w2"
+    views = [
+        PaneView(raw1, Signals("QUIETO", LIGHT_GREY), attention=_att()),
+        PaneView(raw2, Signals("QUIETO", LIGHT_GREY), attention=_att()),
+        PaneView(raw3, Signals("QUIETO", LIGHT_GREY), attention=_att()),
+        PaneView(raw4, Signals("QUIETO", LIGHT_GREY), attention=_att()),
+    ]
+    orders = {"devbox:lab": ["devbox:lab:w3", "devbox:lab:w1",
+                             "devbox:lab:missing"]}
+    doc = api_document([HostStatus("devbox", True)], views, {}, {}, 100.0,
+                       orders=orders)
+    session = doc["hosts"][0]["sessions"][0]
+    assert session["custom_order"] is True
+    wins = session["windows"]
+    assert [w["name"] for w in wins] == ["w3", "w1", "w2"]
+    assert [w["index"] for w in wins] == [2, 0, 1]
+    assert [w["mute_key"] for w in wins] == [
+        "devbox:lab:w3", "devbox:lab:w1", "devbox:lab:w2"]
+    w2 = wins[2]
+    assert [p["pane_id"] for p in w2["panes"]] == ["%2", "%4"]
+    assert [p["index"] for p in w2["panes"]] == [0, 1]
+
+    plain = api_document([HostStatus("devbox", True)], views, {}, {}, 100.0)
+    session = plain["hosts"][0]["sessions"][0]
+    assert session["custom_order"] is False
+    assert [w["name"] for w in session["windows"]] == ["w1", "w2", "w3"]
+    assert [w["index"] for w in session["windows"]] == [0, 1, 2]
+
+    other = api_document([HostStatus("devbox", True)], views, {}, {}, 100.0,
+                         orders={"other:lab": ["other:lab:w3"]})
+    assert other["hosts"][0]["sessions"][0]["custom_order"] is False
+    assert [w["name"] for w in other["hosts"][0]["sessions"][0]["windows"]] == [
+        "w1", "w2", "w3"]
+
+
 def test_pane_light_comes_from_attention_not_phrase():
     sig = Signals(state="ACTIVO", light="verde", reasons=[], content_hash="new",
                   changed_at=0.0)

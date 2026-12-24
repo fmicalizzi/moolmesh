@@ -447,3 +447,28 @@ def test_seen_and_muted_tables_roundtrip_and_prune(tmp_path):
             reopened.close()
     finally:
         store.close()
+
+
+def test_order_table_roundtrip_update_and_clear(tmp_path):
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        assert store.load_orders() == {}
+        store.save_order("devbox:lab",
+                         ["devbox:lab:w1", "devbox:lab:w2"], 10.0)
+        store.save_order("far:work", ["far:work:api"], 11.0)
+        assert store.load_orders() == {
+            "devbox:lab": ["devbox:lab:w1", "devbox:lab:w2"],
+            "far:work": ["far:work:api"],
+        }
+        store.save_order("devbox:lab", ["devbox:lab:w2"], 20.0)
+        assert store.load_orders()["devbox:lab"] == ["devbox:lab:w2"]
+        store.clear_order("devbox:lab")
+        assert store.load_orders() == {"far:work": ["far:work:api"]}
+        store.clear_order("missing")
+        reopened = TmuxStore(tmp_path / "tmux.db")
+        try:
+            assert reopened.load_orders() == {"far:work": ["far:work:api"]}
+        finally:
+            reopened.close()
+    finally:
+        store.close()

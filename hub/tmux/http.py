@@ -18,7 +18,7 @@ log = get("tmux.http")
 
 _STATIC_DIR = Path(__file__).parent.parent / "dashboard" / "static"
 MAX_WRITE_BODY = 16 * 1024
-WRITE_PATHS = ("/api/tmux/seen", "/api/tmux/mute")
+WRITE_PATHS = ("/api/tmux/seen", "/api/tmux/mute", "/api/tmux/order")
 
 
 def _header(headers, name: str) -> str | None:
@@ -99,6 +99,26 @@ def handle_write(service, path: str, payload: dict) -> tuple[int, dict]:
         if not service.set_muted(key, muted):
             return 400, {"ok": False, "error": "clave inválida"}
         return 200, {"ok": True, "muted": muted}
+    if path == "/api/tmux/order":
+        host = payload.get("host")
+        session = payload.get("session")
+        if (not isinstance(host, str) or not host
+                or not isinstance(session, str) or not session):
+            return 400, {"ok": False, "error": "se espera host y session"}
+        if payload.get("reset") is True:
+            if not service.reset_order(host, session):
+                return 400, {"ok": False, "error": "host o sesión inválidos"}
+            return 200, {"ok": True}
+        if "order" in payload:
+            order = payload.get("order")
+            if not isinstance(order, list) or any(
+                    not isinstance(key, str) for key in order):
+                return 400, {"ok": False,
+                             "error": "order debe ser una lista de strings"}
+            if not service.set_order(host, session, order):
+                return 400, {"ok": False, "error": "orden inválido"}
+            return 200, {"ok": True}
+        return 400, {"ok": False, "error": "se espera order o reset"}
     return 404, {"ok": False, "error": "no encontrado"}
 
 

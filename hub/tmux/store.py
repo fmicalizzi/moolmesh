@@ -100,6 +100,11 @@ CREATE TABLE IF NOT EXISTS tmux_muted (
     key TEXT PRIMARY KEY,
     muted_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tmux_order (
+    scope TEXT PRIMARY KEY,
+    keys TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
 """
 
 
@@ -501,6 +506,39 @@ class TmuxStore:
         with self._lock:
             rows = self._conn.execute("SELECT key FROM tmux_muted").fetchall()
         return {str(row["key"]) for row in rows}
+
+    def save_order(self, scope: str, keys: list[str], now: float) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO tmux_order (scope, keys, updated_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(scope) DO UPDATE SET
+                       keys = excluded.keys,
+                       updated_at = excluded.updated_at""",
+                (str(scope), json.dumps(list(keys), ensure_ascii=False),
+                 float(now)))
+            self._conn.commit()
+
+    def clear_order(self, scope: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM tmux_order WHERE scope = ?", (str(scope),))
+            self._conn.commit()
+
+    def load_orders(self) -> dict[str, list[str]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT scope, keys FROM tmux_order").fetchall()
+        orders: dict[str, list[str]] = {}
+        for row in rows:
+            try:
+                data = json.loads(row["keys"])
+            except (TypeError, ValueError) as exc:
+                log.debug("tmux_order inválido para %s: %s", row["scope"], exc)
+                continue
+            if isinstance(data, list):
+                orders[str(row["scope"])] = [str(item) for item in data]
+        return orders
 
     def prune(self, days: int, now: float) -> int:
         cutoff = float(now) - float(days) * 86400

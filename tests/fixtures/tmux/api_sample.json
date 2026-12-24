@@ -39,6 +39,7 @@
    "sessions": [
     {
      "name": "lab",
+     "custom_order": false,
      "windows": [
       {
        "index": 1,
