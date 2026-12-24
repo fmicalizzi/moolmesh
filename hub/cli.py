@@ -981,6 +981,33 @@ def cmd_tmux_serve(args: argparse.Namespace) -> None:
     serve(args.host, args.port, load_config())
 
 
+def cmd_tmux_demo(args: argparse.Namespace) -> None:
+    """``mool tmux demo``: disposable fake tmux session, or ``--stop``."""
+    import shutil
+
+    from hub.tmux.demo import (DEMO_SESSION, DemoError, create_demo,
+                               demo_instructions, stop_demo)
+
+    if shutil.which("tmux") is None:
+        print("tmux no está instalado; instalalo para usar `mool tmux demo`.",
+              file=sys.stderr)
+        raise SystemExit(1)
+    try:
+        if getattr(args, "stop", False):
+            if stop_demo():
+                print(f"Demo detenida: sesión tmux '{DEMO_SESSION}' borrada.")
+            else:
+                print(f"No se pudo detener la demo: no hay sesión "
+                      f"'{DEMO_SESSION}' en marcha.", file=sys.stderr)
+                raise SystemExit(1)
+            return
+        create_demo()
+    except DemoError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1)
+    print(demo_instructions())
+
+
 def cmd_report(args: argparse.Namespace) -> None:
     from datetime import date
     from pathlib import Path
@@ -2456,6 +2483,10 @@ def main() -> None:
                             help="Server host (default: 127.0.0.1)")
     tmux_serve.add_argument("--port", type=int, default=5201,
                             help="Server port (default: 5201)")
+    tmux_demo = tmux_sub.add_parser(
+        "demo", help="Create or remove a disposable fake tmux session")
+    tmux_demo.add_argument("--stop", action="store_true",
+                           help="Kill the mool-demo session")
 
     # doctor
     subparsers.add_parser("doctor", help="Run system diagnostics")
@@ -2523,6 +2554,8 @@ def main() -> None:
                 cmd_tmux_status(args)
             elif getattr(args, "tmux_command", None) == "serve":
                 cmd_tmux_serve(args)
+            elif getattr(args, "tmux_command", None) == "demo":
+                cmd_tmux_demo(args)
             else:
                 tmux_parser.print_help()
         case "doctor":
