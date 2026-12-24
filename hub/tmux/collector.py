@@ -21,8 +21,11 @@ LIST_FORMAT = "\t".join("#{%s}" % name for name in [
     "session_name", "window_index", "window_name", "window_id", "pane_id",
     "pane_index", "pane_top", "pane_left", "pane_pid", "pane_current_command",
     "pane_current_path", "pane_active", "pane_dead", "window_activity",
-    "pane_width", "pane_height", "pane_title",
+    "pane_width", "pane_height", "window_active", "session_attached",
+    "pane_title",
 ])
+_CLIENTS_FORMAT = "#{client_session}\t#{client_activity}"
+_CLIENTS_MARKER = "@@MOOL-CLIENTS@@"
 
 _CAPTURES_MARKER = "@@MOOL-CAPTURES@@"
 _PANE_MARKER_PREFIX = "@@MOOL-PANE "
@@ -51,6 +54,22 @@ def _int_or_zero(value: str) -> int:
         return int((value or "").strip())
     except (TypeError, ValueError):
         return 0
+
+
+def parse_client_activity(text: str) -> dict[str, int]:
+    """Parse ``tmux list-clients -F '#{client_session}<TAB>#{client_activity}'``."""
+    out: dict[str, int] = {}
+    for line in (text or "").splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) != 2:
+            continue
+        session = parts[0].strip()
+        if not session:
+            continue
+        value = _int_or_zero(parts[1])
+        if value > out.get(session, 0):
+            out[session] = value
+    return out
 
 
 def parse_ps(text: str) -> list[tuple[int, int, str, str]]:
@@ -157,24 +176,32 @@ def parse_list_panes(text: str, host: str) -> list[PaneRaw]:
     """Parse ``tmux list-panes -a -F LIST_FORMAT`` output into raw rows.
 
     A malformed line is skipped with a warning; the remaining rows survive.
-    The title is the last field and split with ``maxsplit=16`` because it may
-    contain tabs.  Rows in the older 15-field format (without ``pane_top`` and
-    ``pane_left``) are accepted with both positions set to 0.
+    The title is the last field and split with ``maxsplit=18`` because it may
+    contain tabs.  Rows in the older 17-field format (without
+    ``window_active``/``session_attached``) and the 15-field format (without
+    positions either) are accepted with the missing values as 0/False.
     """
     panes: list[PaneRaw] = []
     for line in (text or "").splitlines():
         if not line.strip():
             continue
-        parts = line.split("\t", 16)
-        if len(parts) == 17:
+        parts = line.split("\t", 18)
+        if len(parts) == 19:
+            (session, window_index, window_name, window_id, pane_id,
+             pane_index, pane_top, pane_left, pane_pid, command, path,
+             active, dead, activity, width, height, win_active,
+             sess_attached, title) = parts
+        elif len(parts) == 17:
             (session, window_index, window_name, window_id, pane_id,
              pane_index, pane_top, pane_left, pane_pid, command, path,
              active, dead, activity, width, height, title) = parts
+            win_active, sess_attached = "0", "0"
         elif len(parts) == 15:
             (session, window_index, window_name, window_id, pane_id,
              pane_index, pane_pid, command, path, active, dead, activity,
              width, height, title) = parts
             pane_top = pane_left = "0"
+            win_active, sess_attached = "0", "0"
         else:
             log.warning("list-panes: línea con %d campos, se salta", len(parts))
             continue
@@ -199,6 +226,8 @@ def parse_list_panes(text: str, host: str) -> list[PaneRaw]:
                 width=int(width or "0"),
                 height=int(height or "0"),
                 content="",
+                window_active=bool(_int_or_zero(win_active)),
+                session_attached=_int_or_zero(sess_attached),
             ))
         except ValueError:
             log.warning("list-panes: línea mal formada (%s), se salta", pane_id)
@@ -236,6 +265,9 @@ def collect_local(host: str, lines: int = 300,
         if rows:
             for pane in panes:
                 pane.procs = descendant_procs(rows, pane.pid)
+        clients = _local_clients(runner)
+        for pane in panes:
+            pane.client_activity = clients.get(pane.session, 0)
     for pane in panes:
         try:
             cap = runner(capture_args(pane.pane_id, lines), capture_output=True,
@@ -248,6 +280,18 @@ def collect_local(host: str, lines: int = 300,
         except (OSError, subprocess.TimeoutExpired) as exc:
             log.warning("capture-pane local falló en %s: %s", pane.pane_id, exc)
     return HostStatus(host, True, "ok", scanned_at=now), panes
+
+
+def _local_clients(runner) -> dict[str, int]:
+    try:
+        result = runner(["tmux", "list-clients", "-F", _CLIENTS_FORMAT],
+                        capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.warning("list-clients local falló: %s", exc)
+        return {}
+    if result.returncode != 0:
+        return {}
+    return parse_client_activity(result.stdout or "")
 
 
 def _local_ps(runner) -> list[tuple[int, int, str, str]]:
@@ -274,7 +318,9 @@ def remote_script(lines: int) -> str:
         f"tmux capture-pane -p -J -e -t \"$pane\" -S -{int(lines)}; "
         "done; "
         f"printf '%s\\n' '{_PROCS_MARKER}'; "
-        "ps -eo pid=,ppid=,comm=,args="
+        f"ps -eo pid=,ppid=,comm=,args=; printf '%s\\n' '{_CLIENTS_MARKER}'; "
+        "tmux list-clients -F '#{client_session}\t#{client_activity}' "
+        "2>/dev/null || true"
     )
 
 
@@ -291,28 +337,35 @@ def parse_remote_output(text: str, host: str) -> list[PaneRaw]:
     idx += 1
     current: str | None = None
     in_procs = False
+    in_clients = False
     procs_lines: list[str] = []
+    clients_lines: list[str] = []
     while idx < len(lines):
         line = lines[idx]
         if line == _PROCS_MARKER:
-            in_procs = True
-            current = None
+            in_procs, in_clients, current = True, False, None
+        elif line == _CLIENTS_MARKER:
+            in_procs, in_clients, current = False, True, None
         elif line.startswith(_PANE_MARKER_PREFIX) and line.endswith("@@"):
-            in_procs = False
+            in_procs = in_clients = False
             current = line[len(_PANE_MARKER_PREFIX):-2]
             captures.setdefault(current, [])
         elif in_procs:
             procs_lines.append(line)
+        elif in_clients:
+            clients_lines.append(line)
         elif current is not None:
             captures[current].append(line)
         idx += 1
     ps_rows = parse_ps("\n".join(procs_lines))
+    clients = parse_client_activity("\n".join(clients_lines))
     for pane in panes:
         chunk = captures.get(pane.pane_id)
         if chunk is not None:
             pane.content = screen.normalize("\n".join(chunk))
         if ps_rows:
             pane.procs = descendant_procs(ps_rows, pane.pid)
+        pane.client_activity = clients.get(pane.session, 0)
     return panes
 
 

@@ -224,7 +224,7 @@ def test_private_phrase_skips_llm(tmp_path, monkeypatch):
         assert fake_context.build_calls == []
         saved = store.load_phrases()["devbox/%1"]
         assert saved.text == (
-            "claude quieto hace 133 min (contenido oculto por privacidad)")
+            "claude quieto hace 1 min (contenido oculto por privacidad)")
         assert saved.light is None
         assert saved.generated_at == 9000.0
         assert saved.content_hash == hashlib.sha1(
@@ -445,7 +445,7 @@ def test_private_phrase_three_forms_with_fake_clock(tmp_path, monkeypatch):
         assert phrases["devbox/%1"].text == (
             "Claude trabajando hace 5 min (contenido oculto por privacidad)")
         assert phrases["devbox/%2"].text == (
-            "bash quieto hace 5 min (contenido oculto por privacidad)")
+            "bash quieto hace 1 min (contenido oculto por privacidad)")
 
         collector.local = [
             _raw("%1", path="/home/u/acme/secret", content="listo"),
@@ -505,7 +505,7 @@ def test_private_phrase_appends_session_counts_from_events_db(tmp_path,
         service.refresh_phrases()
         saved = store.load_phrases()["devbox/%1"]
         assert saved.text == (
-            "Claude quieto hace 66 min (contenido oculto por privacidad)"
+            "Claude quieto hace 1 min (contenido oculto por privacidad)"
             " · 4 mensajes, 2 herramientas")
         assert "listo" not in saved.text
     finally:

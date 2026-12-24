@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from hub.tmux.collector import (LIST_FORMAT, capture_args, collect_local,
+from hub.tmux.collector import (LIST_FORMAT, capture_args,
+                                parse_client_activity, collect_local,
                                 collect_remote, descendant_procs, parse_list_panes,
                                 parse_ps, parse_remote_output, remote_script)
 
@@ -28,22 +29,26 @@ class FakeRunner:
 
 def _row(session="lab", widx=0, wname="work", wid="@1", pid="%1", pidx=0,
          ppid=100, cmd="bash", path="/tmp/acme", active=1, dead=0,
-         activity=1000, width=80, height=24, title="title", top=0, left=0):
+         activity=1000, width=80, height=24, title="title", top=0, left=0,
+         wactive=0, attached=0):
     return "\t".join(str(x) for x in (
         session, widx, wname, wid, pid, pidx, top, left, ppid, cmd, path,
-        active, dead, activity, width, height, title))
+        active, dead, activity, width, height, wactive, attached, title))
 
 
 def test_list_format_order_and_title_last():
     fields = LIST_FORMAT.split("\t")
     assert fields[0] == "#{session_name}" and fields[-1] == "#{pane_title}"
-    assert fields[4] == "#{pane_id}" and len(fields) == 17
+    assert fields[4] == "#{pane_id}" and len(fields) == 19
     assert fields[6] == "#{pane_top}" and fields[7] == "#{pane_left}"
+    assert fields[16] == "#{window_active}"
+    assert fields[17] == "#{session_attached}"
     assert all(f.startswith("#{") and f.endswith("}") for f in fields)
 
 
 def test_parse_list_panes_keeps_tab_in_title_and_skips_broken_line():
-    good = _row(pid="%7", title="one\ttwo\tthree", top=20, left=80)
+    good = _row(pid="%7", title="one\ttwo\tthree", top=20, left=80,
+                wactive=1, attached=2)
     broken = "\t".join(["lab", "not-int", "w", "@1", "%8", "0", "1", "bash",
                         "/tmp", "1", "0", "1", "80", "24", "t"])
     panes = parse_list_panes("\n".join([good, "", broken]) + "\n", "devbox")
@@ -52,17 +57,29 @@ def test_parse_list_panes_keeps_tab_in_title_and_skips_broken_line():
     assert raw.host == "devbox"
     assert raw.pane_id == "%7" and raw.title == "one\ttwo\tthree"
     assert raw.pane_top == 20 and raw.pane_left == 80
+    assert raw.window_active is True and raw.session_attached == 2
     assert raw.active is True and raw.dead is False
     assert raw.window_activity == 1000 and raw.content == ""
 
 
-def test_parse_list_panes_without_positions_defaults_to_zero():
-    legacy = "\t".join(["lab", "0", "work", "@1", "%1", "0", "100", "bash",
+def test_parse_list_panes_old_formats_default_new_fields():
+    previous = "\t".join(["lab", "0", "work", "@1", "%1", "0", "10", "20",
+                          "100", "bash", "/tmp/acme", "1", "0", "1000",
+                          "80", "24", "title"])
+    legacy = "\t".join(["lab", "0", "work", "@1", "%2", "0", "100", "bash",
                         "/tmp/acme", "1", "0", "1000", "80", "24", "title"])
-    bad = _row(pid="%2", top="abc", left="")
-    panes = parse_list_panes("\n".join([legacy, bad]), "devbox")
-    assert [p.pane_id for p in panes] == ["%1", "%2"]
-    assert [(p.pane_top, p.pane_left) for p in panes] == [(0, 0), (0, 0)]
+    bad = _row(pid="%3", top="abc", left="", wactive="x", attached="y")
+    panes = parse_list_panes("\n".join([previous, legacy, bad]), "devbox")
+    assert [p.pane_id for p in panes] == ["%1", "%2", "%3"]
+    assert [(p.pane_top, p.pane_left) for p in panes] == [(10, 20), (0, 0), (0, 0)]
+    assert [(p.window_active, p.session_attached) for p in panes] == [
+        (False, 0), (False, 0), (False, 0)]
+
+
+def test_parse_client_activity_takes_max_per_session():
+    text = "lab\t500\nother\t20\nlab\t900\n\nbad\tzzz\n\nplain\n"
+    assert parse_client_activity(text) == {"lab": 900, "other": 20}
+    assert parse_client_activity("") == {}
 
 
 def test_capture_args_exact():
@@ -79,6 +96,7 @@ def test_collect_local_ok_and_failed_capture_keeps_going():
         _res(out=_row(pid="%1") + "\n" + _row(pid="%2") + "\n"),
         _res(out=_ps("200 100 bash /bin/bash",
                      "201 200 opencode opencode --model x")),
+        _res(out="lab\t700\nlab\t900\n"),
         _res(out="screen one"),
         _res(rc=1, err="capture failed"),
     ])
@@ -86,8 +104,11 @@ def test_collect_local_ok_and_failed_capture_keeps_going():
     assert status.status == "ok" and status.local is True and status.scanned_at > 0
     assert [p.content for p in panes] == ["screen one", ""]
     assert panes[0].procs == ["bash", "opencode"]
+    assert panes[0].client_activity == 900 and panes[1].client_activity == 900
     assert runner.calls[1][0] == ["ps", "-eo", "pid=,ppid=,comm=,args="]
-    assert runner.calls[2][0] == ["tmux", "capture-pane", "-p", "-J", "-e",
+    assert runner.calls[2][0] == ["tmux", "list-clients", "-F",
+                                  "#{client_session}\t#{client_activity}"]
+    assert runner.calls[3][0] == ["tmux", "capture-pane", "-p", "-J", "-e",
                                   "-t", "%1", "-S", "-50"]
     assert runner.calls[0][1] == {"capture_output": True, "text": True, "timeout": 10}
 
@@ -113,6 +134,8 @@ def test_remote_script_is_read_only_and_parses_back():
         assert forbidden not in script
     assert "@@MOOL-PROCS@@" in script
     assert "ps -eo pid=,ppid=,comm=,args=" in script
+    assert "@@MOOL-CLIENTS@@" in script and "list-clients" in script
+    assert "client_session}\t#{client_activity}" in script
     output = "\n".join([_row(pid="%1", title="a\tb"),
                         _row(pid="%2", ppid=101),
                         "@@MOOL-CAPTURES@@",
@@ -121,7 +144,9 @@ def test_remote_script_is_read_only_and_parses_back():
                         "@@MOOL-PROCS@@",
                         "200 100 bash /bin/bash",
                         "201 200 python3 /usr/local/bin/worker-status.py --x",
-                        "300 101 node /app/monitor.sh"])
+                        "300 101 node /app/monitor.sh",
+                        "@@MOOL-CLIENTS@@",
+                        "lab\t1700000000\nother\t10"])
     panes = parse_remote_output(output, "far")
     assert [p.pane_id for p in panes] == ["%1", "%2"]
     assert panes[0].content == "line1\nline2"
@@ -129,11 +154,14 @@ def test_remote_script_is_read_only_and_parses_back():
     assert panes[0].title == "a\tb"
     assert panes[0].procs == ["bash", "python3", "worker-status.py"]
     assert panes[1].procs == ["node", "monitor.sh"]
+    assert panes[0].client_activity == 1700000000
+    assert panes[1].client_activity == 1700000000
 
 
 def test_collect_local_normalizes_colours_and_grey_suggestion():
     runner = FakeRunner([
         _res(out=_row(pid="%1") + "\n"),
+        _res(out=""),
         _res(out=""),
         _res(out="\x1b[32m❯\x1b[0m \x1b[2msuggested\x1b[0m\n\x1b[1mready\x1b[0m"),
     ])

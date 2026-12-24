@@ -6,7 +6,7 @@ from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY, LIGHT_RED,
                             STATE_ACTIVE, STATE_DEAD, STATE_ERROR, STATE_IDLE,
                             STATE_STUCK, STATE_WAITING, AgentLink, PaneRaw)
 from hub.tmux.signals import (AGENT_COMMANDS, SHELLS, SignalTracker, bottom,
-                              is_private, load_denylist)
+                              fingerprint, is_private, load_denylist)
 
 
 class Clock:
@@ -63,7 +63,7 @@ def test_active_and_stuck_after_600_seconds():
     first = tracker.update([_raw(content=content)])["devbox/%1"]
     assert first.state == STATE_ACTIVE and first.light == LIGHT_GREEN
     assert "trabajando" in first.reasons
-    assert first.changed_at == 1000
+    assert first.changed_at == 0.0
 
     clock.now = 1599
     still = tracker.update([_raw(content=content)])["devbox/%1"]
@@ -121,13 +121,13 @@ def test_quiet_non_shell_command_green_then_amber_on_silence():
     assert "sin salida hace 10 min" in sig.reasons
 
 
-def test_quiet_shell_is_grey_and_initial_changed_at_uses_window_activity():
+def test_quiet_shell_is_grey_and_first_view_changed_at_is_unknown():
     clock = Clock(2000)
     tracker = SignalTracker(clock=clock)
     sig = tracker.update([_raw(command="bash", content="$ ", activity=1500)])["devbox/%1"]
     assert sig.state == STATE_IDLE and sig.light == LIGHT_GREY
-    assert sig.changed_at == 1500
-    assert sig.content_hash == hashlib.sha1(b"$ ").hexdigest()
+    assert sig.changed_at == 0.0
+    assert sig.content_hash == fingerprint("$ ") == hashlib.sha1(b"$ ").hexdigest()
 
 
 def test_hash_change_resets_changed_at_and_forgets_gone_panes():
@@ -144,7 +144,7 @@ def test_hash_change_resets_changed_at_and_forgets_gone_panes():
     tracker.update([])
     clock.now = 5000
     back = tracker.update([_raw(content="b", activity=4000)])["devbox/%1"]
-    assert back.changed_at == 4000
+    assert back.changed_at == 0.0
 
 
 def test_project_name_privacy_and_masking():
@@ -178,3 +178,24 @@ def test_agents_are_attached_by_pane_id():
     out = tracker.update([_raw(pid="%5"), _raw(pid="%6")], {"%5": link})
     assert out["devbox/%5"].agent == link
     assert out["devbox/%6"].agent is None
+
+
+def test_fingerprint_ignores_spinners_clocks_counters_and_percentages():
+    base = "✻ Working on tests\n12:34 loading 37%\n7m 47s elapsed\n1.2k tokens\n↓ 3.4k"
+    variants = [
+        "✶ Working on tests\n12:35 loading 38%\n7m 48s elapsed\n1.3k tokens\n↓ 3.5k",
+        "⠋ Working on tests\n12:34:56 loading 41%\n1h 2m elapsed\n12345 tokens\n↓ 4.1k",
+        "· Working on tests\n09:05 loading 9%\n(12s) elapsed\n1.2k tokens\n↓ 3.4k",
+    ]
+    for variant in variants:
+        assert fingerprint(base) == fingerprint(variant)
+    assert fingerprint(base) != fingerprint("Working on tests different")
+
+
+def test_fingerprint_spinner_only_as_first_symbol_and_duration_variants():
+    assert fingerprint("Línea normal · con punto") == fingerprint(
+        "Línea normal · con punto")
+    assert fingerprint("· estado") == fingerprint("✻ estado")
+    assert fingerprint("estado · al medio") != fingerprint("estado ✻ al medio")
+    assert fingerprint("terminó en 45s") == fingerprint("terminó en (12s)")
+    assert fingerprint("progreso 100% listo") != fingerprint("progreso listo")

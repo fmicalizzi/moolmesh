@@ -27,6 +27,35 @@ _ERROR_RE = re.compile(
     r"Traceback \(most recent call last\)|^\s*\w*Error:|^error[:\[]|FAILED|"
     r"command not found|Segmentation fault")
 
+_SPINNERS = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✻✶✳✢·*◐◓◑◒|/\\-"
+_SPINNER_LINE_RE = re.compile(r"(?m)^([ \t]*)[%s]" % re.escape(_SPINNERS))
+_CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
+_TOKENS_RE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*[kKmM]?\s*tokens?\b", re.IGNORECASE)
+_ARROW_COUNTER_RE = re.compile(r"↓\s*\d+(?:\.\d+)?\s*[kKmM]?")
+_DURATION_RE = re.compile(
+    r"\(?\b\d+(?:\.\d+)?\s*(?:h|m|s)\b"
+    r"(?:\s+\d+(?:\.\d+)?\s*(?:h|m|s)\b)*\)?",
+    re.IGNORECASE)
+_PERCENT_RE = re.compile(r"\b\d+(?:\.\d+)?\s*%")
+
+
+def _normalized_screen(text: str) -> str:
+    out = text or ""
+    out = _SPINNER_LINE_RE.sub(r"\1", out)
+    out = _CLOCK_RE.sub("<time>", out)
+    out = _TOKENS_RE.sub("<tokens>", out)
+    out = _ARROW_COUNTER_RE.sub("<tokens>", out)
+    out = _DURATION_RE.sub("<dur>", out)
+    out = _PERCENT_RE.sub("<pct>", out)
+    return out
+
+
+def fingerprint(text: str) -> str:
+    """sha1 of a pane screen after dropping spinners, clocks and counters."""
+    normalized = _normalized_screen(text)
+    return hashlib.sha1(normalized.encode("utf-8", "replace")).hexdigest()
+
 
 def bottom(text: str, n: int = 15) -> list[str]:
     """The last ``n`` non-empty lines of ``text``."""
@@ -79,30 +108,38 @@ class SignalTracker:
         self.local_hosts = set(local_hosts) if local_hosts is not None else None
         self.clock = clock
         self._seen: dict[str, tuple[str, float]] = {}
+        self._first_seen: dict[str, float] = {}
 
     def update(self, raws: list[PaneRaw],
                agents: dict[str, AgentLink] | None = None) -> dict[str, Signals]:
         now = self.clock()
         out: dict[str, Signals] = {}
         seen: dict[str, tuple[str, float]] = {}
+        first_seen: dict[str, float] = {}
         for raw in raws:
             key = raw.key
-            digest = hashlib.sha1(
-                (raw.content or "").encode("utf-8", "replace")).hexdigest()
+            digest = fingerprint(raw.content or "")
             prev = self._seen.get(key)
             if prev is None:
-                changed_at = float(raw.window_activity or now)
+                changed_at = 0.0
+                since = now
             elif prev[0] != digest:
                 changed_at = now
+                since = now
             else:
                 changed_at = prev[1]
+                since = self._first_seen.get(key, now)
             seen[key] = (digest, changed_at)
-            out[key] = self._evaluate(raw, digest, changed_at, now, agents)
+            first_seen[key] = since
+            out[key] = self._evaluate(raw, digest, changed_at, since, now,
+                                      agents)
         self._seen = seen
+        self._first_seen = first_seen
         return out
 
     def _evaluate(self, raw: PaneRaw, digest: str, changed_at: float,
-                  now: float, agents: dict[str, AgentLink] | None) -> Signals:
+                  since: float, now: float,
+                  agents: dict[str, AgentLink] | None) -> Signals:
         text = raw.content or ""
         tail = bottom(text)
         command = (raw.command or "").strip()
@@ -121,20 +158,20 @@ class SignalTracker:
             state, light = STATE_ERROR, LIGHT_RED
             reasons.append("error al final")
         elif any(_ACTIVE_RE.search(line) for line in tail):
-            if now - changed_at >= self.stuck_after:
+            if now - since >= self.stuck_after:
                 state, light = STATE_STUCK, LIGHT_RED
-                reasons.append(f"sin cambios hace {_minutes(now, changed_at)} min")
+                reasons.append(f"sin cambios hace {_minutes(now, since)} min")
             else:
                 state, light = STATE_ACTIVE, LIGHT_GREEN
                 reasons.append("trabajando")
         elif command in AGENT_COMMANDS:
-            if now - changed_at < self.idle_agent_after:
+            if now - since < self.idle_agent_after:
                 state, light = STATE_IDLE, LIGHT_AMBER
                 reasons.append("terminó, espera instrucción")
         elif command not in SHELLS:
-            if now - changed_at >= self.silent_after:
+            if now - since >= self.silent_after:
                 state, light = STATE_IDLE, LIGHT_AMBER
-                reasons.append(f"sin salida hace {_minutes(now, changed_at)} min")
+                reasons.append(f"sin salida hace {_minutes(now, since)} min")
             else:
                 state, light = STATE_IDLE, LIGHT_GREEN
                 reasons.append("trabajando")
