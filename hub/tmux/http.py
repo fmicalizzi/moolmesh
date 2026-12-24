@@ -174,6 +174,18 @@ def activity_payload(service, query: str = "", now: float | None = None) -> dict
     since = parse_since(query)
     before = parse_before(query)
     limit = parse_limit(query)
+    qs = parse_qs(query or "")
+    attention_flag = ((qs.get("attention") or [""])[0].strip().lower()
+                      in ("1", "true", "yes", "on"))
+
+    def _csv(name: str) -> list[str]:
+        raw = (qs.get(name) or [""])[0]
+        return [part.strip() for part in raw.split(",") if part.strip()]
+
+    hide_cats = _csv("hide_cats")
+    hide_labels = _csv("hide_labels")
+    only_label = (qs.get("only_label") or [""])[0].strip() or None
+    kinds = _csv("kinds") or None
     rows: list[tuple[float, str, str, str]] = []
     feed_rows: list = []
     views = []
@@ -191,7 +203,9 @@ def activity_payload(service, query: str = "", now: float | None = None) -> dict
     return activity_document(
         rows, views, moment, since=since, muted=muted,
         hide_project_names=hide, feed_rows=feed_rows, before=before,
-        limit=limit, feed_hours=feed_hours, history_days=history_days)
+        limit=limit, feed_hours=feed_hours, history_days=history_days,
+        attention=attention_flag, hide_cats=hide_cats,
+        hide_labels=hide_labels, only_label=only_label, kinds=kinds)
 
 
 def _handler_for(service: TmuxService):

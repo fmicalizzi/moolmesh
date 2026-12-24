@@ -566,6 +566,26 @@ class TmuxStore:
     def save_feed_event(self, *args, **kwargs) -> None:
         return self.add_feed_event(*args, **kwargs)
 
+    def save_indication_event(self, pane_key: str, ts: float, text: str,
+                              window_key: str, category: str, tmux_id: str,
+                              collapse_window: float = 10.0) -> None:
+        """Insert an indication, replacing one from the last 10 seconds."""
+        threshold = float(ts) - float(collapse_window)
+        with self._lock:
+            self._conn.execute(
+                """DELETE FROM tmux_feed
+                   WHERE pane_key = ? AND kind = 'indicacion' AND ts >= ?""",
+                (str(pane_key), threshold))
+            self._conn.execute(
+                """INSERT INTO tmux_feed
+                       (ts, pane_key, kind, text, window_key, category,
+                        tmux_id)
+                   VALUES (?, ?, 'indicacion', ?, ?, ?, ?)""",
+                (float(ts), str(pane_key), redact(str(text or "")),
+                 str(window_key or ""), str(category or ""),
+                 str(tmux_id or "")))
+            self._conn.commit()
+
     def load_feed(self, since: float | None = None,
                   before: float | None = None,
                   limit: int | None = None) -> list[dict]:

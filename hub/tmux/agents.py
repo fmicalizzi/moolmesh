@@ -464,3 +464,73 @@ def session_counts(session_id: str, db_path: Path) -> tuple[int, int]:
     if not row:
         return (0, 0)
     return (int(row[0] or 0), int(row[1] or 0))
+
+
+def _epoch_any(value) -> float | None:
+    ts = _epoch(value)
+    if ts is not None:
+        return ts
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def user_messages_since(session_ids, db_path: Path | str,
+                        since: float) -> list[dict]:
+    """Read-only grouped query: ``event_type='user'`` rows after ``since``.
+
+    Returns every raw user event (the caller filters human text and advances
+    its per-session cursor). One query for all sessions.
+    """
+    ids = sorted({str(sid) for sid in session_ids or () if sid})
+    if not ids:
+        return []
+    db = Path(db_path)
+    if not db.exists():
+        return []
+    cutoff = datetime.fromtimestamp(
+        max(0.0, float(since) - 1.0), tz=timezone.utc
+    ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    conn = None
+    rows: list[tuple] = []
+    marks = ",".join("?" for _ in ids)
+    try:
+        conn = connect_ro(db)
+        rows = conn.execute(
+            f"""SELECT e.id, e.session_id, e.timestamp, e.summary,
+                       e.tool_name, e.created_at, ec.full_text
+                FROM events e
+                LEFT JOIN event_content ec ON ec.event_id = e.id
+                WHERE e.event_type = 'user'
+                  AND e.session_id IN ({marks})
+                  AND e.timestamp > ?
+                ORDER BY e.timestamp, e.id""",
+            (*ids, cutoff),
+        ).fetchall()
+    except (sqlite3.Error, OSError) as exc:
+        log.debug("no pude leer mensajes de usuario de %s: %s", db, exc)
+        return []
+    finally:
+        if conn is not None:
+            conn.close()
+    out: list[dict] = []
+    for row in rows:
+        ts = _epoch_any(row[2])
+        if ts is None:
+            ts = _epoch_any(row[5])
+        if ts is None:
+            continue
+        out.append({
+            "id": int(row[0]) if row[0] is not None else 0,
+            "session_id": str(row[1] or ""),
+            "ts": ts,
+            "timestamp": str(row[2] or ""),
+            "summary": str(row[3] or ""),
+            "tool_name": str(row[4] or ""),
+            "full_text": str(row[6] or ""),
+        })
+    return out
+
+
+new_user_messages = user_messages_since

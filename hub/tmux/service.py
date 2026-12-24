@@ -10,7 +10,7 @@ from pathlib import Path
 from hub.log import get
 from hub.tmux.agents import (last_event_times, last_messages,
                              load_claude_sessions, map_other_agents,
-                             session_counts)
+                             session_counts, user_messages_since)
 from hub.tmux.category import categorize
 from hub.tmux.model import (CAT_OTHER, CAT_SHELL_IDLE, CATEGORIES, LIGHT_GREY,
                             LIGHT_RED, STATE_ACTIVE, PaneRaw, PaneView, Phrase,
@@ -26,6 +26,11 @@ RETRY_AFTER = 60.0
 # Minimum seconds between two phrase feed events for the same pane.
 PHRASE_FEED_MIN_INTERVAL = 150.0
 TYPING_FEED_TEXT = "tú escribiendo"
+INDICATION_COLLAPSE_WINDOW = 10.0
+INDICATION_TYPING_WINDOW = 30.0
+INDICATION_FALLBACK_SWEEPS = 2
+INDICATION_MATCH_WINDOW = 20.0
+INDICATION_TEXT_MAX = 80
 _HOUR_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
 # Cache TTLs for the likely agent mapping and the sessions' newest event.
 PROBABLE_TTL = 60.0
@@ -213,7 +218,7 @@ class TmuxService:
         att_mod = _attention_module()
         self._attention_tracker = att_mod.AttentionTracker(
             att_mod.Params.for_sweep(getattr(config, "tmux_local_interval", 5.0)))
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._raws: dict[str, PaneRaw] = {}
         self._signals: dict[str, Signals] = {}
         self._attention: dict[str, object] = {}
@@ -236,6 +241,10 @@ class TmuxService:
         if load_phrase_times is not None:
             self._feed_phrase_at = dict(load_phrase_times() or {})
         self._typing_prev: dict[str, bool] = {}
+        self._user_msg_cursor: dict[str, float] = {}
+        self._db_msg_times: dict[str, list[float]] = {}
+        self._input_sent: dict[str, float] = {}
+        self._fallback_pending: dict[str, dict] = {}
         self._llm_categories: dict[str, tuple[str, str]] = {}
         for key, phrase in self._phrases.items():
             category = getattr(phrase, "llm_category", "")
@@ -265,6 +274,7 @@ class TmuxService:
 
     def _apply_sweep(self, host, status, panes, agents) -> None:
         now = self._clock()
+        muted = self.muted_keys()
         with self._lock:
             if agents is not None:
                 self._agents = dict(agents)
@@ -300,6 +310,8 @@ class TmuxService:
             auto_seen = self._update_attention_locked(remaining, signals, now)
             typing_events = self._collect_typing_events_locked(
                 remaining, signals, now)
+            indication_events = self._collect_indication_events_locked(
+                remaining, signals, now, muted)
             self._signals = signals
             self._track_active(signals, now)
             self._hosts[host] = status
@@ -307,13 +319,196 @@ class TmuxService:
                           if pane.key in signals]
         for key, finished_at in auto_seen.items():
             self.store.mark_seen(key, finished_at, "tmux", now)
-        muted = self.muted_keys()
         add_feed = getattr(self.store, "add_feed_event", None)
         if add_feed is not None:
             for event in typing_events:
                 if event[4] not in muted:
                     add_feed(*event)
+        save_indication = getattr(self.store, "save_indication_event", None)
+        for event in indication_events:
+            ts, key, _kind, text, window_key, category, tmux_id = event
+            if window_key in muted:
+                continue
+            if save_indication is not None:
+                save_indication(key, ts, text, window_key, category, tmux_id,
+                                collapse_window=INDICATION_COLLAPSE_WINDOW)
+            elif add_feed is not None:
+                add_feed(ts, key, "indicacion", text, window_key, category,
+                         tmux_id)
         self.store.save_sweep([status], host_panes, now)
+
+    def _indication_text(self, raw: PaneRaw, sig: Signals, origin: str,
+                         message_text: str | None) -> str:
+        prefix = f"📨 recibió indicación ({origin})"
+        if message_text is None or sig.private:
+            return prefix
+        one_line = " ".join(str(message_text).split())
+        if not one_line:
+            return prefix
+        masked = self._phrase_feed_text(raw, one_line)
+        snippet = masked[:INDICATION_TEXT_MAX]
+        if not snippet:
+            return prefix
+        return f"{prefix}: {snippet}"
+
+    def _indication_origin(self, att, target_ts: float) -> str:
+        last_typing = getattr(att, "last_typing_at", None) if att is not None else None
+        if last_typing is not None:
+            try:
+                if abs(float(target_ts) - float(last_typing)) <= INDICATION_TYPING_WINDOW:
+                    return "tuya"
+            except (TypeError, ValueError):
+                pass
+        return "automática"
+
+    @staticmethod
+    def _human_user_text(row: dict) -> str:
+        if str(row.get("tool_name") or "").strip():
+            return ""
+        text = str(row.get("full_text") or row.get("summary") or "").strip()
+        if not text or text.startswith("<"):
+            return ""
+        if text == "[empty user message]":
+            return ""
+        if text.lower().startswith(("tool_result", "[tool_result")):
+            return ""
+        return text
+
+    def _has_db_message_near(self, key: str, ts: float) -> bool:
+        for msg_ts in self._db_msg_times.get(key, []):
+            if abs(float(msg_ts) - float(ts)) <= INDICATION_MATCH_WINDOW:
+                return True
+        return False
+
+    def _collect_indication_events_locked(
+            self, raws: dict[str, PaneRaw], signals: dict[str, Signals],
+            now: float, muted: set[str]) -> list[tuple]:
+        events: list[tuple] = []
+        panes_by_session: dict[str, list[tuple[PaneRaw, Signals]]] = {}
+        for raw in raws.values():
+            sig = signals.get(raw.key)
+            if sig is None or sig.agent is None or not sig.agent.session_id:
+                continue
+            panes_by_session.setdefault(sig.agent.session_id, []).append(
+                (raw, sig))
+        if panes_by_session:
+            for session_id, panes in panes_by_session.items():
+                if session_id in self._user_msg_cursor:
+                    continue
+                last = None
+                for _raw, sig in panes:
+                    ts = (sig.agent.last_event_at
+                          if sig.agent is not None else None)
+                    if ts is not None:
+                        last = float(ts) if last is None else max(last, float(ts))
+                self._user_msg_cursor[session_id] = last if last is not None else 0.0
+            session_ids = sorted(panes_by_session)
+            min_cursor = min(self._user_msg_cursor[sid] for sid in session_ids)
+            rows = user_messages_since(
+                session_ids, _events_db_path(), min_cursor)
+            by_session: dict[str, list[dict]] = {}
+            max_seen: dict[str, float] = {}
+            for row in rows:
+                sid = str(row.get("session_id") or "")
+                if sid not in self._user_msg_cursor:
+                    continue
+                ts = float(row["ts"])
+                max_seen[sid] = max(max_seen.get(sid, self._user_msg_cursor[sid]),
+                                    ts)
+                if ts > self._user_msg_cursor[sid]:
+                    by_session.setdefault(sid, []).append(row)
+            for sid, ts in max_seen.items():
+                if ts > self._user_msg_cursor.get(sid, 0.0):
+                    self._user_msg_cursor[sid] = ts
+            for sid, session_rows in by_session.items():
+                session_rows.sort(key=lambda row: (row["ts"], row.get("id", 0)))
+                for raw, sig in panes_by_session[sid]:
+                    key = raw.key
+                    att = self._attention.get(key)
+                    window_key = mute_key(raw)
+                    tmux_id = f"{raw.window_index}.{raw.pane_index}"
+                    for row in session_rows:
+                        msg_text = self._human_user_text(row)
+                        if not msg_text:
+                            continue
+                        msg_ts = float(row["ts"])
+                        times = self._db_msg_times.setdefault(key, [])
+                        times.append(msg_ts)
+                        if len(times) > 20:
+                            del times[:-20]
+                        if window_key in muted:
+                            continue
+                        origin = self._indication_origin(att, msg_ts)
+                        text = self._indication_text(raw, sig, origin, msg_text)
+                        events.append((msg_ts, key, "indicacion", text,
+                                       window_key, sig.category, tmux_id))
+
+        just_created: set[str] = set()
+        for raw in raws.values():
+            key = raw.key
+            sig = signals.get(key)
+            if sig is None:
+                continue
+            att = self._attention.get(key)
+            sent = getattr(att, "input_sent_at", None) if att is not None else None
+            if sent is not None:
+                try:
+                    sent_val = float(sent)
+                except (TypeError, ValueError):
+                    sent_val = None
+                if sent_val is not None:
+                    prev = self._input_sent.get(key)
+                    if prev is None or abs(sent_val - prev) > 1e-6:
+                        self._input_sent[key] = sent_val
+                        if mute_key(raw) not in muted:
+                            self._fallback_pending[key] = {
+                                "sent_at": sent_val,
+                                "left": INDICATION_FALLBACK_SWEEPS,
+                                "typing_at": getattr(att, "last_typing_at", None),
+                            }
+                            just_created.add(key)
+                        else:
+                            self._fallback_pending.pop(key, None)
+        for raw in raws.values():
+            key = raw.key
+            pending = self._fallback_pending.get(key)
+            if pending is None:
+                continue
+            sig = signals.get(key)
+            if sig is None:
+                self._fallback_pending.pop(key, None)
+                continue
+            if mute_key(raw) in muted:
+                self._fallback_pending.pop(key, None)
+                continue
+            att = self._attention.get(key)
+            sent_at = float(pending["sent_at"])
+            if self._has_db_message_near(key, sent_at):
+                self._fallback_pending.pop(key, None)
+                continue
+            activity = getattr(att, "activity", None) if att is not None else None
+            if activity == "trabajando":
+                last_typing = getattr(att, "last_typing_at", None) if att is not None else None
+                if last_typing is None:
+                    last_typing = pending.get("typing_at")
+                origin = "tuya" if (
+                    last_typing is not None
+                    and abs(sent_at - float(last_typing)) <= INDICATION_TYPING_WINDOW
+                ) else "automática"
+                text = self._indication_text(raw, sig, origin, None)
+                events.append((sent_at, key, "indicacion", text,
+                               mute_key(raw), sig.category,
+                               f"{raw.window_index}.{raw.pane_index}"))
+                self._fallback_pending.pop(key, None)
+            elif key not in just_created:
+                pending["left"] = int(pending.get("left", 0)) - 1
+                if pending["left"] <= 0:
+                    self._fallback_pending.pop(key, None)
+        for key in [k for k in self._fallback_pending if k not in raws]:
+            self._fallback_pending.pop(key, None)
+        for key in [k for k in self._input_sent if k not in raws]:
+            self._input_sent.pop(key, None)
+        return events
 
     def _collect_typing_events_locked(
             self, raws: dict[str, PaneRaw], signals: dict[str, Signals],
