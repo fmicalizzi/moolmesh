@@ -1,6 +1,7 @@
 # The tmux observer, explained
 
 Español: [TMUX.es.md](TMUX.es.md)
+Decision sheet: [TMUX-decisions.md](TMUX-decisions.md)
 
 This document explains what MoolMesh's tmux observer does, with the rules and numbers exactly as they are in the code. It is meant to be read without being a programmer of this code.
 

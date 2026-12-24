@@ -1,5 +1,7 @@
 # Observador de tmux: hoja de decisiones del semáforo y la atención
 
+English: [TMUX-decisions.md](TMUX-decisions.md)
+
 > Hoja de decisiones. Las preguntas de la primera versión se cerraron el 2026-12-24 (sección 4). Describe **la lógica tal como está hoy** en el código (`hub/tmux/attention.py`, `signals.py`, `category.py`, `service.py`, `activity.py`) y propone cómo hacerla genérica. No cambia nada por sí mismo. Referencia completa: [`TMUX.es.md`](TMUX.es.md).
 
 Cada pane tiene dos ejes: **actividad** (trabajando / quieto / muerto) y **atención** (te necesita / para revisar / nada). El color sale de combinarlos: rojo si te necesita; si no, verde si trabaja; si no, ámbar si es para revisar; si no, gris.
