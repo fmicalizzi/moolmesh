@@ -128,6 +128,9 @@
   .side-entry-frase { opacity: .82; }
   .side-entry-frase:hover { opacity: 1; }
   .side-entry-frase .side-entry-label { color: var(--muted); }
+  .side-entry-indicacion { opacity: .76; }
+  .side-entry-indicacion:hover { opacity: 1; }
+  .side-entry-indicacion .side-entry-label { color: var(--muted); }
   .side-entry-escribiendo .side-entry-label { color: var(--accent); font-weight: 600; }
   .side-feed-group { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
   .side-feed-group:first-child { margin-top: 0; }
@@ -463,9 +466,12 @@
   var activityLastTs = null;
   var activityPolling = false;
   var activityLast = null;
+  var activityLastAttention = undefined;
   var activityHasMore = false;
   var activityLoadingMore = false;
   var activityGeneratedAt = null;
+  var activityRequestSeq = 0;
+  var activityPollTimer = null;
   var ACTIVITY_LIMIT = 100;
   var flashKey = '';
   var flashTimer = null;
@@ -496,7 +502,8 @@
     hiddenCats: ['monitor_flujo', 'monitor_sistema'],
     hiddenLabels: [],
     onlyLabel: '',
-    attentionOnly: false
+    attentionOnly: false,
+    indications: true
   };
   var mainHiddenCats = [];
 
@@ -2012,12 +2019,25 @@
     return normalizeCategory(found && found.pane ? found.pane.category : 'otro');
   }
 
+  function sideEntryKind(entry) {
+    return entry && entry.kind ? String(entry.kind) : '';
+  }
+
+  function sideEntryIsResolution(entry) {
+    var text = sideEntryText(entry).trim().toLowerCase();
+    return text === 'visto' || text === 'resuelto';
+  }
+
   function sideEntryAttention(entry) {
     if (entry && typeof entry.attention === 'string') return entry.attention;
+    if (entry && entry.light) {
+      var light = normalizeLight(entry.light);
+      if (light === 'rojo') return 'te_necesita';
+      if (light === 'ambar') return 'para_revisar';
+      return 'nada';
+    }
     var found = entry && entry.key ? findPaneEntry(entry.key) : null;
     if (found && found.pane && paneAttention(found.pane)) return paneAttention(found.pane);
-    if (entry && entry.light === 'rojo') return 'te_necesita';
-    if (entry && entry.light === 'ambar') return 'para_revisar';
     return 'nada';
   }
 
@@ -2030,11 +2050,16 @@
   function liveEntryVisible(entry) {
     if (!entry) return false;
     if (sideEntryMuted(entry)) return false;
+    var kind = sideEntryKind(entry);
+    if (!liveFilters.indications && kind === 'indicacion') return false;
     var cat = sideEntryCategory(entry);
     if (liveFilters.hiddenCats.indexOf(cat) >= 0) return false;
     if (liveFilters.attentionOnly) {
-      var attention = sideEntryAttention(entry);
-      if (attention !== 'te_necesita' && attention !== 'para_revisar') return false;
+      if (kind === 'indicacion' || kind === 'frase' || kind === 'escribiendo') return false;
+      if (!sideEntryIsResolution(entry)) {
+        var attention = sideEntryAttention(entry);
+        if (attention !== 'te_necesita' && attention !== 'para_revisar') return false;
+      }
     }
     var label = sideEntryWindowLabel(entry);
     if (liveFilters.onlyLabel) {
@@ -2070,6 +2095,7 @@
       }
       if (typeof parsed.onlyLabel === 'string') liveFilters.onlyLabel = parsed.onlyLabel;
       liveFilters.attentionOnly = parsed.attentionOnly === true;
+      liveFilters.indications = typeof parsed.indications === 'boolean' ? parsed.indications : true;
     } catch (e) {
       /* almacenamiento no disponible */
     }
@@ -2165,11 +2191,26 @@
         else liveFilters.hiddenCats.push(cat);
         saveLiveFilters();
         renderFilters();
-        renderActivityLists(activityNow);
+        reloadActivity();
       });
       catRow.appendChild(chip);
     });
     box.appendChild(catRow);
+
+    var indRow = el('div', 'filter-row');
+    var indChip = el('button', 'filter-chip filter-indications' +
+      (liveFilters.indications !== false ? ' active' : ' off'), 'indicaciones');
+    indChip.type = 'button';
+    indChip.title = 'Mostrar u ocultar eventos 📨 indicación';
+    indChip.setAttribute('aria-pressed', liveFilters.indications !== false ? 'true' : 'false');
+    indChip.addEventListener('click', function () {
+      liveFilters.indications = liveFilters.indications === false;
+      saveLiveFilters();
+      renderFilters();
+      reloadActivity();
+    });
+    indRow.appendChild(indChip);
+    box.appendChild(indRow);
 
     var projRow = el('div', 'filter-row');
     projectLabels().forEach(function (label) {
@@ -2193,14 +2234,14 @@
         }
         saveLiveFilters();
         renderFilters();
-        renderActivityLists(activityNow);
+        reloadActivity();
       });
       chip.addEventListener('dblclick', function (ev) {
         if (ev) ev.preventDefault();
         liveFilters.onlyLabel = liveFilters.onlyLabel === label ? '' : label;
         saveLiveFilters();
         renderFilters();
-        renderActivityLists(activityNow);
+        reloadActivity();
       });
       projRow.appendChild(chip);
     });
@@ -2212,7 +2253,7 @@
       liveFilters.onlyLabel = '';
       saveLiveFilters();
       renderFilters();
-      renderActivityLists(activityNow);
+      reloadActivity();
     });
     projRow.appendChild(allBtn);
     box.appendChild(projRow);
@@ -2228,7 +2269,7 @@
       liveFilters.attentionOnly = attChk.checked;
       saveLiveFilters();
       renderFilters();
-      renderActivityLists(activityNow);
+      reloadActivity();
     });
     attLabel.appendChild(attChk);
     attLabel.appendChild(document.createTextNode(' solo lo que te necesita o está para revisar'));
@@ -2238,6 +2279,96 @@
   function renderFilters() {
     renderMainFilters();
     renderLiveFilters();
+  }
+
+  function encodeQueryList(items) {
+    var list = Array.isArray(items) ? items : [];
+    return list.map(function (item) {
+      return encodeURIComponent(String(item));
+    }).join(',');
+  }
+
+  function activityFilterQuery() {
+    var parts = [];
+    var hiddenCats = Array.isArray(liveFilters.hiddenCats) ? liveFilters.hiddenCats : [];
+    if (hiddenCats.length) parts.push('hide_cats=' + encodeQueryList(hiddenCats));
+    var hiddenLabels = Array.isArray(liveFilters.hiddenLabels) ? liveFilters.hiddenLabels : [];
+    if (hiddenLabels.length) parts.push('hide_labels=' + encodeQueryList(hiddenLabels));
+    if (liveFilters.onlyLabel) {
+      parts.push('only_label=' + encodeURIComponent(String(liveFilters.onlyLabel)));
+    }
+    if (liveFilters.attentionOnly) parts.push('attention=1');
+    var kinds = ['estado', 'frase', 'escribiendo'];
+    if (liveFilters.indications !== false) kinds.push('indicacion');
+    parts.push('kinds=' + kinds.join(','));
+    return parts;
+  }
+
+  function activityQueryString(extra) {
+    var parts = activityFilterQuery();
+    if (extra) {
+      Object.keys(extra).forEach(function (key) {
+        var value = extra[key];
+        if (value === undefined || value === null) return;
+        parts.push(encodeURIComponent(String(key)) + '=' + encodeURIComponent(String(value)));
+      });
+    }
+    return parts.length ? '?' + parts.join('&') : '';
+  }
+
+  function applyActivityMeta(doc) {
+    if (!doc) return;
+    if (doc.generated_at !== undefined && doc.generated_at !== null) {
+      activityGeneratedAt = doc.generated_at;
+    }
+    if (Object.prototype.hasOwnProperty.call(doc, 'last')) activityLast = doc.last;
+    if (Object.prototype.hasOwnProperty.call(doc, 'last_attention')) {
+      activityLastAttention = doc.last_attention;
+    }
+    if (typeof doc.more === 'boolean') activityHasMore = doc.more;
+  }
+
+  function scheduleActivityPoll() {
+    if (activityPollTimer !== null) clearTimeout(activityPollTimer);
+    activityPollTimer = setTimeout(function () {
+      activityPollTimer = null;
+      pollActivity();
+    }, POLL_MS);
+  }
+
+  function reloadActivity() {
+    activityRequestSeq += 1;
+    var seq = activityRequestSeq;
+    activityFeed = [];
+    activityNow = [];
+    activityLastTs = null;
+    activityLast = null;
+    activityLastAttention = undefined;
+    activityHasMore = false;
+    activityLoadingMore = false;
+    activityGeneratedAt = null;
+    activityPolling = true;
+    renderActivityLists([]);
+    var url = '/api/tmux/activity' + activityQueryString();
+    fetch(url, { cache: 'no-store' })
+      .then(function (resp) {
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.json();
+      })
+      .then(function (doc) {
+        if (seq !== activityRequestSeq || !doc) return;
+        applyActivityMeta(doc);
+        if (Array.isArray(doc.feed)) mergeActivityFeed(doc.feed);
+        renderActivityLists(doc && Array.isArray(doc.now) ? doc.now : []);
+      })
+      .catch(function () {
+        /* el panel mantiene lo último que tenía */
+      })
+      .then(function () {
+        if (seq !== activityRequestSeq) return;
+        activityPolling = false;
+        scheduleActivityPoll();
+      });
   }
 
   var ACTIVITY_GROUPS = [
@@ -2285,6 +2416,7 @@
     var isTyping = kind === 'escribiendo' || (!!isNow && entryIsTyping(entry));
     var cls = 'side-entry';
     if (kind === 'frase') cls += ' side-entry-frase';
+    else if (kind === 'indicacion') cls += ' side-entry-indicacion';
     else if (isTyping) cls += ' side-entry-escribiendo';
     else if (kind === 'estado') cls += ' side-entry-estado';
     var btn = el('button', cls);
@@ -2296,6 +2428,7 @@
     var tmuxId = entry && entry.tmux_id !== undefined && entry.tmux_id !== null ? String(entry.tmux_id) : '';
     var label = sideEntryWindowLabel(entry);
     var text = isTyping ? '✍️ tú escribiendo' : sideEntryText(entry);
+    if (kind === 'indicacion' && !text) text = '📨 recibió indicación';
     btn.title = host ? host + ' · ' + tmuxId : tmuxId;
     if (label) btn.appendChild(labelChip(label, 'side-entry-project'));
     btn.appendChild(dot(entry ? entry.light : 'gris'));
@@ -2362,6 +2495,53 @@
     return null;
   }
 
+  function lastAttentionInfo() {
+    if (activityLastAttention !== undefined) {
+      if (!activityLastAttention) return null;
+      var last = activityLastAttention;
+      var ago = last.ago_s !== undefined && last.ago_s !== null
+        ? Number(last.ago_s) : null;
+      if ((ago === null || isNaN(ago)) && last.ts !== undefined && last.ts !== null) {
+        var ts = Number(last.ts);
+        if (!isNaN(ts)) ago = Math.max(0, activityNowSeconds() - ts);
+      }
+      return {
+        label: last.label ? String(last.label) : '',
+        tmux_id: last.tmux_id !== undefined && last.tmux_id !== null
+          ? String(last.tmux_id) : '',
+        ago_s: ago !== null && !isNaN(ago) ? ago : null
+      };
+    }
+    var visible = filterLiveEntries(activityFeed);
+    for (var i = 0; i < visible.length; i++) {
+      var entry = visible[i];
+      var kind = sideEntryKind(entry);
+      if (kind === 'indicacion' || kind === 'frase' || kind === 'escribiendo') continue;
+      var attention = sideEntryAttention(entry);
+      if (attention !== 'te_necesita' && attention !== 'para_revisar') continue;
+      return {
+        label: sideEntryWindowLabel(entry),
+        tmux_id: entry.tmux_id !== undefined && entry.tmux_id !== null
+          ? String(entry.tmux_id) : '',
+        ago_s: entryAgeSeconds(entry)
+      };
+    }
+    return null;
+  }
+
+  function attentionEmptyMessage() {
+    var info = lastAttentionInfo();
+    if (!info) return 'nada te necesitó todavía';
+    var label = info.label || '';
+    var tmuxId = info.tmux_id || '';
+    var who = label && tmuxId ? label + ' ' + tmuxId : (label || tmuxId || '—');
+    var ago = info.ago_s;
+    var y = (ago !== null && ago !== undefined && !isNaN(Number(ago)))
+      ? fmtAge(ago) : '—';
+    return 'nada te necesita ahora · lo último que te necesitó: ' +
+      who + ' hace ' + y;
+  }
+
   function noMovementMessage() {
     var info = lastMovementInfo();
     if (!info) return 'todavía no hay historial';
@@ -2394,6 +2574,10 @@
       });
       return;
     }
+    if (liveFilters.attentionOnly) {
+      box.appendChild(el('div', 'side-empty side-nomove', attentionEmptyMessage()));
+      return;
+    }
     var hasHistory = activityFeed.length > 0 || activityLast !== null;
     box.appendChild(el('div', 'side-empty side-nomove',
       hasHistory ? noMovementMessage() : 'todavía no hay historial'));
@@ -2413,13 +2597,18 @@
     box.textContent = '';
     var visible = filterLiveEntries(activityFeed);
     if (!activityFeed.length) {
-      var emptyText = activityLast !== null ? noMovementMessage() : 'todavía no hay historial';
+      var emptyText;
+      if (liveFilters.attentionOnly) emptyText = attentionEmptyMessage();
+      else emptyText = activityLast !== null && activityLast !== undefined
+        ? noMovementMessage() : 'todavía no hay historial';
       box.appendChild(el('div', 'side-empty side-nomove', emptyText));
       appendMoreIndicator(box);
       return;
     }
     if (!visible.length) {
-      box.appendChild(el('div', 'side-empty', 'sin resultados con estos filtros'));
+      var filteredText = liveFilters.attentionOnly
+        ? attentionEmptyMessage() : 'sin resultados con estos filtros';
+      box.appendChild(el('div', 'side-empty side-nomove', filteredText));
       appendMoreIndicator(box);
       return;
     }
@@ -2489,22 +2678,20 @@
     if (activityLoadingMore || !activityHasMore) return;
     var oldest = oldestActivityTs();
     if (oldest === null) return;
+    var seq = activityRequestSeq;
     activityLoadingMore = true;
     renderFeedList();
-    var url = '/api/tmux/activity?before=' + encodeURIComponent(String(oldest)) +
-      '&limit=' + encodeURIComponent(String(ACTIVITY_LIMIT));
+    var url = '/api/tmux/activity' + activityQueryString({
+      before: oldest, limit: ACTIVITY_LIMIT
+    });
     fetch(url, { cache: 'no-store' })
       .then(function (resp) {
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         return resp.json();
       })
       .then(function (doc) {
-        if (!doc) return;
-        if (doc.generated_at !== undefined && doc.generated_at !== null) {
-          activityGeneratedAt = doc.generated_at;
-        }
-        if (doc.last) activityLast = doc.last;
-        if (typeof doc.more === 'boolean') activityHasMore = doc.more;
+        if (seq !== activityRequestSeq || !doc) return;
+        applyActivityMeta(doc);
         if (Array.isArray(doc.feed) && doc.feed.length) mergeActivityFeed(doc.feed);
         else activityHasMore = false;
       })
@@ -2512,6 +2699,7 @@
         /* el panel mantiene lo último que tenía */
       })
       .then(function () {
+        if (seq !== activityRequestSeq) return;
         activityLoadingMore = false;
         renderActivityLists(activityNow);
       });
@@ -2600,22 +2788,18 @@
   function pollActivity() {
     if (activityPolling) return;
     activityPolling = true;
-    var url = '/api/tmux/activity';
-    if (activityLastTs !== null && activityLastTs !== undefined) {
-      url += '?since=' + encodeURIComponent(String(activityLastTs));
-    }
+    var seq = activityRequestSeq;
+    var initial = activityLastTs === null || activityLastTs === undefined;
+    var extra = initial ? null : { since: activityLastTs };
+    var url = '/api/tmux/activity' + activityQueryString(extra);
     fetch(url, { cache: 'no-store' })
       .then(function (resp) {
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         return resp.json();
       })
       .then(function (doc) {
-        if (!doc) return;
-        if (doc.generated_at !== undefined && doc.generated_at !== null) {
-          activityGeneratedAt = doc.generated_at;
-        }
-        if (doc.last) activityLast = doc.last;
-        if (typeof doc.more === 'boolean') activityHasMore = doc.more;
+        if (seq !== activityRequestSeq || !doc) return;
+        applyActivityMeta(doc);
         if (Array.isArray(doc.feed)) mergeActivityFeed(doc.feed);
         renderActivityLists(doc && Array.isArray(doc.now) ? doc.now : []);
       })
@@ -2624,7 +2808,7 @@
       })
       .then(function () {
         activityPolling = false;
-        setTimeout(pollActivity, POLL_MS);
+        scheduleActivityPoll();
       });
   }
 

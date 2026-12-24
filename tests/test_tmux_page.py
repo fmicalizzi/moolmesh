@@ -205,8 +205,9 @@ def test_tmux_page_history_groups_and_pagination():
                    "activityLast", "activityHasMore", "activityLoadingMore",
                    "activityGeneratedAt", "ACTIVITY_LIMIT = 100",
                    "loadMoreActivity", "onSideScroll", "side-panel-body",
-                   "/api/tmux/activity?before=' +", "'&limit=' +",
-                   "doc.more", "before="):
+                   "/api/tmux/activity' + activityQueryString({",
+                   "before: oldest, limit: ACTIVITY_LIMIT",
+                   "doc.more", "before: oldest"):
         assert needle in raw, f"missing {needle!r}"
     assert "sin datos" not in raw
     assert "sin actividad" not in raw
@@ -231,4 +232,41 @@ def test_tmux_page_feed_kinds_and_typing():
                    "entryIsTyping", "typingChip", "pane.typing === true",
                    "typing.push", "typing.concat(rest)",
                    "opacity: .82"):
+        assert needle in raw, f"missing {needle!r}"
+
+def test_tmux_page_live_filters_are_sent_to_activity_endpoint():
+    raw = _html()
+    for needle in ("activityFilterQuery", "activityQueryString",
+                   "hide_cats=", "hide_labels=", "only_label=",
+                   "attention=1", "kinds=",
+                   "var kinds = ['estado', 'frase', 'escribiendo'];",
+                   "if (liveFilters.indications !== false) kinds.push('indicacion');",
+                   "reloadActivity", "activityRequestSeq",
+                   "since: activityLastTs",
+                   "before: oldest, limit: ACTIVITY_LIMIT"):
+        assert needle in raw, f"missing {needle!r}"
+    assert raw.count("reloadActivity();") >= 5
+
+
+def test_tmux_page_attention_empty_messages_and_resolution():
+    raw = _html()
+    for needle in ("lastAttentionInfo", "attentionEmptyMessage",
+                   "activityLastAttention", "last_attention",
+                   "'nada te necesita ahora · lo último que te necesitó: '",
+                   "'nada te necesitó todavía'",
+                   "sideEntryIsResolution",
+                   "text === 'visto' || text === 'resuelto'",
+                   "kind === 'indicacion' || kind === 'frase' || kind === 'escribiendo'"):
+        assert needle in raw, f"missing {needle!r}"
+    assert raw.count("attentionEmptyMessage()") >= 3
+
+
+def test_tmux_page_indications_filter_chip_and_style():
+    raw = _html()
+    for needle in ("filter-indications", "'indicaciones'",
+                   "indications: true",
+                   "typeof parsed.indications === 'boolean'",
+                   "liveFilters.indications === false",
+                   "side-entry-indicacion", "kind === 'indicacion'",
+                   "📨 recibió indicación"):
         assert needle in raw, f"missing {needle!r}"
