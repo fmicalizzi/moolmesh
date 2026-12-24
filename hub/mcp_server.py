@@ -1981,10 +1981,14 @@ def _get_tmux_overview(db_path: str | Path, only_attention: bool = False,
         }
 
     store = None
+    muted: set[str] = set()
+    orders: dict[str, list[str]] = {}
     try:
         store = TmuxStore(path)
         hosts, views = store.load_views()
         summaries = store.load_summaries()
+        muted = store.load_muted()
+        orders = store.load_orders()
     except (sqlite3.Error, OSError) as exc:
         _log.warning("could not read tmux.db at %s: %s", path, exc,
                      exc_info=True)
@@ -2002,10 +2006,17 @@ def _get_tmux_overview(db_path: str | Path, only_attention: bool = False,
                 _log.debug("could not close tmux.db at %s", path,
                            exc_info=True)
 
+    hide = _hide_project_names()
+    try:
+        from hub.config import load_config
+        muted |= set(getattr(load_config(), "tmux_muted", []) or [])
+    except Exception:
+        _log.debug("no pude leer [tmux] muted", exc_info=True)
     document = api_document(
         hosts, views, summaries,
         {"servers": [], "queue": 0, "requests_per_min": 0},
         time.time() if now is None else float(now),
+        orders=orders, hide_project_names=hide, muted=muted,
     )
     if not only_attention:
         return document

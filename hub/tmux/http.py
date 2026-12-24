@@ -136,25 +136,62 @@ def parse_since(query: str) -> float | None:
     return value
 
 
+def parse_before(query: str) -> float | None:
+    """Parse ``?before=<epoch>``; missing or invalid means no upper bound."""
+    raw = parse_qs(query or "").get("before", [""])[0]
+    if raw is None or raw == "":
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value
+
+
+def parse_limit(query: str, default: int = 100, maximum: int = 500) -> int:
+    """Parse ``?limit=<n>``: default 100, clamped to ``maximum``."""
+    raw = parse_qs(query or "").get("limit", [""])[0]
+    if raw is None or raw == "":
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    if value <= 0:
+        return default
+    return min(value, maximum)
+
+
 def activity_payload(service, query: str = "", now: float | None = None) -> dict:
     """Build the activity document from a service's store (read-only)."""
     moment = time.time() if now is None else float(now)
     store = getattr(service, "store", service)
-    if not hasattr(store, "load_views") or not hasattr(store, "load_history"):
-        rows: list[tuple[float, str, str, str]] = []
-        views = []
-    else:
+    cfg = getattr(service, "config", None)
+    feed_hours = float(getattr(cfg, "tmux_feed_hours", 24) or 24)
+    history_days = float(getattr(cfg, "tmux_history_days", 7) or 7)
+    since = parse_since(query)
+    before = parse_before(query)
+    limit = parse_limit(query)
+    rows: list[tuple[float, str, str, str]] = []
+    feed_rows: list = []
+    views = []
+    if hasattr(store, "load_views") and hasattr(store, "load_history"):
         _, views = store.load_views()
-        since = parse_since(query)
-        # Only the requested window, plus a margin to find each pane's previous
-        # state (the history table keeps days of transitions).
-        lower = (since if since is not None else moment - 1800.0) - 6 * 3600.0
+        retention = max(history_days * 86400.0, feed_hours * 3600.0)
+        lower = moment - retention
+        if since is not None:
+            lower = min(lower, float(since) - 6 * 3600.0)
         rows = store.load_history(lower)
+        if hasattr(store, "load_feed"):
+            feed_rows = store.load_feed(since=lower)
     muted = service.muted_keys() if hasattr(service, "muted_keys") else set()
-    hide = bool(getattr(getattr(service, "config", None),
-                        "hide_project_names", False))
-    return activity_document(rows, views, moment, since=since, muted=muted,
-                             hide_project_names=hide)
+    hide = bool(getattr(cfg, "hide_project_names", False))
+    return activity_document(
+        rows, views, moment, since=since, muted=muted,
+        hide_project_names=hide, feed_rows=feed_rows, before=before,
+        limit=limit, feed_hours=feed_hours, history_days=history_days)
 
 
 def _handler_for(service: TmuxService):

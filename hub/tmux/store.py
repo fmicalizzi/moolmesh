@@ -105,6 +105,16 @@ CREATE TABLE IF NOT EXISTS tmux_order (
     keys TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tmux_feed (
+    ts REAL NOT NULL,
+    pane_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    window_key TEXT NOT NULL,
+    category TEXT NOT NULL,
+    tmux_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tmux_feed_ts ON tmux_feed(ts);
 """
 
 
@@ -540,11 +550,68 @@ class TmuxStore:
                 orders[str(row["scope"])] = [str(item) for item in data]
         return orders
 
+    def add_feed_event(self, ts: float, pane_key: str, kind: str, text: str,
+                       window_key: str, category: str, tmux_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO tmux_feed
+                       (ts, pane_key, kind, text, window_key, category,
+                        tmux_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (float(ts), str(pane_key), str(kind), redact(str(text or "")),
+                 str(window_key or ""), str(category or ""),
+                 str(tmux_id or "")))
+            self._conn.commit()
+
+    def save_feed_event(self, *args, **kwargs) -> None:
+        return self.add_feed_event(*args, **kwargs)
+
+    def load_feed(self, since: float | None = None,
+                  before: float | None = None,
+                  limit: int | None = None) -> list[dict]:
+        clauses = []
+        params: list = []
+        if since is not None:
+            clauses.append("ts > ?")
+            params.append(float(since))
+        if before is not None:
+            clauses.append("ts < ?")
+            params.append(float(before))
+        sql = ("SELECT ts, pane_key, kind, text, window_key, category, "
+               "tmux_id FROM tmux_feed")
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY ts"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [{
+            "ts": float(row["ts"]),
+            "pane_key": row["pane_key"],
+            "kind": row["kind"],
+            "text": redact(row["text"]),
+            "window_key": row["window_key"],
+            "category": row["category"],
+            "tmux_id": row["tmux_id"],
+        } for row in rows]
+
+    def load_feed_phrase_times(self) -> dict[str, float]:
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT pane_key, MAX(ts) AS ts FROM tmux_feed
+                   WHERE kind = 'frase' GROUP BY pane_key""").fetchall()
+        return {str(row["pane_key"]): float(row["ts"])
+                for row in rows if row["ts"] is not None}
+
     def prune(self, days: int, now: float) -> int:
         cutoff = float(now) - float(days) * 86400
         with self._lock:
             cursor = self._conn.execute(
                 "DELETE FROM history WHERE ts < ?", (cutoff,))
+            self._conn.execute(
+                "DELETE FROM tmux_feed WHERE ts < ?", (cutoff,))
             self._conn.commit()
         self.prune_seen(now)
         return cursor.rowcount
