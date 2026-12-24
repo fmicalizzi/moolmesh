@@ -4,7 +4,7 @@ Captures are taken with colours (``capture-pane -e``) so the grey suggestion
 Claude Code preloads in its input box (``ESC[2m``) and OpenCode's input box
 can be told apart from text the user actually typed.  The typed text never
 leaves this module: ``typed_text`` extracts it for hashing, and ``normalize``
-keeps only a fixed marker in the plain screen.
+keeps only the empty prompt/box border in the plain screen.
 """
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ _CONTROL_RE = re.compile(r"[\x0e\x0f]")
 _SGR_RE = re.compile(r"\x1b\[([0-9;]*)m")
 PROMPT = "❯"
 SUGGESTION_CODE = "\x1b[2m"
-UNSENT_MARK = "[texto escrito sin enviar]"
 BOX_CHAR = "┃"
 
 
@@ -51,9 +50,6 @@ def _input_line(raw: str) -> str | None:
     clean = _ANSI_RE.sub("", raw)
     if not clean.lstrip(" \t\xa0│┃").startswith(PROMPT):
         return None
-    written = _claude_written(raw)
-    if written:
-        return f"{PROMPT} {UNSENT_MARK}"
     return PROMPT
 
 
@@ -179,10 +175,7 @@ def normalize(ansi: str) -> str:
     out: list[str] = []
     for index, raw in enumerate(lines):
         if index in box_content:
-            if _box_line_text(raw):
-                out.append(f"{BOX_CHAR} {UNSENT_MARK}")
-            else:
-                out.append(BOX_CHAR)
+            out.append(BOX_CHAR)
             continue
         marked = _input_line(raw) if index == input_at else None
         out.append(marked if marked is not None else _clean(raw))

@@ -53,6 +53,8 @@ class PaneAttention:
     last_activity_at: float | None
     seen: bool
     typing: bool = False
+    last_typing_at: float | None = None
+    input_sent_at: float | None = None
 
 
 @dataclass
@@ -71,6 +73,8 @@ class _PaneState:
     prev_input_hash: str | None = None
     typing: bool = False
     typing_changed_at: float | None = None
+    last_typing_at: float | None = None
+    input_sent_at: float | None = None
 
 
 def _max_ts(current: float | None, candidate: float | None) -> float | None:
@@ -147,6 +151,8 @@ class AttentionTracker:
 
             cur_input = raw.input_hash or ""
             input_changed = cur_input != (st.prev_input_hash or "")
+            if (st.prev_input_hash or "") and not cur_input:
+                st.input_sent_at = now
             if cur_input:
                 # Only a change between two sweeps is typing: text left in the
                 # box when the pane is first seen is not.
@@ -161,6 +167,8 @@ class AttentionTracker:
                 st.typing_changed_at = None
             st.prev_input_hash = cur_input
             typing = st.typing
+            if typing:
+                st.last_typing_at = now
             screen_changed = hash_changed and not input_changed
 
             claude_exact = bool(
@@ -312,6 +320,8 @@ class AttentionTracker:
                 last_activity_at=st.last_activity_at,
                 seen=seen_current,
                 typing=typing,
+                last_typing_at=st.last_typing_at,
+                input_sent_at=st.input_sent_at,
             )
             new_states[key] = st
         self._state = new_states

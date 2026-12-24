@@ -9,14 +9,13 @@ def test_grey_suggestion_alone_leaves_bare_prompt():
 
 def test_typed_text_plus_suggestion_is_marked_without_suggestion():
     raw = "\x1b[32m❯\x1b[0m fix the bug\x1b[2m and run tests\x1b[0m"
-    assert normalize(raw) == "❯ [texto escrito sin enviar]"
+    assert normalize(raw) == "❯"
     assert "fix the bug" not in normalize(raw)
     assert typed_text(raw) == "fix the bug"
 
 
 def test_nbsp_after_prompt_and_around_typed_text_is_dropped():
-    assert normalize("❯\xa0run\xa0now\xa0") == (
-        "❯ [texto escrito sin enviar]")
+    assert normalize("❯\xa0run\xa0now\xa0") == "❯"
     assert typed_text("❯\xa0run\xa0now\xa0") == "runnow"
 
 
@@ -50,7 +49,7 @@ def test_input_line_inside_a_box_border():
     raw = "│ \x1b[1m❯\x1b[0m\xa0\x1b[2mrun the tests\x1b[0m"
     assert normalize(raw) == "❯"
     typed = "│ ❯\xa0fix acme\x1b[2m and push\x1b[0m"
-    assert normalize(typed) == "❯ [texto escrito sin enviar]"
+    assert normalize(typed) == "❯"
     assert typed_text(typed) == "fix acme"
 
 
@@ -82,7 +81,8 @@ def test_typed_text_opencode_written_multiline_and_not_in_normalize():
     assert typed_text(raw) == "fix the bug\nand run the tests"
     plain = normalize(raw)
     assert "fix the bug" not in plain and "and run the tests" not in plain
-    assert plain.count("[texto escrito sin enviar]") == 2
+    assert plain.count("[texto escrito") == 0
+    assert "sin enviar" not in plain
     assert "claude · claude-sonnet-4" in plain
 
 
@@ -105,5 +105,43 @@ def test_only_the_last_prompt_line_is_the_input_box():
     capture = "❯ run the widget tests\nall green\n❯ draft text\x1b[2m suggestion"
     out = screen.normalize(capture).split("\n")
     assert out[0] == "❯ run the widget tests"
-    assert out[-1] == f"❯ {screen.UNSENT_MARK}"
+    assert out[-1] == "❯"
     assert screen.typed_text(capture) == "draft text"
+
+
+def test_typed_text_never_appears_in_normalize_or_context():
+    from hub.tmux import screen
+    from hub.tmux.context import build
+
+    claude_empty = "\x1b[32m❯\x1b[0m \x1b[2mAsk anything\x1b[0m"
+    claude_typed = ("\x1b[32m❯\x1b[0m fix the secret bug"
+                    "\x1b[2m suggest something\x1b[0m")
+    assert screen.normalize(claude_typed) == screen.normalize(claude_empty) == "❯"
+    assert screen.typed_text(claude_typed) == "fix the secret bug"
+    assert screen.typed_text(claude_empty) == ""
+    assert build(screen.normalize(claude_typed)) == build(
+        screen.normalize(claude_empty))
+    assert "fix the secret bug" not in build(screen.normalize(claude_typed))
+    for needle in ("texto escrito", "sin enviar", "[texto"):
+        assert needle not in screen.normalize(claude_typed)
+        assert needle not in build(screen.normalize(claude_typed))
+
+    empty = _opencode_box([""])
+    typed = _opencode_box(["fix the secret bug"])
+    assert screen.normalize(typed) == screen.normalize(empty)
+    assert screen.typed_text(typed) == "fix the secret bug"
+    assert build(screen.normalize(typed)) == build(screen.normalize(empty))
+    for needle in ("fix the secret bug", "texto escrito", "sin enviar",
+                   "[texto"):
+        assert needle not in screen.normalize(typed)
+        assert needle not in build(screen.normalize(typed))
+    assert "UNSENT_MARK" not in dir(screen)
+
+
+def test_llm_prompts_do_not_mention_the_input_box():
+    from hub.tmux.llm import SYSTEM_PANE, SYSTEM_SUMMARY
+    for prompt in (SYSTEM_PANE, SYSTEM_SUMMARY):
+        low = prompt.lower()
+        for needle in ("texto escrito", "sin enviar", "caja de entrada",
+                       "input box"):
+            assert needle not in low

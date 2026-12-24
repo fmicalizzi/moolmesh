@@ -392,3 +392,61 @@ def test_text_left_in_the_box_on_first_sight_is_not_typing():
     assert _sweep(tracker, raw, sig, 5.0).typing is False
     raw.input_hash = "old draft edited"
     assert _sweep(tracker, raw, sig, 10.0).typing is True
+
+
+def test_last_typing_at_tracks_typing_and_is_kept_after_it_stops():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    raw = _raw(command="opencode", content="same", input_hash="")
+    sig = _sig(raw, content_hash="same")
+    assert _sweep(tracker, raw, sig, 0.0).last_typing_at is None
+
+    raw.input_hash = "draft"
+    pa = _sweep(tracker, raw, sig, 5.0)
+    assert pa.typing is True and pa.last_typing_at == 5.0
+
+    raw.input_hash = "draft2"
+    pa = _sweep(tracker, raw, sig, 10.0)
+    assert pa.typing is True and pa.last_typing_at == 10.0
+
+    pa = _sweep(tracker, raw, sig, 20.0)
+    assert pa.typing is True and pa.last_typing_at == 20.0
+    pa = _sweep(tracker, raw, sig, 25.0)
+    assert pa.typing is False
+    assert pa.last_typing_at == 20.0
+
+
+def test_input_sent_at_when_box_empties_and_survives_until_next_send():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    raw = _raw(command="opencode", content="same", input_hash="")
+    sig = _sig(raw, content_hash="same")
+    assert _sweep(tracker, raw, sig, 0.0).input_sent_at is None
+
+    raw.input_hash = "first draft"
+    pa = _sweep(tracker, raw, sig, 5.0)
+    assert pa.input_sent_at is None
+
+    raw.input_hash = ""
+    pa = _sweep(tracker, raw, sig, 10.0)
+    assert pa.input_sent_at == 10.0
+    assert pa.typing is False
+
+    raw.input_hash = "second draft"
+    pa = _sweep(tracker, raw, sig, 15.0)
+    assert pa.input_sent_at == 10.0  # kept until the next send
+    raw.input_hash = ""
+    pa = _sweep(tracker, raw, sig, 20.0)
+    assert pa.input_sent_at == 20.0
+
+
+def test_input_sent_at_counts_one_shot_injected_text_without_typing():
+    tracker = AttentionTracker(Params.for_sweep(5))
+    raw = _raw(command="opencode", content="same", input_hash="injected")
+    sig = _sig(raw, content_hash="same")
+    pa = _sweep(tracker, raw, sig, 0.0)
+    assert pa.typing is False and pa.last_typing_at is None
+    assert pa.input_sent_at is None
+
+    raw.input_hash = ""
+    pa = _sweep(tracker, raw, sig, 5.0)
+    assert pa.typing is False and pa.last_typing_at is None
+    assert pa.input_sent_at == 5.0
