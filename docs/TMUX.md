@@ -532,7 +532,7 @@ The message block is read from `~/.moolmesh/events.db` for the session mapped to
 - **Other providers:** mapping is **probable**: it looks for a session of the same provider (recognised by the pane's command or its child processes) that worked in the same folder or in the same project tree and has recent activity. If there are several sessions or several panes in the same folder, ties are broken by temporal proximity between the pane's last screen change and each session's events; if it is still ambiguous, that pane is not mapped. It ends up with `probable` confidence.
 - This mapping is done on the local sweep; remote panes have no mapped agent (their agent stays null). Agent messages are only read for the local host and when the pane has a mapped agent.
 
-**How it is searched, in detail** (verified by the ORQ against the code):
+**How it is searched, in detail**:
 
 - Candidates: one single query at a time to `events.db` (read-only), filtering first by date (the last **7 days**) and grouping by provider, session and folder, keeping the newest event of each. Matching against panes is done afterwards, in memory.
 - A session serves a pane if it is from the same provider and its folder is the same as the pane's folder, or a folder above or below **inside the same git repository**. If there are several, the one with the newest event wins.

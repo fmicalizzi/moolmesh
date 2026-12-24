@@ -532,7 +532,7 @@ El bloque de mensajes se lee de `~/.moolmesh/events.db` para la sesión que est�
 - **Resto de los proveedores:** el mapeo es **probable**: se busca una sesión del mismo proveedor (reconocido por el comando del pane o por sus procesos hijos) que haya trabajado en la misma carpeta o en el mismo árbol del proyecto y que tenga actividad reciente. Si hay varias sesiones o varios panes en la misma carpeta, se desempata por cercanía en el tiempo entre el último cambio de pantalla del pane y los eventos de cada sesión; si sigue siendo ambiguo, ese pane no se mapea. Queda con confianza `probable`.
 - Este mapeo se hace en el barrido local; los panes remotos no tienen agente mapeado (su agente queda en nulo). Los mensajes de agente sólo se leen para el host local y cuando el pane tiene un agente mapeado.
 
-**Cómo se busca, en detalle** (verificado por el ORQ contra el código):
+**Cómo se busca, en detalle**:
 
 - Candidatos: una sola consulta por vez a `events.db` (solo lectura), que filtra primero por fecha (los últimos **7 días**) y agrupa por proveedor, sesión y carpeta, quedándose con el evento más nuevo de cada una. El emparejamiento con los panes se hace después, en memoria.
 - Una sesión sirve para un pane si es del mismo proveedor y su carpeta es la misma que la del pane, o una carpeta de arriba o de abajo **dentro del mismo repositorio git**. Si hay varias, gana la de evento más reciente.
