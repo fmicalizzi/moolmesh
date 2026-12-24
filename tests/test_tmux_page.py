@@ -1,6 +1,11 @@
 """The static /tmux page and its navigation links."""
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 STATIC = Path(__file__).resolve().parent.parent / "hub" / "dashboard" / "static"
 TMUX = STATIC / "tmux.html"
@@ -405,3 +410,155 @@ def test_tmux_page_saved_filters_mute_and_order_keys_are_host_scoped():
                    "liveFilters.hiddenLabels.push(token)",
                    "liveFilters.onlyLabel = liveFilters.onlyLabel === token ? '' : token"):
         assert needle in raw, f"missing {needle!r}"
+
+
+def test_tmux_page_view_selector_and_attention_board():
+    raw = _html()
+    for needle in ('<div class="view-select" id="view-select">',
+                   "Vista:", "por máquina", "atención",
+                   "VIEW_KEY = 'tmux:view'", "var viewMode = 'hosts'",
+                   "loadViewMode", "saveViewMode", "applyViewSelector",
+                   "setViewMode", "[data-view]", "grid-template-columns: repeat(4, minmax(0, 1fr))",
+                   "@media (min-width: 601px) and (max-width: 1023px)",
+                   ".view-btn { min-height: 32px; padding: 6px 10px; }"):
+        assert needle in raw, f"missing {needle!r}"
+    toolbar = raw.index('<div class="toolbar">')
+    view = raw.index('<div class="view-select" id="view-select">')
+    counts = raw.index('<div class="counts" id="counts"></div>', toolbar)
+    assert toolbar < view < counts
+    load = _js_function(raw, "loadViewMode")
+    assert "localStorage.getItem(VIEW_KEY)" in load
+    assert "'attention' : 'hosts'" in load
+    save = _js_function(raw, "saveViewMode")
+    assert "localStorage.setItem(VIEW_KEY, viewMode)" in save
+    render = _js_function(raw, "renderAll")
+    assert "viewMode === 'attention'" in render
+    assert "renderAttentionBoard(doc)" in render
+    assert "renderHosts(doc)" in render
+    rerender = _js_function(raw, "rerender")
+    assert "window.scrollTo(0, y)" in rerender
+
+
+def test_tmux_page_attention_board_cards_filters_and_columns():
+    raw = _html()
+    for needle in ("function boardColumns(doc, filters)",
+                   "function renderAttentionBoard(doc)",
+                   "function renderBoardCard(entry, colId)",
+                   "function renderQuietColumn(body, entries)",
+                   "'Te necesita'", "'Para revisar'", "'Trabajando'", "'Quietos'",
+                   "board-quiet-summary", "board-quiet-count", "attention-board",
+                   "hostVisibleForMain", "mainHiddenCats", "onlyAttention",
+                   "paneStateAgeChip(pane)", "agentProviderLabel(pane)",
+                   "hostAbbrevBadge(host, 'board-card-host')",
+                   "board-card-phrase", "labelChip(entry.window_label",
+                   "renderAttentionBoard(lastDoc)"):
+        assert needle in raw, f"missing {needle!r}"
+    board = _js_function(raw, "boardColumns")
+    assert "hiddenCats" in board and "hostVisible" in board
+    assert "activity === 'trabajando' || light === 'verde'" in board
+    assert "if (muted) colId = 'quietos';" in board
+    assert "olderFirst" in board
+    assert "col.panes[j + 1] = col.panes[j];" in board
+    card = _js_function(raw, "renderBoardCard")
+    assert "pane.dataset.key" not in card  # uses the delegated .pane click
+    assert "card.dataset.key = key" in card
+    assert "panePhraseText(pane)" in card
+    assert "paneStateAgeChip(pane)" in card
+    assert "hostAbbrevBadge(host" in card
+    assert "agentProviderLabel(pane)" in card
+    quiet = _js_function(raw, "renderQuietColumn")
+    assert "quietExpandedHosts" in quiet
+    assert "' · ' + list.length" in quiet
+    assert "renderAttentionBoard(lastDoc)" in quiet
+    board_render = _js_function(raw, "renderAttentionBoard")
+    assert "if (col.hidden) return;" in board_render
+    assert "only-attn" in board_render
+
+
+def _node_board_columns():
+    raw = _html()
+    source = _js_function(raw, "boardColumns")
+    doc = {
+        "hosts": [
+            {"host": "devbox", "sessions": [{"name": "lab", "windows": [
+                {"index": 1, "id": "@1", "name": "acme", "label": "acme",
+                 "muted": False, "panes": [
+                     {"key": "devbox/%1", "tmux_id": "1.0", "category": "agente",
+                      "attention": "te_necesita", "activity": "quieto",
+                      "light": "rojo", "state_since_s": 30},
+                     {"key": "devbox/%2", "tmux_id": "1.1", "category": "agente",
+                      "attention": "te_necesita", "activity": "quieto",
+                      "light": "rojo", "state_since_s": 120},
+                     {"key": "devbox/%3", "tmux_id": "1.2", "category": "agente",
+                      "attention": "para_revisar", "activity": "quieto",
+                      "light": "ambar", "state_since_s": 50},
+                     {"key": "devbox/%4", "tmux_id": "1.3", "category": "agente",
+                      "attention": "nada", "activity": "trabajando",
+                      "light": "verde", "state_since_s": 20},
+                     {"key": "devbox/%5", "tmux_id": "1.4", "category": "agente",
+                      "attention": "nada", "activity": "quieto",
+                      "light": "verde", "state_since_s": 10},
+                     {"key": "devbox/%6", "tmux_id": "1.5", "category": "shell_inactiva",
+                      "attention": "nada", "activity": "quieto",
+                      "light": "gris", "state_since_s": 400},
+                 ]},
+                {"index": 2, "id": "@2", "name": "globex", "label": "globex",
+                 "muted": True, "panes": [
+                     {"key": "devbox/%7", "tmux_id": "2.0", "category": "agente",
+                      "attention": "te_necesita", "activity": "quieto",
+                      "light": "rojo", "state_since_s": 60},
+                     {"key": "devbox/%8", "tmux_id": "2.1", "category": "agente",
+                      "attention": "nada", "activity": "trabajando",
+                      "light": "verde", "state_since_s": 40},
+                 ]},
+                {"index": 3, "id": "@3", "name": "logs", "label": "logs",
+                 "muted": False, "panes": [
+                     {"key": "devbox/%9", "tmux_id": "3.0",
+                      "category": "monitor_flujo", "attention": "nada",
+                      "activity": "quieto", "light": "gris", "state_since_s": 500},
+                 ]},
+            ]}]},
+            {"host": "far", "sessions": [{"name": "x", "windows": [
+                {"index": 0, "id": "@9", "name": "w", "label": "w",
+                 "muted": False, "panes": [
+                     {"key": "far/%1", "tmux_id": "0.0", "category": "agente",
+                      "attention": "te_necesita", "activity": "quieto",
+                      "light": "rojo", "state_since_s": 999},
+                 ]}]}]},
+        ]
+    }
+    filters = {
+        "hiddenCats": ["monitor_flujo"],
+        "onlyAttention": False,
+        "visibleHosts": ["devbox"],
+    }
+    script = source + """
+const doc = %s;
+const filters = %s;
+const out = {};
+const cols = boardColumns(doc, filters);
+out.columns = cols.map(function (c) {
+  return {id: c.id, hidden: c.hidden, keys: c.panes.map(function (e) { return e.key; })};
+});
+const only = boardColumns(doc, {hiddenCats: [], onlyAttention: true, visibleHosts: ['devbox']});
+out.only = only.map(function (c) { return c.hidden; });
+console.log(JSON.stringify(out));
+""" % (json.dumps(doc), json.dumps(filters))
+    result = subprocess.run([shutil.which("node"), "-e", script],
+                            capture_output=True, text=True, check=True)
+    return json.loads(result.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_tmux_page_board_columns_pure_function_splits_and_sorts():
+    out = _node_board_columns()
+    cols = {c["id"]: c for c in out["columns"]}
+    assert [c["id"] for c in out["columns"]] == [
+        "te_necesita", "para_revisar", "trabajando", "quietos"]
+    assert cols["te_necesita"]["keys"] == ["devbox/%2", "devbox/%1"]
+    assert cols["para_revisar"]["keys"] == ["devbox/%3"]
+    assert cols["trabajando"]["keys"] == ["devbox/%4", "devbox/%5"]
+    assert cols["quietos"]["keys"] == [
+        "devbox/%6", "devbox/%7", "devbox/%8"]
+    assert all(c["hidden"] is False for c in out["columns"])
+    assert out["only"] == [False, False, True, True]
