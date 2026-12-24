@@ -1634,6 +1634,13 @@
     if (!pane) return;
     dialogState = { key: key };
     dialogReturnKey = key;
+    if (paneAttention(pane) === 'para_revisar') {
+      postJson('/api/tmux/seen', { keys: [key] }).then(function () {
+        refreshNow();
+      }, function () {
+        refreshNow();
+      });
+    }
     var backdrop = document.getElementById('dialog-backdrop');
     if (backdrop) backdrop.hidden = false;
     if (pane.private === true) {

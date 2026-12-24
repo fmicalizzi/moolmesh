@@ -270,3 +270,34 @@ def test_tmux_page_indications_filter_chip_and_style():
                    "side-entry-indicacion", "kind === 'indicacion'",
                    "📨 recibió indicación"):
         assert needle in raw, f"missing {needle!r}"
+
+
+def _js_function(raw: str, name: str) -> str:
+    start = raw.index("function " + name + "(")
+    opening = raw.index("{", start)
+    depth = 0
+    for idx in range(opening, len(raw)):
+        if raw[idx] == "{":
+            depth += 1
+        elif raw[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return raw[start:idx + 1]
+    raise AssertionError(f"unterminated function {name}")
+
+
+def test_tmux_page_popover_marks_review_pane_seen_on_open():
+    raw = _html()
+    body = _js_function(raw, "openPane")
+    assert "paneAttention(pane) === 'para_revisar'" in body
+    assert "postJson('/api/tmux/seen', { keys: [key] })" in body
+    assert body.count("postJson('/api/tmux/seen'") == 1
+    assert "refreshNow()" in body
+    seen_at = body.index("postJson('/api/tmux/seen'")
+    dialog_at = body.index("renderDialog()")
+    assert seen_at < dialog_at
+    render = _js_function(raw, "renderDialog")
+    assert "paneAttention(pane) === 'para_revisar'" in render
+    assert render.index("addEventListener('click'") < render.index(
+        "postJson('/api/tmux/seen', { keys: [key] })")
+
