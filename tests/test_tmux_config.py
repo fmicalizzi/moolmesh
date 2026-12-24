@@ -21,6 +21,7 @@ def test_tmux_defaults():
     assert config.tmux_agent_max_chars == 3000
     assert config.tmux_max_per_server == 2
     assert config.tmux_history_days == 7
+    assert config.tmux_feed_hours == 24
     assert config.tmux_denylist_file == "~/.moolmesh/privacy-denylist.txt"
     assert config.tmux_dashboard_url == ""
     assert config.tmux_ssh_options == []
@@ -42,6 +43,7 @@ max_chars = 4000
 agent_max_chars = 2000
 max_per_server = 3
 history_days = 14
+feed_hours = 36
 denylist_file = "~/.moolmesh/deny.txt"
 dashboard_url = "http://localhost:5200"
 ssh_options = ["-p", "2222"]
@@ -71,6 +73,7 @@ key_var = ""
     assert config.tmux_agent_max_chars == 2000
     assert config.tmux_max_per_server == 3
     assert config.tmux_history_days == 14
+    assert config.tmux_feed_hours == 36
     assert config.tmux_denylist_file == "~/.moolmesh/deny.txt"
     assert config.tmux_dashboard_url == "http://localhost:5200"
     assert config.tmux_ssh_options == ["-p", "2222"]
@@ -90,8 +93,8 @@ key_var = ""
                   "tmux_remote_interval", "tmux_capture_lines",
                   "tmux_max_chars", "tmux_agent_max_chars",
                   "tmux_max_per_server", "tmux_history_days",
-                  "tmux_denylist_file", "tmux_dashboard_url",
-                  "tmux_ssh_options", "tmux_muted"):
+                  "tmux_feed_hours", "tmux_denylist_file",
+                  "tmux_dashboard_url", "tmux_ssh_options", "tmux_muted"):
         assert getattr(again, field) == getattr(config, field)
 
 
@@ -108,6 +111,7 @@ max_chars = true
 agent_max_chars = "lots"
 max_per_server = -1
 history_days = 1.5
+feed_hours = "nope"
 denylist_file = 42
 dashboard_url = ["x"]
 ssh_options = [1, 2]
@@ -125,6 +129,7 @@ llm_servers = "nope"
     assert config.tmux_agent_max_chars == defaults.tmux_agent_max_chars
     assert config.tmux_max_per_server == defaults.tmux_max_per_server
     assert config.tmux_history_days == defaults.tmux_history_days
+    assert config.tmux_feed_hours == defaults.tmux_feed_hours
     assert config.tmux_denylist_file == defaults.tmux_denylist_file
     assert config.tmux_dashboard_url == defaults.tmux_dashboard_url
     assert config.tmux_ssh_options == defaults.tmux_ssh_options
@@ -156,6 +161,15 @@ def test_config_without_tmux_is_byte_identical(tmp_path, monkeypatch):
     loaded = load_config()
     save_config(loaded)
     assert path.read_text(encoding="utf-8") == original
+
+
+def test_tmux_feed_hours_fits_history_days(tmp_path, monkeypatch):
+    path = _use_tmp_config(tmp_path, monkeypatch)
+    path.write_text("[tmux]\nhistory_days = 1\nfeed_hours = 48\n",
+                    encoding="utf-8")
+    config = load_config()
+    assert config.tmux_history_days == 1
+    assert config.tmux_feed_hours == 24
 
 
 def test_tmux_strings_are_escaped(tmp_path, monkeypatch):

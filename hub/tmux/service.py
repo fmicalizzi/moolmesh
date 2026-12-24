@@ -1,6 +1,7 @@
 """Tmux observer service: sweeps, signals, LLM phrases and the API document."""
 from __future__ import annotations
 
+import re
 import socket
 import threading
 import time
@@ -13,7 +14,8 @@ from hub.tmux.agents import (last_event_times, last_messages,
 from hub.tmux.category import categorize
 from hub.tmux.model import (CAT_OTHER, CAT_SHELL_IDLE, CATEGORIES, LIGHT_GREY,
                             LIGHT_RED, STATE_ACTIVE, PaneRaw, PaneView, Phrase,
-                            Signals, api_document)
+                            Signals, api_document, mask_visible_names,
+                            served_window_key)
 from hub.tmux.redact import redact
 from hub.tmux.signals import SignalTracker, load_denylist
 
@@ -21,6 +23,10 @@ log = get("tmux.service")
 
 # Seconds before a pane whose phrase request failed is asked again.
 RETRY_AFTER = 60.0
+# Minimum seconds between two phrase feed events for the same pane.
+PHRASE_FEED_MIN_INTERVAL = 150.0
+TYPING_FEED_TEXT = "tú escribiendo"
+_HOUR_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
 # Cache TTLs for the likely agent mapping and the sessions' newest event.
 PROBABLE_TTL = 60.0
 EVENT_TIMES_TTL = 15.0
@@ -69,12 +75,20 @@ def _events_db_path() -> Path:
     return Path.home() / ".moolmesh" / "events.db"
 
 
-def window_mute_key(host: str, session: str, window_name: str) -> str:
+def window_mute_key(host: str, session: str, window_name: str,
+                    hide_project_names: bool = False) -> str:
+    if hide_project_names:
+        return served_window_key(host, session, window_name, True)
     return f"{host}:{session}:{window_name}"
 
 
 def mute_key(raw: PaneRaw) -> str:
     return window_mute_key(raw.host, raw.session, raw.window_name)
+
+
+def _norm_phrase(text: str) -> str:
+    cleaned = _HOUR_RE.sub("HH:MM", str(text or ""))
+    return " ".join(cleaned.split())
 
 
 def is_valid_mute_key(key: str) -> bool:
@@ -214,6 +228,14 @@ class TmuxService:
         self._event_times: dict[str, float | None] = {}
         self._event_times_at: float | None = None
         self._phrases: dict[str, Phrase] = self.store.load_phrases()
+        self._feed_phrase_norm: dict[str, str] = {
+            key: _norm_phrase(phrase.text)
+            for key, phrase in self._phrases.items() if phrase.text}
+        self._feed_phrase_at: dict[str, float] = {}
+        load_phrase_times = getattr(self.store, "load_feed_phrase_times", None)
+        if load_phrase_times is not None:
+            self._feed_phrase_at = dict(load_phrase_times() or {})
+        self._typing_prev: dict[str, bool] = {}
         self._llm_categories: dict[str, tuple[str, str]] = {}
         for key, phrase in self._phrases.items():
             category = getattr(phrase, "llm_category", "")
@@ -276,6 +298,8 @@ class TmuxService:
                     signals[raw.key].agent = None
             self._apply_categories(remaining, signals)
             auto_seen = self._update_attention_locked(remaining, signals, now)
+            typing_events = self._collect_typing_events_locked(
+                remaining, signals, now)
             self._signals = signals
             self._track_active(signals, now)
             self._hosts[host] = status
@@ -283,7 +307,33 @@ class TmuxService:
                           if pane.key in signals]
         for key, finished_at in auto_seen.items():
             self.store.mark_seen(key, finished_at, "tmux", now)
+        muted = self.muted_keys()
+        add_feed = getattr(self.store, "add_feed_event", None)
+        if add_feed is not None:
+            for event in typing_events:
+                if event[4] not in muted:
+                    add_feed(*event)
         self.store.save_sweep([status], host_panes, now)
+
+    def _collect_typing_events_locked(
+            self, raws: dict[str, PaneRaw], signals: dict[str, Signals],
+            now: float) -> list[tuple]:
+        events: list[tuple] = []
+        for raw in raws.values():
+            key = raw.key
+            att = self._attention.get(key)
+            typing = bool(getattr(att, "typing", False)) if att is not None else False
+            was = self._typing_prev.get(key, False)
+            if typing and not was:
+                sig = signals.get(key)
+                events.append((
+                    now, key, "escribiendo", TYPING_FEED_TEXT, mute_key(raw),
+                    sig.category if sig is not None else "",
+                    f"{raw.window_index}.{raw.pane_index}"))
+            self._typing_prev[key] = typing
+        for key in [k for k in self._typing_prev if k not in raws]:
+            self._typing_prev.pop(key, None)
+        return events
 
     def _update_attention_locked(self, raws: dict[str, PaneRaw],
                                  signals: dict[str, Signals],
@@ -387,20 +437,50 @@ class TmuxService:
                 self.store.save_sweep(hosts, pairs, moment)
         return len(updates)
 
+    def resolve_window_key(self, served: str) -> str | None:
+        """Resolve a served window key (possibly masked) to the real one."""
+        if not is_valid_mute_key(served):
+            return None
+        candidates: set[str] = set(
+            getattr(self.config, "tmux_muted", []) or [])
+        with self._lock:
+            raws = list(self._raws.values())
+        for raw in raws:
+            candidates.add(mute_key(raw))
+        load_muted = getattr(self.store, "load_muted", None)
+        if load_muted is not None:
+            candidates |= set(load_muted() or ())
+        load_orders = getattr(self.store, "load_orders", None)
+        if load_orders is not None:
+            for keys in (load_orders() or {}).values():
+                candidates.update(keys or [])
+        if served in candidates:
+            return served
+        for real in candidates:
+            parts = real.split(":", 2)
+            if len(parts) == 3 and served_window_key(
+                    parts[0], parts[1], parts[2], True) == served:
+                return real
+        if served.split(":", 2)[2].startswith("#"):
+            return None
+        return served
+
     def mark_window_seen(self, window_key: str) -> int:
         """Mark as seen every pane of the window identified by mute_key."""
-        if not is_valid_mute_key(window_key):
+        real_key = self.resolve_window_key(window_key)
+        if real_key is None:
             return 0
         with self._lock:
             keys = [key for key, raw in self._raws.items()
-                    if mute_key(raw) == window_key]
+                    if mute_key(raw) == real_key]
         return self.mark_seen(keys)
 
     def set_muted(self, key: str, muted: bool) -> bool:
         """Persist the muted flag of a window key; False if invalid shape."""
-        if not is_valid_mute_key(key):
+        real_key = self.resolve_window_key(key)
+        if real_key is None:
             return False
-        self.store.set_muted(key, bool(muted), self._clock())
+        self.store.set_muted(real_key, bool(muted), self._clock())
         return True
 
     def muted_keys(self) -> set[str]:
@@ -421,15 +501,20 @@ class TmuxService:
             return False
         prefix = f"{scope}:"
         seen: set[str] = set()
+        resolved_keys: list[str] = []
         for key in keys:
-            if not isinstance(key, str) or key in seen:
+            if not isinstance(key, str):
                 return False
-            if not is_valid_mute_key(key) or not key.startswith(prefix):
+            real = self.resolve_window_key(key)
+            if real is None or real in seen:
                 return False
-            seen.add(key)
+            if not is_valid_mute_key(real) or not real.startswith(prefix):
+                return False
+            seen.add(real)
+            resolved_keys.append(real)
         load_orders = getattr(self.store, "load_orders", None)
         previous = load_orders().get(scope, []) if load_orders else []
-        result = list(keys)
+        result = list(resolved_keys)
         for old_key in previous:
             if old_key not in seen:
                 seen.add(old_key)
@@ -447,6 +532,46 @@ class TmuxService:
     def orders(self) -> dict[str, list[str]]:
         load_orders = getattr(self.store, "load_orders", None)
         return dict(load_orders() or {}) if load_orders else {}
+
+    def _phrase_feed_text(self, raw: PaneRaw, text: str) -> str:
+        out = redact(str(text or "").strip())
+        if not out:
+            return ""
+        if getattr(self.config, "hide_project_names", False):
+            folder = (raw.path.rstrip("/").rsplit("/", 1)[-1]
+                      if raw.path else "")
+            names = [folder, raw.window_name]
+            with self._lock:
+                raws = list(self._raws.values())
+            for other in raws:
+                names.append(other.window_name)
+                if other.path:
+                    names.append(other.path.rstrip("/").rsplit("/", 1)[-1])
+            out = mask_visible_names(out, names, True)
+            out = redact(out)
+        return out
+
+    def _record_phrase_event(self, key: str, raw: PaneRaw, sig: Signals | None,
+                             text: str, now: float) -> None:
+        masked = self._phrase_feed_text(raw, text)
+        if not masked:
+            return
+        if mute_key(raw) in self.muted_keys():
+            return
+        norm = _norm_phrase(masked)
+        if self._feed_phrase_norm.get(key) == norm:
+            return
+        self._feed_phrase_norm[key] = norm
+        last_at = self._feed_phrase_at.get(key)
+        if last_at is not None and now - last_at < PHRASE_FEED_MIN_INTERVAL:
+            return
+        add_feed = getattr(self.store, "add_feed_event", None)
+        if add_feed is None:
+            return
+        add_feed(now, key, "frase", masked, mute_key(raw),
+                 sig.category if sig is not None else "",
+                 f"{raw.window_index}.{raw.pane_index}")
+        self._feed_phrase_at[key] = now
 
     def refresh_phrases(self) -> None:
         if self.llm_client is None:
@@ -554,6 +679,9 @@ class TmuxService:
                 current_sig = self._signals.get(key)
                 if current_sig is not None and raw is not None:
                     current_sig.category = final_category or _programmatic_category(raw)
+            if raw is not None:
+                self._record_phrase_event(key, raw, signals.get(key),
+                                          saved.text, now)
             if raw is None:
                 continue
             win_key = f"{raw.host}/{raw.session}/{raw.window_id}"
@@ -630,9 +758,24 @@ class TmuxService:
                    signals: dict[str, Signals],
                    pane_phrases: list[Phrase], now: float) -> Phrase:
         llm_mod = _llm_module()
+        hide = getattr(self.config, "hide_project_names", False)
         texts = [p.text for p in pane_phrases if p.text]
+        if hide:
+            names = [window_name]
+            with self._lock:
+                raws = list(self._raws.values())
+            for raw in raws:
+                names.append(raw.window_name)
+                if raw.path:
+                    names.append(raw.path.rstrip("/").rsplit("/", 1)[-1])
+            texts = [mask_visible_names(text, names, True) for text in texts]
+            window_for_llm = mask_visible_names(
+                window_name, [window_name], True)
+        else:
+            window_for_llm = window_name
         try:
-            summary = llm_mod.summary_for_window(self.llm_client, window_name, texts)
+            summary = llm_mod.summary_for_window(
+                self.llm_client, window_for_llm, texts)
             if summary.text:
                 return summary
         except llm_mod.LLMUnavailable as exc:

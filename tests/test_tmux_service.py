@@ -8,13 +8,14 @@ import pytest
 
 import hub.tmux.service as service_module
 from hub.cache.event_store import EventStore
-from hub.config import HubConfig
+from hub.config import HubConfig, masked_label
 from hub.tmux.model import (CAT_AGENT, CAT_SERVER, LIGHT_AMBER, LIGHT_GREEN,
                             LIGHT_GREY,
                             LIGHT_RED, STATE_ACTIVE, STATE_IDLE, STATE_WAITING,
                             AgentLink, HostStatus, PaneRaw, Phrase, Signals)
 from hub.tmux.service import TmuxService
 from hub.tmux.store import TmuxStore
+from hub.tmux.http import activity_payload
 
 
 
@@ -1145,5 +1146,230 @@ def test_default_config_runs_programmatically_without_network(tmp_path,
         pane = doc["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
         assert pane["phrase"] == "" and pane["detail"] == ""
         assert "supersecret" not in json.dumps(doc)
+    finally:
+        store.close()
+
+
+def test_phrase_feed_events_rate_limit_and_normalization(tmp_path,
+                                                          monkeypatch):
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        state = {"text": "listo 12:34"}
+        fake_llm = FakeLLM(
+            phrase_fn=lambda c, ctx, s: Phrase(state["text"],
+                                               generated_at=5.0))
+        _patch_modules(monkeypatch, FakeContext(), fake_llm,
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        monkeypatch.setattr(service_module, "_events_db_path",
+                            lambda: tmp_path / "absent.db")
+        clock = Clock(1000.0)
+        collector = FakeCollector(local=[_raw("%1", content="screen")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=clock)
+        service.sweep_local()
+        service.refresh_phrases()
+        rows = store.load_feed()
+        assert len(rows) == 1
+        assert rows[0]["kind"] == "frase"
+        assert rows[0]["text"] == "listo 12:34"
+        assert rows[0]["pane_key"] == "devbox/%1"
+        assert rows[0]["window_key"] == "devbox:lab:w"
+        assert rows[0]["category"] == "agente"
+        assert rows[0]["tmux_id"] == "0.0"
+
+        clock.now = 1050.0
+        state["text"] = "listo   12:35"
+        service.refresh_phrases()
+        assert len(store.load_feed()) == 1
+        clock.now = 1060.0
+        state["text"] = "nuevo"
+        service.refresh_phrases()
+        assert len(store.load_feed()) == 1
+        clock.now = 1250.0
+        state["text"] = "otro"
+        service.refresh_phrases()
+        rows = store.load_feed()
+        assert [row["text"] for row in rows] == ["listo 12:34", "otro"]
+        clock.now = 1260.0
+        service.refresh_phrases()
+        assert len(store.load_feed()) == 2
+    finally:
+        store.close()
+
+
+def test_typing_feed_event_on_false_to_true_only(tmp_path, monkeypatch):
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        class TypingTracker:
+            def __init__(self):
+                self.typing = False
+
+            def update(self, items, now, seen=None):
+                return {
+                    raw.key: SimpleNamespace(
+                        activity="trabajando" if self.typing else "quieto",
+                        attention="nada",
+                        light="verde" if self.typing else "gris",
+                        reason="", finished_at=None, last_activity_at=None,
+                        seen=False, typing=self.typing)
+                    for raw, _sig in items}
+
+            def drain_auto_seen(self):
+                return {}
+
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        clock = Clock(1000.0)
+        collector = FakeCollector(local=[_raw("%1", content="screen")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=clock)
+        tracker = TypingTracker()
+        service._attention_tracker = tracker
+        service.sweep_local()
+        assert store.load_feed() == []
+
+        tracker.typing = True
+        clock.now = 1005.0
+        service.sweep_local()
+        rows = store.load_feed()
+        assert len(rows) == 1
+        assert rows[0]["kind"] == "escribiendo"
+        assert rows[0]["text"] == "tú escribiendo"
+        assert rows[0]["pane_key"] == "devbox/%1"
+        assert rows[0]["window_key"] == "devbox:lab:w"
+
+        clock.now = 1010.0
+        service.sweep_local()
+        assert len(store.load_feed()) == 1
+        tracker.typing = False
+        service.sweep_local()
+        tracker.typing = True
+        clock.now = 1020.0
+        service.sweep_local()
+        rows = store.load_feed()
+        assert len(rows) == 2
+        assert all(row["kind"] == "escribiendo"
+                   and row["text"] == "tú escribiendo" for row in rows)
+    finally:
+        store.close()
+
+
+def test_phrase_feed_masks_names_and_private_uses_metadata(tmp_path,
+                                                             monkeypatch):
+    deny = tmp_path / "deny.txt"
+    deny.write_text("privado\n", encoding="utf-8")
+    config = HubConfig(hide_project_names=True,
+                       tmux_denylist_file=str(deny))
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        fake_llm = FakeLLM(phrase_fn=lambda c, ctx, s: Phrase(
+            "Trabaja en ACME-BILLING y /home/u/acme-billing",
+            generated_at=5.0))
+        _patch_modules(monkeypatch, FakeContext(), fake_llm,
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        monkeypatch.setattr(service_module, "_events_db_path",
+                            lambda: tmp_path / "absent.db")
+        collector = FakeCollector(local=[
+            _raw("%1", wname="acme-billing",
+                 path="/home/u/acme-billing", content="pantalla uno"),
+            _raw("%2", pidx=1, wname="secret",
+                 path="/home/u/privado/app", content="PANTALLA-SECRETA"),
+        ])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock(1000.0))
+        service.sweep_local()
+        service.refresh_phrases()
+        rows = {row["pane_key"]: row for row in store.load_feed()}
+        masked = masked_label("acme-billing", True)
+        work = rows["devbox/%1"]
+        assert "acme-billing" not in work["text"].lower()
+        assert masked in work["text"]
+        assert work["window_key"] == "devbox:lab:acme-billing"
+        private = rows["devbox/%2"]
+        assert "PANTALLA-SECRETA" not in private["text"]
+        assert "contenido oculto por privacidad" in private["text"]
+
+        doc_raw = json_text(service.document()).lower()
+        assert "acme-billing" not in doc_raw
+        activity = activity_payload(service, now=1000.0)
+        assert "acme-billing" not in json_text(activity).lower()
+    finally:
+        store.close()
+
+
+def json_text(payload):
+    import json
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def test_resolve_served_keys_for_mute_order_and_seen(tmp_path, monkeypatch):
+    import json
+
+    from hub.config import masked_label
+    from hub.tmux.model import served_window_key
+
+    config = HubConfig(hide_project_names=True)
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        raw1 = _raw("%1", wname="acme-billing",
+                    path="/home/u/acme-billing", content="one")
+        raw1.window_id = "@1"
+        raw2 = _raw("%2", widx=1, pidx=1, wname="globex",
+                    path="/home/u/globex", content="two")
+        raw2.window_id = "@2"
+        collector = FakeCollector(local=[raw1, raw2])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=None,
+                              clock=Clock(1000.0))
+        service.sweep_local()
+        doc = service.document()
+        raw_doc = json.dumps(doc, ensure_ascii=False).lower()
+        assert "acme-billing" not in raw_doc and "globex" not in raw_doc
+        served1 = served_window_key("devbox", "lab", "acme-billing", True)
+        served2 = served_window_key("devbox", "lab", "globex", True)
+        windows = {w["name"]: w for w in
+                   doc["hosts"][0]["sessions"][0]["windows"]}
+        assert set(windows) == {masked_label("acme-billing", True),
+                                masked_label("globex", True)}
+        assert {w["mute_key"] for w in windows.values()} == {served1, served2}
+        assert service.resolve_window_key(served1) == "devbox:lab:acme-billing"
+
+        assert service.set_muted(served1, True) is True
+        assert store.load_muted() == {"devbox:lab:acme-billing"}
+        doc = service.document()
+        acme_window = next(
+            w for w in doc["hosts"][0]["sessions"][0]["windows"]
+            if w["mute_key"] == served1)
+        assert acme_window["muted"] is True
+
+        assert service.set_order("devbox", "lab", [served2, served1]) is True
+        assert store.load_orders()["devbox:lab"] == [
+            "devbox:lab:globex", "devbox:lab:acme-billing"]
+        doc = service.document()
+        session = doc["hosts"][0]["sessions"][0]
+        assert session["custom_order"] is True
+        assert [w["mute_key"] for w in session["windows"]] == [served2, served1]
+
+        service._attention["devbox/%1"] = SimpleNamespace(
+            finished_at=123.0, seen=False)
+        assert service.mark_window_seen(served1) == 1
+        assert store.load_seen()["devbox/%1"] == 123.0
+        assert service.set_order(
+            "devbox", "lab", ["devbox:lab:#deadbeef00"]) is False
     finally:
         store.close()

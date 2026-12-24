@@ -80,6 +80,7 @@
          "state": "ESPERA",
          "activity": "quieto",
          "attention": "te_necesita",
+         "typing": false,
          "light": "rojo",
          "reason": "pide permiso",
          "reasons": [
@@ -118,6 +119,7 @@
          "state": "QUIETO",
          "activity": "quieto",
          "attention": "nada",
+         "typing": false,
          "light": "gris",
          "reason": "inactiva",
          "reasons": [],
@@ -172,6 +174,7 @@
          "state": "ACTIVO",
          "activity": "trabajando",
          "attention": "nada",
+         "typing": false,
          "light": "verde",
          "reason": "trabajando",
          "reasons": [
@@ -210,6 +213,7 @@
          "state": "ERROR",
          "activity": "quieto",
          "attention": "te_necesita",
+         "typing": false,
          "light": "rojo",
          "reason": "error al final",
          "reasons": [
@@ -266,6 +270,7 @@
          "state": "QUIETO",
          "activity": "quieto",
          "attention": "para_revisar",
+         "typing": false,
          "light": "ambar",
          "reason": "terminó, para revisar",
          "reasons": [
@@ -296,6 +301,7 @@
          "state": "QUIETO",
          "activity": "quieto",
          "attention": "nada",
+         "typing": false,
          "light": "gris",
          "reason": "oculto por privacidad",
          "reasons": [

@@ -472,3 +472,55 @@ def test_order_table_roundtrip_update_and_clear(tmp_path):
             reopened.close()
     finally:
         store.close()
+
+
+def test_feed_table_roundtrip_redaction_prune_and_indexes(tmp_path):
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        token = "ghp_" + "a" * 24
+        store.add_feed_event(
+            10.0, "devbox/%1", "frase", f"token {token}",
+            "devbox:lab:w", "agente", "0.0")
+        store.add_feed_event(
+            20.0, "devbox/%2", "escribiendo", "tú escribiendo",
+            "devbox:lab:w", "agente", "0.1")
+        rows = store.load_feed()
+        assert [row["ts"] for row in rows] == [10.0, 20.0]
+        first = rows[0]
+        assert first["pane_key"] == "devbox/%1"
+        assert first["kind"] == "frase"
+        assert token not in first["text"] and "[REDACTADO]" in first["text"]
+        assert first["window_key"] == "devbox:lab:w"
+        assert first["category"] == "agente"
+        assert first["tmux_id"] == "0.0"
+        assert rows[1]["kind"] == "escribiendo"
+
+        assert [r["ts"] for r in store.load_feed(since=10.0)] == [20.0]
+        assert [r["ts"] for r in store.load_feed(before=20.0)] == [10.0]
+        assert [r["ts"] for r in store.load_feed(limit=1)] == [10.0]
+        assert store.load_feed_phrase_times() == {"devbox/%1": 10.0}
+
+        now = 1_000_000.0
+        store.add_feed_event(
+            now - 100.0, "devbox/%1", "frase", "nueva",
+            "devbox:lab:w", "agente", "0.0")
+        removed = store.prune(days=7, now=now)
+        assert removed == 0
+        assert [row["ts"] for row in store.load_feed()] == [now - 100.0]
+
+        feed_indexes = {row[1] for row in store._conn.execute(
+            "PRAGMA index_list(tmux_feed)")}
+        history_indexes = {row[1] for row in store._conn.execute(
+            "PRAGMA index_list(history)")}
+        assert "idx_tmux_feed_ts" in feed_indexes
+        assert "idx_history_ts" in history_indexes
+        plan = " ".join(str(row[-1]) for row in store._conn.execute(
+            "EXPLAIN QUERY PLAN SELECT ts, key, state, light FROM history "
+            "WHERE ts > ? ORDER BY ts", (0.0,)))
+        assert "idx_history_ts" in plan
+        feed_plan = " ".join(str(row[-1]) for row in store._conn.execute(
+            "EXPLAIN QUERY PLAN SELECT ts FROM tmux_feed "
+            "WHERE ts > ? ORDER BY ts", (0.0,)))
+        assert "idx_tmux_feed_ts" in feed_plan
+    finally:
+        store.close()

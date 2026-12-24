@@ -16,6 +16,8 @@ but nothing in this package writes to a pane: the observer is read-only.
 """
 from __future__ import annotations
 
+import hashlib
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -187,6 +189,31 @@ def _age(now: float, then: float) -> int | None:
     return int(max(0.0, now - then)) if then else None
 
 
+def mask_visible_names(text: str, names, hide_project_names: bool) -> str:
+    """Replace real project/window names with their masked alias."""
+    if not hide_project_names or not text:
+        return str(text or "")
+    out = str(text)
+    clean = sorted({str(name) for name in (names or []) if str(name)},
+                   key=len, reverse=True)
+    for name in clean:
+        alias = masked_label(name, True)
+        pattern = rf"(?<!\w){re.escape(name)}(?!\w)"
+        out = re.sub(pattern, lambda _m, a=alias: a, out,
+                     flags=re.IGNORECASE)
+    return out
+
+
+def served_window_key(host: str, session: str, window_name: str,
+                      hide_project_names: bool) -> str:
+    """The window key as served to clients (hashed when names are hidden)."""
+    if hide_project_names:
+        digest = hashlib.sha1(
+            str(window_name).encode("utf-8", "replace")).hexdigest()[:10]
+        return f"{host}:{session}:#{digest}"
+    return f"{host}:{session}:{window_name}"
+
+
 def api_document(hosts: list[HostStatus], panes: list[PaneView],
                  summaries: dict[str, Phrase], llm_status: dict[str, Any],
                  now: float,
@@ -217,7 +244,7 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                             "key", "pane_id", "index", "tmux_id", "top",
                             "left", "command", "category", "project",
                             "location", "detail", "state", "activity",
-                            "attention", "light", "reason", "reasons",
+                            "attention", "typing", "light", "reason", "reasons",
                             "finished_ago_s", "seen", "changed_ago_s",
                             "phrase", "phrase_age_s", "phrase_error",
                             "private", "agent": null | {"provider",
@@ -232,12 +259,23 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
     session has a saved ``orders`` entry (``custom_order`` true), its
     windows listed there come first in that order and the rest follow by
     tmux index; a window's ``index`` and its panes' order never change.
+    With ``hide_project_names`` window ``name``/``label`` are masked, the
+    window ``mute_key`` is ``<host>:<session>:#<sha1(name)[:10]>`` and
+    visible text masks the known project/window names.
     """
     counts = {light: 0 for light in LIGHTS}
     counts.update({"te_necesita": 0, "para_revisar": 0,
                    "trabajando": 0, "quietos": 0})
     muted_set = set(muted or ())
     tree: dict[str, dict[str, dict[str, Any]]] = {}
+    window_real_keys: dict[tuple[str, str, str], str] = {}
+    global_mask_names: list[str] = []
+    for view in panes:
+        raw = view.raw
+        folder = (raw.path.rstrip("/").rsplit("/", 1)[-1] if raw.path else "")
+        for name in (raw.window_name, folder):
+            if name and name not in global_mask_names:
+                global_mask_names.append(name)
     for view in sorted(panes, key=lambda v: (v.raw.host, v.raw.session,
                                              v.raw.window_index,
                                              v.raw.pane_index)):
@@ -246,7 +284,7 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
         counts[light] += 1
         activity = getattr(att, "activity", "quieto") if att is not None else "quieto"
         attention = getattr(att, "attention", "nada") if att is not None else "nada"
-        reason = redact(getattr(att, "reason", "") or "") if att is not None else ""
+        typing = bool(getattr(att, "typing", False)) if att is not None else False
         finished_at = getattr(att, "finished_at", None) if att is not None else None
         seen = bool(getattr(att, "seen", False)) if att is not None else False
         if attention == "te_necesita":
@@ -267,12 +305,23 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                      "url": f"{agent_url}/?session={sig.agent.session_id}"}
         sessions = tree.setdefault(raw.host, {})
         windows = sessions.setdefault(raw.session, {})
-        window_key = f"{raw.host}:{raw.session}:{raw.window_name}"
+        window_real = f"{raw.host}:{raw.session}:{raw.window_name}"
+        window_served = served_window_key(raw.host, raw.session,
+                                          raw.window_name, hide_project_names)
+        win_name = masked_label(raw.window_name, hide_project_names)
+        window_map_key = (raw.host, raw.session, raw.window_id)
+        window_real_keys[window_map_key] = window_real
+
+        def mask(text):
+            return mask_visible_names(redact(text), global_mask_names,
+                                      hide_project_names)
+
         win = windows.setdefault(raw.window_id, {
-            "index": raw.window_index, "name": raw.window_name,
-            "id": raw.window_id,
-            "label": masked_label(raw.window_name, hide_project_names),
-            "mute_key": window_key, "muted": window_key in muted_set,
+            "index": raw.window_index, "name": win_name,
+            "id": raw.window_id, "label": win_name,
+            "mute_key": window_served,
+            "muted": (window_real in muted_set
+                      or window_served in muted_set),
             "light": LIGHT_GREY, "activity": LIGHT_GREY,
             "needs": 0, "review": 0, "dots": [],
             "summary": "", "summary_age_s": None,
@@ -283,17 +332,18 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
             "top": raw.pane_top, "left": raw.pane_left,
             "command": raw.command, "category": sig.category,
             "project": sig.project, "location": sig.location,
-            "detail": redact(ph.detail) if ph else "", "state": sig.state,
-            "activity": activity, "attention": attention,
-            "light": light, "reason": reason,
-            "reasons": [redact(r) for r in sig.reasons],
+            "detail": mask(ph.detail) if ph else "", "state": sig.state,
+            "activity": activity, "attention": attention, "typing": typing,
+            "light": light, "reason": mask(getattr(att, "reason", "") or "")
+            if att is not None else "",
+            "reasons": [mask(r) for r in sig.reasons],
             "finished_ago_s": _age(now, finished_at),
             "seen": seen,
             "typing": bool(getattr(att, "typing", False)) if att is not None else False,
             "changed_ago_s": _age(now, sig.changed_at),
-            "phrase": redact(ph.text) if ph else "",
+            "phrase": mask(ph.text) if ph else "",
             "phrase_age_s": _age(now, ph.generated_at) if ph else None,
-            "phrase_error": redact(ph.error) if ph else "",
+            "phrase_error": mask(ph.error) if ph else "",
             "private": sig.private, "agent": agent})
     out_hosts = []
     orders_map = orders or {}
@@ -307,7 +357,10 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                         in enumerate(saved_order or [])}
 
             def _window_sort_key(window):
-                pos = position.get(window["mute_key"])
+                real_key = window_real_keys.get(
+                    (hs.host, sname, window["id"]),
+                    window["mute_key"])
+                pos = position.get(real_key)
                 if pos is not None:
                     return (0, pos, window["index"])
                 return (1, window["index"], window["index"])
@@ -336,7 +389,9 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                                           "phrase": last["phrase"]}
                 summ = summaries.get(f"{hs.host}/{sname}/{w['id']}")
                 if summ:
-                    w["summary"] = redact(summ.text)
+                    w["summary"] = mask_visible_names(
+                        redact(summ.text), global_mask_names,
+                        hide_project_names)
                     w["summary_age_s"] = _age(now, summ.generated_at)
             sessions_out.append({"name": sname, "custom_order": has_custom,
                                  "windows": wins})
