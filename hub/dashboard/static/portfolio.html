@@ -272,12 +272,12 @@
 </div>
 
 <script>
-function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function label(r){ return r.label || r.remote_url || r.root_path || r.dir_path || r.workspace_key || '—'; }
 
 function badges(sources){ return (sources||[]).map(s => `<span class="badge b-${esc(s)}">${esc(s)}</span>`).join('') || ''; }
-function workedStr(r){ return r.days_worked_basis === 'edge_active_days' ? ` (${r.days_worked||0}d/${r.sessions_worked||0}ses trabajados)` : ''; }
-function metaStr(r){ return `${r.session_touches||0}s / ${r.fs_touches||0}f / ${r.git_touches||0}g · ${r.active_days||0}d${workedStr(r)} · ${esc((r.last_activity||'—').replace('T',' ').slice(0,16))}`; }
+function workedStr(r){ return r.days_worked_basis === 'edge_active_days' ? ` (${esc(r.days_worked||0)}d/${esc(r.sessions_worked||0)}ses trabajados)` : ''; }
+function metaStr(r){ return `${esc(r.session_touches||0)}s / ${esc(r.fs_touches||0)}f / ${esc(r.git_touches||0)}g · ${esc(r.active_days||0)}d${workedStr(r)} · ${esc((r.last_activity||'—').replace('T',' ').slice(0,16))}`; }
 
 // --- Production over time (#24 Stage 2): per-project contribution strip.
 // Effort = sessions (NOT duration), dated by ingestion (MAX events.created_at)
@@ -342,7 +342,7 @@ function stateChip(st){
   const team = st.team_only ? ' · equipo' : '';
   const teamNote = st.team_only ? ' Sostenido sólo por actividad del equipo (commits de otras personas), sin actividad propia en la ventana.' : '';
   const tip = `${m.label}${st.team_only?' (actividad del equipo)':''} — ${basis}. Última actividad: ${age}. ${meas}.${teamNote}`;
-  return `<span class="st st-${st.state}" title="${esc(tip)}">${m.emoji} ${m.label}${team}${age?` · ${esc(age)}`:''}</span>`;
+  return `<span class="st st-${esc(st.state)}" title="${esc(tip)}">${esc(m.emoji)} ${esc(m.label)}${team}${age?` · ${esc(age)}`:''}</span>`;
 }
 
 // Name for display (P3): drop the `github.com/` prefix — it is pure noise and the
@@ -392,7 +392,7 @@ function outcomeCell(p, delivMeasurable){
   // Filesystem deliverables (#27) sólo cuando el watcher está encendido; si no,
   // el banner fs-mon ya lo explica — no repetimos "— entreg." por fila (era ruido).
   const arch = (delivMeasurable && p.deliverables)
-    ? ` · <span class="out-cl" title="Entregables detectados por el watcher de filesystem (ventana)">${p.deliverables} arch.</span>` : '';
+    ? ` · <span class="out-cl" title="Entregables detectados por el watcher de filesystem (ventana)">${esc(p.deliverables)} arch.</span>` : '';
   if (!measurable){
     // Tri-estado honesto (#60): remote GitHub sin registrar = "no medido",
     // distinto de "— sin repo" (sin remote) y de "0 entregado" (repo, cero real).
@@ -403,7 +403,7 @@ function outcomeCell(p, delivMeasurable){
   // Board (#93): backlog sólo de issues, sin código — no hay PR que mergear,
   // así que nunca es "0 entregado": mostramos el backlog.
   if (p.board)
-    return `<span class="pc-out out-cl" title="Repo board (sólo issues, sin git): el backlog es la medida — issues abiertas / cerradas (totales).">board · ${op} abiertas · ${cl} cerradas${arch}</span>`;
+    return `<span class="pc-out out-cl" title="Repo board (sólo issues, sin git): el backlog es la medida — issues abiertas / cerradas (totales).">board · ${esc(op)} abiertas · ${esc(cl)} cerradas${arch}</span>`;
   // Remote-only (#94): sin clon, sin commits — las PRs mergeadas son la
   // entrega; sin ninguna todavía es "sin clon", nunca "0 entregado".
   if (p.no_clone && !pr && !cl && !op)
@@ -417,11 +417,11 @@ function outcomeCell(p, delivMeasurable){
     : 'all-time';
   const tip = `Entrega GitHub — totales ${scope} (no de la ventana). PR mergeados + issues cerrados / abiertos, sumando a todos los contribuidores.`;
   const parts = [];
-  if (pr) parts.push(`<span class="out-pr"><b>${pr}</b> PR</span>`);
-  if (cl) parts.push(`<span class="out-cl">${cl} cerr.</span>`);
-  if (op) parts.push(`<span class="out-op">${op} ab.</span>`);
+  if (pr) parts.push(`<span class="out-pr"><b>${esc(pr)}</b> PR</span>`);
+  if (cl) parts.push(`<span class="out-cl">${esc(cl)} cerr.</span>`);
+  if (op) parts.push(`<span class="out-op">${esc(op)} ab.</span>`);
   if (p.no_clone) parts.unshift('<span class="out-na" title="Sin clon local: seguido sólo por la API de GitHub; las PRs mergeadas cuentan como entrega.">sin clon</span>');
-  return `<span class="pc-out" title="${tip}">${parts.join(' · ')}${arch}</span>`;
+  return `<span class="pc-out" title="${esc(tip)}">${parts.join(' · ')}${arch}</span>`;
 }
 
 // Production strip (P1): a flex row of equal-flex cells that spans the whole
@@ -675,8 +675,8 @@ function renderProduction(data, daysN){
     `<div class="prod-row">
       ${stateDot(p.state)}
       <span class="pc-name" title="${esc(p.project_label || '—')}${esc(teamTitle(p))}">${esc(cleanName(p.project_label))}</span>
-      <span class="pc-num"><b>${p.sessions}</b></span>
-      <span class="pc-num">${p.active_days}</span>
+      <span class="pc-num"><b>${esc(p.sessions)}</b></span>
+      <span class="pc-num">${esc(p.active_days)}</span>
       ${outcomeCell(p, data.deliverables_measurable)}
       ${renderStrip(daysList, p.days||{}, maxCount)}
     </div>`).join('');
@@ -721,9 +721,9 @@ function projRow(p){
       <span class="kid-name">${esc(label(c))}</span>
       <span class="kid-meta">${metaStr(c)}</span>
     </div>`).join('');
-  const harnessChip = p.collapsed_harness ? `<span class="chip">+${p.collapsed_harness} harness</span>` : '';
+  const harnessChip = p.collapsed_harness ? `<span class="chip">+${esc(p.collapsed_harness)} harness</span>` : '';
   const hasKids = (p.children||[]).length > 0;
-  const kidsChip = hasKids ? `<span class="chip">${p.children.length} anidadas</span>` : '';
+  const kidsChip = hasKids ? `<span class="chip">${esc(p.children.length)} anidadas</span>` : '';
   // Carpeta ya no existe (decisión 3, #36): informativo — el nodo se conserva
   // con su historia. Nunca para git_remote, que no depende de la ruta.
   const missChip = p.path_missing
@@ -751,7 +751,7 @@ function projRow(p){
 function clientNode(c){
   const out = c.outcome||{};
   const outStr = (out.merged_prs||out.closed_issues||out.open_issues)
-    ? `<span class="client-out" title="Entrega GitHub del cliente (todos los autores sumados, all-time)">${out.merged_prs||0} PR · ${out.closed_issues||0} issues cerrados · ${out.open_issues||0} abiertos</span>` : '';
+    ? `<span class="client-out" title="Entrega GitHub del cliente (todos los autores sumados, all-time)">${esc(out.merged_prs||0)} PR · ${esc(out.closed_issues||0)} issues cerrados · ${esc(out.open_issues||0)} abiertos</span>` : '';
   const members = (c.projects||[]).map(projRow).join('');
   // Registrados sin actividad (#60): plegados, visibles, fuera de los KPIs del
   // cliente. No se borra nada — se agrupa.
@@ -844,7 +844,7 @@ async function loadDelivery(){
     if (!rows.length){ body.innerHTML = '<tr><td colspan="5" class="empty">Sin candidatos de entrega.</td></tr>'; return; }
     body.innerHTML = rows.map(r => `<tr>
       <td class="ws">${esc(label(r))}</td>
-      <td class="num conf">${(r.confidence!=null? r.confidence.toFixed(2): '—')}</td>
+      <td class="num conf">${esc(r.confidence!=null? r.confidence.toFixed(2): '—')}</td>
       <td class="sig-${esc(r.signal)}">${esc(r.signal)}</td>
       <td class="muted">${esc(r.signal_detail)}</td>
       <td class="muted">${esc((r.quiescent_since||'').replace('T',' ').slice(0,19))}</td>
@@ -862,7 +862,7 @@ async function loadMonitoring(){
     let msg, how='';
     if (m.active){
       el.className = 'fs-mon on';
-      msg = `Monitoreo de carpetas <b>activo</b> · ${m.roots_count} root(s) marcado(s)`;
+      msg = `Monitoreo de carpetas <b>activo</b> · ${esc(m.roots_count)} root(s) marcado(s)`;
     } else if (!m.filesystem_monitoring){
       el.className = 'fs-mon off';
       msg = `Monitoreo de carpetas <b>apagado</b> (flag)`;
