@@ -19,7 +19,7 @@ from hub.tmux.model import (CAT_OTHER, CAT_SHELL_IDLE, CATEGORIES, LIGHT_GREY,
                             Signals, api_document, mask_visible_names,
                             served_window_key)
 from hub.tmux.redact import redact
-from hub.tmux.signals import SignalTracker, is_private, load_denylist
+from hub.tmux.signals import SignalTracker, load_denylist
 
 log = get("tmux.service")
 
@@ -170,8 +170,9 @@ def view_privacy_terms(config) -> tuple[list[str], list[str]]:
 
     ``[tmux] privacy``: ``shared`` (default) hides the shared denylist,
     ``own`` hides ``privacy_terms`` plus ``privacy_file``, ``off`` hides
-    nothing. The shared list is always returned too: session text read from
-    events.db never reaches the LLM for a project on it, whatever the mode.
+    nothing. The view's list decides what reaches the LLM for /tmux phrases
+    (screen and session messages alike); the shared list is returned too for
+    callers outside the view (the MCP overview keeps applying it).
     """
     shared_path = getattr(config, "tmux_denylist_file", "")
     shared = load_denylist(Path(shared_path).expanduser()) if shared_path else []
@@ -375,16 +376,10 @@ class TmuxService:
                          tmux_id)
         self.store.save_sweep([status], host_panes, now)
 
-    def _shared_private(self, raw: PaneRaw) -> bool:
-        """The pane's folder is on the shared denylist (whatever the view's
-        ``[tmux] privacy`` mode): its session text stays out of the LLM."""
-        return is_private(raw.path or "", self._global_terms)
-
     def _indication_text(self, raw: PaneRaw, sig: Signals, origin: str,
                          message_text: str | None) -> str:
         prefix = f"📨 recibió indicación ({origin})"
-        if (message_text is None or sig.private
-                or self._shared_private(raw)):
+        if message_text is None or sig.private:
             return prefix
         one_line = " ".join(str(message_text).split())
         if not one_line:
@@ -912,8 +907,7 @@ class TmuxService:
                         content_hash=h))
                 continue
             agent_text = ""
-            if (sig.agent is not None and raw.host == self_host
-                    and not self._shared_private(raw)):
+            if sig.agent is not None and raw.host == self_host:
                 agent_text = last_messages(
                     sig.agent.session_id, _events_db_path(),
                     max_chars=self.config.tmux_agent_max_chars)
@@ -1129,9 +1123,9 @@ class TmuxService:
                        or "shared").lower()
             if mode != "shared":
                 log.warning(
-                    "[tmux] privacy = %s: la pantalla de los proyectos de la "
-                    "denylist compartida también va a %s (sus mensajes de "
-                    "sesión no)", mode, getattr(server, "name", "?"))
+                    "[tmux] privacy = %s: la pantalla y los mensajes de sesión "
+                    "de los proyectos de la denylist compartida también van "
+                    "a %s", mode, getattr(server, "name", "?"))
 
     def start(self) -> None:
         self._warn_cloud_servers()

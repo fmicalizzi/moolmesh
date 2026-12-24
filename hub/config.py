@@ -213,7 +213,8 @@ class HubConfig:
     tmux_denylist_file: str = "~/.moolmesh/privacy-denylist.txt"
     # What the /tmux view hides: "shared" (the denylist file above, default),
     # "own" (tmux_privacy_terms + tmux_privacy_file) or "off" (nothing).
-    # Session text from events.db and the MCP tool always use the shared list.
+    # The view's list also decides what /tmux sends to the LLM (screen and
+    # session messages); the MCP overview always uses the shared list.
     tmux_privacy: str = "shared"
     tmux_privacy_terms: list[str] = field(default_factory=list)
     tmux_privacy_file: str = "~/.moolmesh/tmux-privacy-denylist.txt"

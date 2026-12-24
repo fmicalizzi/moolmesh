@@ -1852,32 +1852,36 @@ def test_view_privacy_modes_choose_the_hidden_terms(tmp_path):
     assert view == ["initech", "globex"] and glob == ["acme"]
 
 
-def test_privacy_off_shows_the_pane_but_keeps_session_text_from_llm(
+def test_privacy_mode_decides_whether_session_text_reaches_llm(
         tmp_path, monkeypatch):
     deny = tmp_path / "deny.txt"
     deny.write_text("acme\n", encoding="utf-8")
-    config = HubConfig(tmux_denylist_file=str(deny), tmux_privacy="off")
-    store = TmuxStore(tmp_path / "tmux.db")
-    try:
-        fake_llm = FakeLLM()
-        _patch_modules(monkeypatch, FakeContext(), fake_llm,
-                       _scheduler_module()[0])
-        monkeypatch.setattr(service_module, "load_claude_sessions",
-                            lambda d: {})
-        calls = []
-        monkeypatch.setattr(service_module, "last_messages",
-                            lambda *a, **k: calls.append(a) or "SESSION-TEXT")
-        collector = FakeCollector(local=[
-            _raw("%1", path="/home/u/acme/app", content="visible screen")])
-        service = TmuxService(config, store=store, local_host="devbox",
-                              collector=collector, llm_client=RecordingClient(),
-                              clock=Clock(9000.0))
-        service.sweep_local()
-        sig = service._signals["devbox/%1"]
-        assert sig.private is False
-        assert service._shared_private(service._raws["devbox/%1"]) is True
-        service.refresh_phrases()
-        assert calls == []
-        assert "SESSION-TEXT" not in repr(fake_llm.phrase_calls)
-    finally:
-        store.close()
+    for mode, expect_private, expect_calls in (("off", False, 1),
+                                                ("shared", True, 0)):
+        config = HubConfig(tmux_denylist_file=str(deny), tmux_privacy=mode)
+        store = TmuxStore(tmp_path / f"tmux-{mode}.db")
+        try:
+            _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                           _scheduler_module()[0])
+            monkeypatch.setattr(service_module, "load_claude_sessions",
+                                lambda d: {})
+            calls = []
+            monkeypatch.setattr(
+                service_module, "last_messages",
+                lambda *a, **k: calls.append(a) or "SESSION-TEXT")
+            collector = FakeCollector(local=[
+                _raw("%1", path="/home/u/acme/app", content="screen")])
+            service = TmuxService(config, store=store, local_host="devbox",
+                                  collector=collector,
+                                  llm_client=RecordingClient(),
+                                  clock=Clock(9000.0))
+            service.sweep_local()
+            sig = service._signals["devbox/%1"]
+            assert sig.private is expect_private
+            sig.agent = AgentLink(provider="claude", session_id="s1",
+                                  status="", confidence="exacta",
+                                  last_event_at=8990.0)
+            service.refresh_phrases()
+            assert len(calls) == expect_calls
+        finally:
+            store.close()
