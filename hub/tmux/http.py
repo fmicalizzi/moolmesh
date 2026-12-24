@@ -185,6 +185,8 @@ def activity_payload(service, query: str = "", now: float | None = None) -> dict
     hide_cats = _csv("hide_cats")
     hide_labels = _csv("hide_labels")
     only_label = (qs.get("only_label") or [""])[0].strip() or None
+    hide_hosts = _csv("hide_hosts")
+    only_host = (qs.get("only_host") or [""])[0].strip() or None
     kinds = _csv("kinds") or None
     rows: list[tuple[float, str, str, str]] = []
     feed_rows: list = []
@@ -213,7 +215,8 @@ def activity_payload(service, query: str = "", now: float | None = None) -> dict
         hide_project_names=hide, feed_rows=feed_rows, before=before,
         limit=limit, feed_hours=feed_hours, history_days=history_days,
         attention=attention_flag, hide_cats=hide_cats,
-        hide_labels=hide_labels, only_label=only_label, kinds=kinds)
+        hide_labels=hide_labels, only_label=only_label,
+        hide_hosts=hide_hosts, only_host=only_host, kinds=kinds)
 
 
 def _handler_for(service: TmuxService):

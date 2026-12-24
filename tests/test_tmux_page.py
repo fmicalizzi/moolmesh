@@ -301,3 +301,48 @@ def test_tmux_page_popover_marks_review_pane_seen_on_open():
     assert render.index("addEventListener('click'") < render.index(
         "postJson('/api/tmux/seen', { keys: [key] })")
 
+
+
+def test_tmux_page_has_no_raw_html_sinks():
+    raw = _html()
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML",
+                 "document.write"):
+        assert sink not in raw, f"unsafe HTML sink present: {sink!r}"
+    el_body = _js_function(raw, "el")
+    assert "node.textContent = String(text)" in el_body
+    link_body = _js_function(raw, "agentLinkNode")
+    assert "safeUrl" in link_body
+
+
+def test_tmux_page_host_filter_chips_and_project_host_abbrev():
+    raw = _html()
+    for needle in ("filter-hosts", "filter-host", "hostAbbrev",
+                   "hostAbbrevBadge", "hosts.length", "onlyHost",
+                   "hiddenHosts", "applyHostsMain",
+                   "aplicar también a la vista principal",
+                   "mostrar todas", "filter-host-reset", "filter-host-name",
+                   "hide_hosts=", "only_host=", "side-entry-host",
+                   "hostVisibleForMain", "labelToken",
+                   "hiddenLabelMatches", "onlyLabelMatches",
+                   "projectLabelsByHost", "filter-projects",
+                   "projRow.dataset.host = group.host",
+                   "labelToken(group.host, label)",
+                   "hostAbbrevBadge(entryHost, 'side-entry-host')",
+                   "hostAbbrevBadge(hostName, 'filter-host-tag')"):
+        assert needle in raw, f"missing {needle!r}"
+    abbrev = _js_function(raw, "hostAbbrev")
+    assert "slice(0, 4)" in abbrev
+    host_row_at = raw.index("filter-hosts")
+    cat_row_at = raw.index("var catRow = el('div', 'filter-row')")
+    proj_at = raw.index("projectLabelsByHost().forEach")
+    assert host_row_at < cat_row_at < proj_at
+
+
+def test_tmux_page_saved_filters_mute_and_order_keys_are_host_scoped():
+    raw = _html()
+    for needle in ("'tmux:sess:' + hostName + '/' + sessionName",
+                   "'tmux:host:' + hostName",
+                   "String(hostName || '') + ':' + String(sessionName || '') + ':' + name",
+                   "liveFilters.hiddenLabels.push(token)",
+                   "liveFilters.onlyLabel = liveFilters.onlyLabel === token ? '' : token"):
+        assert needle in raw, f"missing {needle!r}"

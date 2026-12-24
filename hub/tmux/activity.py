@@ -244,6 +244,8 @@ def activity_document(history_rows: list[tuple[float, str, str, str]],
                       hide_cats: list[str] | set[str] | None = None,
                       hide_labels: list[str] | set[str] | None = None,
                       only_label: str | None = None,
+                      hide_hosts: list[str] | set[str] | None = None,
+                      only_host: str | None = None,
                       kinds: list[str] | set[str] | None = None
                       ) -> dict[str, Any]:
     """Build the ``/api/tmux/activity`` document.
@@ -256,7 +258,9 @@ def activity_document(history_rows: list[tuple[float, str, str, str]],
     the incremental poll semantics. ``more`` says whether older eligible
     entries exist, and ``last`` is the newest known event even outside the
     window. ``muted`` excludes muted window keys; ``hide_project_names``
-    masks names.
+    masks names. ``hide_hosts``/``only_host`` filter by machine, and
+    ``hide_labels``/``only_label`` accept ``host/label`` to scope a project
+    filter to one machine (a bare label applies to every machine).
     """
     now = float(now)
     feed_hours = float(feed_hours or DEFAULT_FEED_HOURS)
@@ -264,20 +268,52 @@ def activity_document(history_rows: list[tuple[float, str, str, str]],
     limit_value = _clamp_limit(limit)
     muted_set = set(muted or ())
     hide_cats_set = {str(c) for c in (hide_cats or []) if str(c)}
-    hide_labels_set = {str(label) for label in (hide_labels or [])
-                       if str(label)}
-    only_label_value = str(only_label) if only_label else None
+    hide_hosts_set = {str(host) for host in (hide_hosts or []) if str(host)}
+    only_host_value = str(only_host) if only_host else None
+    hide_labels_all: set[str] = set()
+    hide_labels_by_host: dict[str, set[str]] = {}
+    for token in (hide_labels or []):
+        text = str(token)
+        if not text:
+            continue
+        if "/" in text:
+            host, label = text.split("/", 1)
+            if host and label:
+                hide_labels_by_host.setdefault(host, set()).add(label)
+                continue
+        hide_labels_all.add(text)
+    only_label_host: str | None = None
+    only_label_value: str | None = None
+    if only_label:
+        token = str(only_label)
+        if "/" in token:
+            host, label = token.split("/", 1)
+            if host and label:
+                only_label_host = host
+                only_label_value = label
+        if only_label_value is None:
+            only_label_value = token
     kinds_set = ({str(kind) for kind in kinds}
                  if kinds is not None else None)
 
     def common_ok(item: dict[str, Any]) -> bool:
+        host = str(item.get("host", ""))
+        if host in hide_hosts_set:
+            return False
+        if only_host_value is not None and host != only_host_value:
+            return False
         if str(item.get("category", "")) in hide_cats_set:
             return False
         label = str(item.get("label", ""))
-        if label in hide_labels_set:
+        if label in hide_labels_all:
             return False
-        if only_label_value is not None and label != only_label_value:
+        if label in hide_labels_by_host.get(host, ()):
             return False
+        if only_label_value is not None:
+            if only_label_host is not None and host != only_label_host:
+                return False
+            if label != only_label_value:
+                return False
         return True
 
     views_by_key: dict[str, PaneView] = {}
