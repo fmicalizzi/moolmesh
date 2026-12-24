@@ -18,6 +18,7 @@
     --amber: #F5A524;
     --green: #46A758;
     --grey: #6F6F78;
+    --side-width: 320px;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html { background: var(--bg); }
@@ -82,14 +83,29 @@
   .filter input { accent-color: var(--accent); cursor: pointer; }
   .server-error { background: rgba(229,72,77,.12); border-bottom: 1px solid rgba(229,72,77,.45); color: var(--red); padding: 8px 20px; font-size: 12px; }
 
-  main { padding: 16px 16px 32px; width: auto; margin-right: 320px; transition: margin-right .15s ease; }
+  main { padding: 16px 16px 32px; width: auto; margin-right: var(--side-width); transition: margin-right .15s ease; }
   body.side-collapsed main { margin-right: 28px; }
+  body.side-resizing main, body.window-dragging main { transition: none; }
+  body.side-resizing { user-select: none; cursor: col-resize; }
+  body.window-dragging { user-select: none; }
   .side-panel {
-    position: fixed; right: 0; top: 0; bottom: 0; width: 320px; z-index: 90;
+    position: fixed; right: 0; top: 0; bottom: 0; width: var(--side-width); z-index: 90;
     display: flex; flex-direction: column; overflow: hidden;
     background: var(--bg2); border-left: 1px solid var(--border);
   }
   .side-panel.collapsed { width: 28px; }
+  .side-resizer {
+    position: absolute; left: 0; top: 0; bottom: 0; width: 9px; z-index: 6;
+    cursor: col-resize; touch-action: none; background: transparent;
+  }
+  .side-resizer::after {
+    content: ''; position: absolute; left: 3px; top: 50%; width: 2px; height: 46px;
+    transform: translateY(-50%); border-radius: 2px; background: transparent; transition: background .12s ease;
+  }
+  .side-resizer:hover, .side-resizer.dragging { background: rgba(200,184,138,.08); }
+  .side-resizer:hover::after, .side-resizer:focus-visible::after, .side-resizer.dragging::after { background: var(--accent); }
+  .side-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .side-panel.collapsed .side-resizer { display: none; }
   .side-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 10px 8px 12px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
   .side-panel.collapsed .side-panel-head { justify-content: center; padding: 8px 0; }
   .side-panel-title { font-size: 12px; color: var(--accent); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -144,6 +160,11 @@
   .light-count-num { color: var(--text); font-size: 10px; font-weight: 600; }
 
   .session { margin-bottom: 14px; }
+  .session-head-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 6px; }
+  .session-head-row .session-name { flex: 1 1 auto; width: auto; margin: 0; }
+  .session-order-reset { font: inherit; font-size: 10px; padding: 2px 7px; border-radius: 4px; border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; white-space: nowrap; }
+  .session-order-reset:hover { color: var(--text); border-color: var(--accent); }
+  .session-order-reset:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .session-name {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     width: 100%; padding: 4px 2px; margin: 0 0 6px;
@@ -158,6 +179,13 @@
   .window-card.w-rojo, .window-card.w-ambar, .window-card.w-verde, .window-card.w-gris { border-left-color: var(--border); }
   .window-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
   .window-title { font-weight: 600; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+  .window-drag-handle { font: inherit; font-size: 13px; line-height: 1; padding: 2px 4px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--muted); cursor: grab; touch-action: none; flex: 0 0 auto; }
+  .window-drag-handle:hover, .window-drag-handle:focus-visible { color: var(--accent); border-color: var(--border); }
+  .window-drag-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .window-card.dragging { opacity: .55; outline: 2px dashed var(--accent); outline-offset: 2px; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+  .window-drop-slot { border: 2px dashed var(--accent); border-radius: 8px; min-height: 100px; background: rgba(200,184,138,.06); color: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 11px; pointer-events: none; }
+  .window-order-btn { font-size: 11px; padding: 0 4px; }
+  .window-order-btn:disabled { opacity: .3; cursor: default; }
   .window-light-lbl { margin-left: auto; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
   .window-card.has-needs { border-left-color: var(--red); }
   .window-card.muted { opacity: .68; }
@@ -171,13 +199,13 @@
   .window-badge.badge-review { color: var(--amber); border-color: rgba(245,165,36,.45); }
   .window-dots { display: flex; flex-wrap: wrap; gap: 3px; margin: 0 0 6px 2px; }
   .window-dots .dot { width: 8px; height: 8px; }
-  .label-chip { display: inline-block; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,.18); font-size: 11px; font-weight: 700; line-height: 1.4; max-width: 100%; overflow-wrap: anywhere; }
+  .label-chip { display: inline-block; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg3); color: var(--text); font-size: 11px; font-weight: 700; line-height: 1.4; max-width: 100%; overflow-wrap: anywhere; }
   .window-head .label-chip { font-size: 12px; }
   .filter-chip { font: inherit; font-size: 10px; padding: 2px 7px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer; white-space: nowrap; }
   .filter-chip:hover { border-color: var(--accent); }
   .filter-chip.active { border-color: var(--accent); color: var(--text); background: rgba(200,184,138,.12); }
   .filter-chip.off { opacity: .48; text-decoration: line-through; }
-  .filter-chip.filter-project { color: #101115; font-weight: 700; }
+  .filter-chip.filter-project { color: var(--text); font-weight: 700; }
   .filter-chip.filter-project.off { opacity: .42; text-decoration: line-through; }
   .filter-chip.filter-project.only { outline: 2px solid var(--accent); outline-offset: 1px; }
   .filter-chip:focus-visible, .window-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -299,6 +327,8 @@
   @media (max-width: 899px) {
     main { margin-right: 0; }
     .side-panel { width: min(320px, 86vw); transform: translateX(100%); transition: transform .18s ease; box-shadow: -10px 0 30px rgba(0,0,0,.45); }
+    .side-resizer { display: none; }
+    body.side-resizing { cursor: auto; }
     .side-panel.open { transform: translateX(0); }
     .side-panel.collapsed { width: min(320px, 86vw); }
     .side-panel.collapsed .side-panel-head { justify-content: space-between; padding: 10px 10px 8px 12px; }
@@ -364,6 +394,7 @@
 <main id="hosts"></main>
 
 <aside class="side-panel" id="side-panel" aria-label="En vivo">
+  <div class="side-resizer" id="side-resizer" role="separator" aria-orientation="vertical" aria-label="Ajustar ancho del panel en vivo" title="Arrastrar para cambiar el ancho · doble clic para el ancho por defecto" tabindex="0"></div>
   <div class="side-panel-head">
     <span class="side-panel-title">En vivo</span>
     <button type="button" class="side-toggle" id="side-toggle" aria-label="Colapsar panel" aria-expanded="true">‹</button>
@@ -401,6 +432,10 @@
 
   var ONLY_ATTN_KEY = 'tmux-only-attention';
   var SIDE_COLLAPSED_KEY = 'tmux:live-collapsed';
+  var SIDE_WIDTH_KEY = 'tmux:live-width';
+  var SIDE_DEFAULT_WIDTH = 320;
+  var SIDE_MIN_WIDTH = 220;
+  var SIDE_MAX_FRACTION = 0.5;
   var POLL_MS = 5000;
   var LIGHT_LABELS = { rojo: 'rojo', ambar: 'ámbar', verde: 'verde', gris: 'gris' };
 
@@ -420,6 +455,13 @@
   var flashKey = '';
   var flashTimer = null;
   var faviconLink = null;
+  var sideWidth = SIDE_DEFAULT_WIDTH;
+  var sideResizing = false;
+  var resizerStartX = 0;
+  var resizerStartWidth = SIDE_DEFAULT_WIDTH;
+  var dragState = null;
+  var pendingDragRefresh = false;
+  var focusHandleAfterRender = '';
   var LIVE_FILTERS_KEY = 'tmux:live-filters';
   var MAIN_FILTERS_KEY = 'tmux:main-filters';
   var ALL_CATEGORIES = ['agente', 'monitor_sistema', 'monitor_flujo', 'servidor',
@@ -446,8 +488,9 @@
   /* Reusable project-label palette: FNV-1a (32-bit) hash of the label -> index in
      12 curated colours. Copy this block to other dashboard views. The tones avoid the
      traffic-light hues (no pure red, amber/orange, yellow or green) so a project chip
-     never reads as a status dot. Every text/background pair is >= 4.5:1 and every
-     background is >= 3:1 against the card colour #14141A. */
+     never reads as a status dot. Each entry keeps a full-colour bg/fg pair (>= 4.5:1);
+     the page renders labels as a 16 % tint of bg with normal text #D4D4D8 (WCAG AA
+     on the theme surfaces #0C0C0E, #14141A and #1E1E24), plus a tinted border. */
   var LABEL_PALETTE = [
     { bg: '#0277BD', fg: '#FFFFFF' },
     { bg: '#5C6BC0', fg: '#FFFFFF' },
@@ -487,14 +530,30 @@
     return node;
   }
 
+  function hexToRgba(hex, alpha) {
+    var h = String(hex || '').replace('#', '');
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    var n = parseInt(h, 16);
+    if (isNaN(n)) return 'rgba(100, 116, 139, ' + alpha + ')';
+    var r = (n >> 16) & 255;
+    var g = (n >> 8) & 255;
+    var b = n & 255;
+    return 'rgba(' + r + ', ' + g + ', ' + b + ', ' + alpha + ')';
+  }
+
+  /* Soft project tags: same palette/hash as the full colour, low-alpha tint (16 %)
+     plus a coloured border and normal readable text (WCAG AA on the theme). */
+  function applyLabelStyle(node, label) {
+    var colors = labelColor(label);
+    node.style.backgroundColor = hexToRgba(colors.bg, 0.16);
+    node.style.borderColor = hexToRgba(colors.bg, 0.55);
+    node.style.color = '#D4D4D8';
+  }
+
   function labelChip(label, extraClass) {
     var text = label === null || label === undefined ? '' : String(label);
     var chip = el('span', 'label-chip' + (extraClass ? ' ' + extraClass : ''), text);
-    if (text) {
-      var colors = labelColor(text);
-      chip.style.backgroundColor = colors.bg;
-      chip.style.color = colors.fg;
-    }
+    if (text) applyLabelStyle(chip, text);
     return chip;
   }
 
@@ -559,10 +618,7 @@
 
   function windowTitleText(win) {
     var index = win && win.index !== undefined && win.index !== null ? String(win.index) : '—';
-    var name = win && win.name ? String(win.name) : '';
-    if (win && win.label !== undefined && win.label !== null && String(win.label).trim() !== '') {
-      return String(win.label);
-    }
+    var name = windowLabelOnly(win);
     return legacyWindowTitle(index, name);
   }
 
@@ -960,7 +1016,7 @@
     return row;
   }
 
-  function renderWindow(win, panes, hostName, sessionName, allPanes) {
+  function renderWindow(win, panes, hostName, sessionName, allPanes, orderingAvailable) {
     var fullPanes = Array.isArray(allPanes) ? allPanes : panes;
     var light = normalizeLight(win ? win.light : 'gris');
     var activity = windowActivityColor(win, fullPanes);
@@ -971,10 +1027,32 @@
     var label = windowTitleText(win);
     var card = el('article', 'window-card w-' + light + (needs > 0 ? ' has-needs' : '') + (muted ? ' muted' : ''));
     card.dataset.muteKey = muteKey;
+    card.dataset.host = hostName || '';
+    card.dataset.session = sessionName || '';
     card.dataset.muted = muted ? '1' : '0';
     card.dataset.label = windowLabelOnly(win);
+    card.dataset.windowIndex = win && win.index !== undefined && win.index !== null ? String(win.index) : '';
 
     var head = el('div', 'window-head');
+    if (orderingAvailable) {
+      var handle = el('button', 'window-drag-handle', '⠿');
+      handle.type = 'button';
+      handle.title = 'Arrastrar para reordenar · ↑/↓';
+      handle.setAttribute('aria-label', 'Reordenar pestaña');
+      handle.addEventListener('pointerdown', function (ev) {
+        startWindowDrag(ev, card, handle);
+      });
+      handle.addEventListener('click', function (ev) {
+        if (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      });
+      handle.addEventListener('keydown', function (ev) {
+        onWindowHandleKeydown(ev, muteKey, hostName, sessionName);
+      });
+      head.appendChild(handle);
+    }
     head.appendChild(dot(activity));
     head.appendChild(labelChip(label, 'window-title'));
 
@@ -990,6 +1068,40 @@
     }
 
     var actions = el('div', 'window-actions');
+    if (orderingAvailable) {
+      var orderKeys = sessionOrderKeys(hostName, sessionName);
+      var orderPos = orderKeys.indexOf(muteKey);
+      var btnUp = el('button', 'window-btn window-order-btn window-move-up', '↑');
+      btnUp.type = 'button';
+      btnUp.title = 'subir';
+      btnUp.setAttribute('aria-label', 'subir');
+      btnUp.disabled = orderPos <= 0;
+      btnUp.addEventListener('click', function (ev) {
+        if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+        moveWindowKey(hostName, sessionName, muteKey, -1);
+      });
+      actions.appendChild(btnUp);
+      var btnDown = el('button', 'window-btn window-order-btn window-move-down', '↓');
+      btnDown.type = 'button';
+      btnDown.title = 'bajar';
+      btnDown.setAttribute('aria-label', 'bajar');
+      btnDown.disabled = orderPos < 0 || orderPos >= orderKeys.length - 1;
+      btnDown.addEventListener('click', function (ev) {
+        if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+        moveWindowKey(hostName, sessionName, muteKey, 1);
+      });
+      actions.appendChild(btnDown);
+      var btnPin = el('button', 'window-btn window-order-btn window-pin-top', '📌');
+      btnPin.type = 'button';
+      btnPin.title = 'fijar arriba';
+      btnPin.setAttribute('aria-label', 'fijar arriba');
+      btnPin.disabled = orderPos <= 0;
+      btnPin.addEventListener('click', function (ev) {
+        if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+        pinWindowKey(hostName, sessionName, muteKey);
+      });
+      actions.appendChild(btnPin);
+    }
     if (!muted && review > 0) {
       var btnSeen = el('button', 'window-btn window-seen-all', 'marcar todo visto');
       btnSeen.type = 'button';
@@ -1062,6 +1174,7 @@
     var visible = [];
     var lights = [];
     var sessionName = sess && sess.name ? String(sess.name) : '';
+    var orderingAvailable = !!(sess && Object.prototype.hasOwnProperty.call(sess, 'custom_order'));
     windows.forEach(function (win) {
       var panes = win && Array.isArray(win.panes) ? win.panes : [];
       var shown = [];
@@ -1074,7 +1187,7 @@
       if (onlyAttention && !shown.length) return;
       if (panes.length && !shown.length) return;
       shown.forEach(function (p) { lights.push(normalizeLight(p && p.light)); });
-      visible.push(renderWindow(win, shown, hostName, sessionName, panes));
+      visible.push(renderWindow(win, shown, hostName, sessionName, panes, orderingAvailable));
     });
     if (!visible.length) return null;
 
@@ -1082,6 +1195,7 @@
     var collapsed = isCollapsed(storageKey);
 
     var section = el('div', 'session');
+    var headRow = el('div', 'session-head-row');
     var head = el('button', 'session-name');
     head.type = 'button';
     head.dataset.accordionKey = storageKey;
@@ -1089,7 +1203,18 @@
     head.appendChild(el('span', 'accordion-caret', collapsed ? '▸' : '▾'));
     head.appendChild(el('span', 'session-label', sessionName || '—'));
     head.appendChild(renderLightSummary(lights));
-    section.appendChild(head);
+    headRow.appendChild(head);
+    if (orderingAvailable && sess.custom_order === true) {
+      var resetBtn = el('button', 'session-order-reset', 'volver al orden de tmux');
+      resetBtn.type = 'button';
+      resetBtn.title = 'Volver al orden de tmux (por índice de ventana)';
+      resetBtn.addEventListener('click', function (ev) {
+        if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+        resetSessionOrder(hostName, sessionName);
+      });
+      headRow.appendChild(resetBtn);
+    }
+    section.appendChild(headRow);
 
     var body = el('div', 'session-body');
     body.hidden = collapsed;
@@ -1509,6 +1634,302 @@
     }
   }
 
+  function effectiveSideWidth() {
+    var vw = window.innerWidth || 1280;
+    var max = Math.max(SIDE_MIN_WIDTH, Math.floor(vw * SIDE_MAX_FRACTION));
+    var w = Number(sideWidth);
+    if (isNaN(w)) w = SIDE_DEFAULT_WIDTH;
+    return Math.max(SIDE_MIN_WIDTH, Math.min(max, Math.round(w)));
+  }
+
+  function applySideWidth() {
+    var w = effectiveSideWidth();
+    var root = document.documentElement;
+    if (root && root.style) {
+      if (typeof root.style.setProperty === 'function') root.style.setProperty('--side-width', w + 'px');
+      else root.style['--side-width'] = w + 'px';
+    }
+    var resizer = document.getElementById('side-resizer');
+    if (resizer) {
+      var max = Math.max(SIDE_MIN_WIDTH, Math.floor((window.innerWidth || 1280) * SIDE_MAX_FRACTION));
+      resizer.setAttribute('aria-valuemin', String(SIDE_MIN_WIDTH));
+      resizer.setAttribute('aria-valuemax', String(max));
+      resizer.setAttribute('aria-valuenow', String(w));
+    }
+    return w;
+  }
+
+  function loadSideWidth() {
+    try {
+      var raw = localStorage.getItem(SIDE_WIDTH_KEY);
+      if (raw !== null && raw !== '') {
+        var n = Number(raw);
+        if (!isNaN(n) && n > 0) sideWidth = n;
+      }
+    } catch (e) {
+      /* almacenamiento no disponible */
+    }
+    sideWidth = effectiveSideWidth();
+    applySideWidth();
+  }
+
+  function saveSideWidth() {
+    try {
+      localStorage.setItem(SIDE_WIDTH_KEY, String(effectiveSideWidth()));
+    } catch (e) {
+      /* almacenamiento no disponible */
+    }
+  }
+
+  function onResizerPointerDown(ev) {
+    if (!ev || isNarrowScreen()) return;
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    if (typeof ev.button === 'number' && ev.button !== 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    var resizer = document.getElementById('side-resizer');
+    sideResizing = true;
+    resizerStartX = ev.clientX;
+    resizerStartWidth = effectiveSideWidth();
+    document.body.classList.add('side-resizing');
+    if (resizer && resizer.classList) resizer.classList.add('dragging');
+    if (resizer && resizer.setPointerCapture && ev.pointerId !== undefined) {
+      try { resizer.setPointerCapture(ev.pointerId); } catch (e) { /* sin captura */ }
+    }
+    window.addEventListener('pointermove', onResizerPointerMove);
+    window.addEventListener('pointerup', onResizerPointerUp);
+    window.addEventListener('pointercancel', onResizerPointerUp);
+  }
+
+  function onResizerPointerMove(ev) {
+    if (!sideResizing || !ev) return;
+    var vw = window.innerWidth || 1280;
+    var max = Math.max(SIDE_MIN_WIDTH, Math.floor(vw * SIDE_MAX_FRACTION));
+    var width = resizerStartWidth + (resizerStartX - ev.clientX);
+    sideWidth = Math.max(SIDE_MIN_WIDTH, Math.min(max, Math.round(width)));
+    applySideWidth();
+    saveSideWidth();
+  }
+
+  function onResizerPointerUp(ev) {
+    if (!sideResizing) return;
+    sideResizing = false;
+    var resizer = document.getElementById('side-resizer');
+    document.body.classList.remove('side-resizing');
+    if (resizer && resizer.classList) resizer.classList.remove('dragging');
+    if (resizer && resizer.releasePointerCapture && ev && ev.pointerId !== undefined) {
+      try { resizer.releasePointerCapture(ev.pointerId); } catch (e) { /* sin captura */ }
+    }
+    window.removeEventListener('pointermove', onResizerPointerMove);
+    window.removeEventListener('pointerup', onResizerPointerUp);
+    window.removeEventListener('pointercancel', onResizerPointerUp);
+    saveSideWidth();
+  }
+
+  function onResizerDblClick(ev) {
+    if (isNarrowScreen()) return;
+    if (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+    sideWidth = SIDE_DEFAULT_WIDTH;
+    applySideWidth();
+    saveSideWidth();
+  }
+
+  function sessionOrderKeys(hostName, sessionName) {
+    if (!lastDoc || !Array.isArray(lastDoc.hosts)) return [];
+    var hostList = lastDoc.hosts;
+    for (var i = 0; i < hostList.length; i++) {
+      var host = hostList[i];
+      if (!host || String(host.host) !== String(hostName)) continue;
+      var sessions = Array.isArray(host.sessions) ? host.sessions : [];
+      for (var j = 0; j < sessions.length; j++) {
+        var sess = sessions[j];
+        if (!sess || String(sess.name) !== String(sessionName)) continue;
+        var windows = Array.isArray(sess.windows) ? sess.windows : [];
+        var keys = [];
+        windows.forEach(function (win) {
+          keys.push(windowMuteKey(win, hostName, sessionName));
+        });
+        return keys;
+      }
+    }
+    return [];
+  }
+
+  function focusWindowHandle(key) {
+    if (!key) return;
+    var nodes = document.querySelectorAll('.window-card');
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].dataset.muteKey === String(key)) {
+        var handle = nodes[i].querySelector('.window-drag-handle');
+        if (handle && handle.focus) handle.focus();
+        return;
+      }
+    }
+  }
+
+  function sendSessionOrder(hostName, sessionName, payload, focusKey) {
+    return postJson('/api/tmux/order', payload).then(function () {
+      return refreshNow().then(function () {
+        if (focusKey) focusWindowHandle(focusKey);
+      });
+    }, function () {});
+  }
+
+  function moveWindowKey(hostName, sessionName, key, delta) {
+    var order = sessionOrderKeys(hostName, sessionName);
+    var idx = order.indexOf(key);
+    if (idx < 0) return;
+    var next = idx + delta;
+    if (next < 0 || next >= order.length) return;
+    var copy = order.slice();
+    copy.splice(idx, 1);
+    copy.splice(next, 0, key);
+    sendSessionOrder(hostName, sessionName, {
+      host: hostName, session: sessionName, order: copy
+    }, key);
+  }
+
+  function pinWindowKey(hostName, sessionName, key) {
+    var order = sessionOrderKeys(hostName, sessionName);
+    var idx = order.indexOf(key);
+    if (idx <= 0) return;
+    var copy = order.slice();
+    copy.splice(idx, 1);
+    copy.unshift(key);
+    sendSessionOrder(hostName, sessionName, {
+      host: hostName, session: sessionName, order: copy
+    }, key);
+  }
+
+  function resetSessionOrder(hostName, sessionName) {
+    sendSessionOrder(hostName, sessionName, {
+      host: hostName, session: sessionName, reset: true
+    }, '');
+  }
+
+  function onWindowHandleKeydown(ev, key, hostName, sessionName) {
+    if (!ev || (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown')) return;
+    if (ev.preventDefault) ev.preventDefault();
+    if (ev.stopPropagation) ev.stopPropagation();
+    moveWindowKey(hostName, sessionName, key, ev.key === 'ArrowUp' ? -1 : 1);
+  }
+
+  function updateDropPlaceholder(clientX, clientY) {
+    if (!dragState) return;
+    if (typeof document.elementFromPoint !== 'function') return;
+    var node = document.elementFromPoint(clientX, clientY);
+    var card = node && node.closest ? node.closest('.window-card') : null;
+    if (!card || card === dragState.card) return;
+    if (card.parentNode !== dragState.grid) return;
+    if (String(card.dataset.host) !== String(dragState.host) ||
+        String(card.dataset.session) !== String(dragState.session)) return;
+    var rect = card.getBoundingClientRect ? card.getBoundingClientRect() : { left: 0, width: 0 };
+    var before = clientX < (rect.left + rect.width / 2);
+    var placeholder = dragState.placeholder;
+    if (placeholder.parentNode) placeholder.parentNode.removeChild(placeholder);
+    if (before) dragState.grid.insertBefore(placeholder, card);
+    else dragState.grid.insertBefore(placeholder, card.nextSibling);
+    dragState.dropTargetKey = String(card.dataset.muteKey || '');
+    dragState.dropBefore = before;
+  }
+
+  function onWindowDragMove(ev) {
+    if (!dragState || !ev) return;
+    if (ev.preventDefault) ev.preventDefault();
+    updateDropPlaceholder(ev.clientX, ev.clientY);
+  }
+
+  function onWindowDragEnd(ev) {
+    if (!dragState) return;
+    var state = dragState;
+    var cancelled = !!(ev && ev.type === 'pointercancel');
+    var placeholderPlaced = !!state.placeholder.parentNode;
+    if (ev && ev.preventDefault) ev.preventDefault();
+    if (state.placeholder.parentNode) state.placeholder.parentNode.removeChild(state.placeholder);
+    if (state.card && state.card.classList) state.card.classList.remove('dragging');
+    document.body.classList.remove('window-dragging');
+    if (state.handle && state.handle.releasePointerCapture && ev && ev.pointerId !== undefined) {
+      try { state.handle.releasePointerCapture(ev.pointerId); } catch (e) { /* sin captura */ }
+    }
+    window.removeEventListener('pointermove', onWindowDragMove);
+    window.removeEventListener('pointerup', onWindowDragEnd);
+    window.removeEventListener('pointercancel', onWindowDragEnd);
+    dragState = null;
+    var wasPending = pendingDragRefresh;
+    pendingDragRefresh = false;
+
+    var changed = false;
+    var newOrder = state.originalOrder.slice();
+    if (!cancelled && placeholderPlaced && state.dropTargetKey &&
+        state.dropTargetKey !== state.key) {
+      var without = [];
+      state.originalOrder.forEach(function (k) {
+        if (k !== state.key) without.push(k);
+      });
+      var targetIdx = without.indexOf(state.dropTargetKey);
+      if (targetIdx >= 0) {
+        if (state.dropBefore) without.splice(targetIdx, 0, state.key);
+        else without.splice(targetIdx + 1, 0, state.key);
+        if (without.join('\u0000') !== state.originalOrder.join('\u0000')) {
+          changed = true;
+          newOrder = without;
+        }
+      }
+    }
+    if (changed) {
+      sendSessionOrder(state.host, state.session, {
+        host: state.host, session: state.session, order: newOrder
+      }, state.key);
+    } else if (wasPending && lastDoc) {
+      rerender();
+    }
+  }
+
+  function startWindowDrag(ev, card, handle) {
+    if (!ev || !card || dragState) return;
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    if (typeof ev.button === 'number' && ev.button !== 0) return;
+    if (!card.parentNode) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    var hostName = String(card.dataset.host || '');
+    var sessionName = String(card.dataset.session || '');
+    var key = String(card.dataset.muteKey || '');
+    if (!key) return;
+    var order = sessionOrderKeys(hostName, sessionName);
+    if (!order.length) {
+      var cards = card.parentNode.querySelectorAll('.window-card');
+      for (var i = 0; i < cards.length; i++) {
+        if (cards[i].dataset.muteKey) order.push(String(cards[i].dataset.muteKey));
+      }
+    }
+    var placeholder = el('div', 'window-drop-slot', 'soltar acá');
+    placeholder.setAttribute('aria-hidden', 'true');
+    dragState = {
+      card: card,
+      handle: handle,
+      grid: card.parentNode,
+      host: hostName,
+      session: sessionName,
+      key: key,
+      originalOrder: order,
+      placeholder: placeholder,
+      dropTargetKey: '',
+      dropBefore: false
+    };
+    card.classList.add('dragging');
+    document.body.classList.add('window-dragging');
+    if (handle && handle.setPointerCapture && ev.pointerId !== undefined) {
+      try { handle.setPointerCapture(ev.pointerId); } catch (e) { /* sin captura */ }
+    }
+    window.addEventListener('pointermove', onWindowDragMove);
+    window.addEventListener('pointerup', onWindowDragEnd);
+    window.addEventListener('pointercancel', onWindowDragEnd);
+  }
+
   function applySidePanel() {
     var panel = document.getElementById('side-panel');
     var openBtn = document.getElementById('side-open');
@@ -1730,9 +2151,7 @@
       var chip = el('button', cls, label);
       chip.type = 'button';
       chip.title = 'Clic: ocultar/mostrar · Alt+clic o doble clic: solo este';
-      var colors = labelColor(label);
-      chip.style.backgroundColor = colors.bg;
-      chip.style.color = colors.fg;
+      applyLabelStyle(chip, label);
       chip.setAttribute('aria-pressed', isHidden ? 'false' : 'true');
       chip.addEventListener('click', function (ev) {
         if (ev && ev.altKey) {
@@ -2058,6 +2477,10 @@
 
   function rerender() {
     if (!lastDoc) return;
+    if (dragState) {
+      pendingDragRefresh = true;
+      return;
+    }
     var y = window.scrollY || document.documentElement.scrollTop || 0;
     renderAll(lastDoc);
     updateDialog();
@@ -2171,9 +2594,18 @@
     }
     loadLiveFilters();
     loadMainHiddenCats();
+    loadSideWidth();
+    var resizer = document.getElementById('side-resizer');
+    if (resizer) {
+      resizer.addEventListener('pointerdown', onResizerPointerDown);
+      resizer.addEventListener('dblclick', onResizerDblClick);
+    }
     renderFilters();
     applySidePanel();
-    window.addEventListener('resize', applySidePanel);
+    window.addEventListener('resize', function () {
+      applySideWidth();
+      applySidePanel();
+    });
     renderActivityLists([]);
     updateTitleAndFavicon(lastDoc);
     pollActivity();

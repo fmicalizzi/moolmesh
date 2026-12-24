@@ -120,3 +120,79 @@ def test_existing_pages_link_to_tmux():
     for name in PAGES:
         page = (STATIC / name).read_text(encoding="utf-8")
         assert 'href="/tmux"' in page, f"{name} lacks the Tmux nav link"
+
+def test_tmux_page_project_labels_are_soft_and_readable():
+    raw = _html()
+    assert "applyLabelStyle" in raw
+    assert "hexToRgba(colors.bg, 0.16)" in raw
+    assert "hexToRgba(colors.bg, 0.55)" in raw
+    assert "node.style.color = '#D4D4D8'" in raw
+    assert "chip.style.backgroundColor = colors.bg" not in raw
+    assert "chip.style.color = colors.fg" not in raw
+    block = re.search(r"var LABEL_PALETTE = \[(.*?)\];", raw, re.S)
+    assert block
+    colors = re.findall(r"bg: '(#[0-9A-Fa-f]{6})'", block.group(1))
+    assert len(colors) == 12
+
+    def rgb(value):
+        value = value.lstrip("#")
+        return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+
+    def blend(fg, bg, alpha):
+        return tuple(round(alpha * f + (1 - alpha) * b)
+                     for f, b in zip(rgb(fg), rgb(bg)))
+
+    def luminance(rgb_value):
+        values = [c / 255 for c in rgb_value]
+        linear = [c / 12.92 if c <= 0.04045
+                  else ((c + 0.055) / 1.055) ** 2.4 for c in values]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    def contrast(a, b):
+        high, low = sorted((luminance(a), luminance(b)), reverse=True)
+        return (high + 0.05) / (low + 0.05)
+
+    text = rgb("#D4D4D8")
+    for color in colors:
+        for surface in ("#14141A", "#1E1E24", "#0C0C0E"):
+            assert contrast(text, blend(color, surface, 0.16)) >= 4.5
+
+
+def test_tmux_page_live_panel_is_resizable_with_pointer_events():
+    raw = _html()
+    for needle in ("side-resizer", "pointerdown", "pointermove", "pointerup",
+                   "pointercancel", "col-resize", "touch-action: none",
+                   "SIDE_DEFAULT_WIDTH = 320", "SIDE_MIN_WIDTH = 220",
+                   "SIDE_MAX_FRACTION = 0.5", "SIDE_WIDTH_KEY",
+                   "onResizerDblClick", "dblclick", "isNarrowScreen",
+                   "--side-width", "setPointerCapture"):
+        assert needle in raw, f"missing {needle!r}"
+    assert "chip.style.backgroundColor" not in raw
+
+
+def test_tmux_page_window_headers_keep_tmux_number_and_name():
+    raw = _html()
+    title = re.search(r"function windowTitleText\(win\) \{(.*?)\n  \}", raw, re.S)
+    assert title
+    assert "legacyWindowTitle(index, name)" in title.group(1)
+    assert "var name = windowLabelOnly(win);" in title.group(1)
+    assert "function legacyWindowTitle(index, name)" in raw
+    assert "index + ' · ' + name" in raw
+    assert "labelChip(label, 'window-title')" in raw
+    assert "renderWindow(win, shown, hostName, sessionName, panes, orderingAvailable)" in raw
+    assert "side-entry-where', tmuxId" in raw
+    assert "paneTmuxId(pane, entry.win ? entry.win.index : null)" in raw
+
+
+def test_tmux_page_window_ordering_ui_and_endpoint():
+    raw = _html()
+    for needle in ("/api/tmux/order", "custom_order", "window-drag-handle",
+                   "window-drop-slot", "startWindowDrag", "onWindowHandleKeydown",
+                   "ArrowUp", "ArrowDown", "sendSessionOrder", "moveWindowKey",
+                   "pinWindowKey", "resetSessionOrder", "volver al orden de tmux",
+                   "fijar arriba", "window-move-up", "window-move-down",
+                   "window-drop-slot", "dropTargetKey", "dragState",
+                   "pendingDragRefresh", "reset: true", "order: newOrder",
+                   "pointermove", "pointerup"):
+        assert needle in raw, f"missing {needle!r}"
+    assert ".sort(" not in raw
