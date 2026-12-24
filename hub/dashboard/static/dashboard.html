@@ -542,12 +542,12 @@
     const t = fmtTime(ev.timestamp);
     const m = ev.model ? shortMdl(ev.model) : '';
     d.innerHTML =
-      '<span class="time">' + t + '</span>' +
-      '<span class="prov ' + ev.provider + '">' + ev.provider + '</span>' +
+      '<span class="time">' + esc(t) + '</span>' +
+      '<span class="prov ' + esc(ev.provider) + '">' + esc(ev.provider) + '</span>' +
       (ev.project ? '<span class="proj">' + esc(ev.project) + '</span>' : '') +
-      '<span class="etype t-' + ev.event_type + '">' + ev.event_type + '</span>' +
+      '<span class="etype t-' + esc(ev.event_type) + '">' + esc(ev.event_type) + '</span>' +
       '<span class="sum">' + esc(ev.summary) + '</span>' +
-      (m ? '<span class="mdl">' + m + '</span>' : '');
+      (m ? '<span class="mdl">' + esc(m) + '</span>' : '');
     feed.appendChild(d);
     feedN++;
     $('feed-count').textContent = feedN + ' events';
@@ -627,17 +627,17 @@
       div.className = 'project-card';
       div.innerHTML =
         '<div class="card-header">' +
-          '<span class="card-name"><span class="card-provider ' + s.provider + '">' + s.provider + '</span> ' + esc(s.project) + '</span>' +
-          '<span style="font-size:10px;color:var(--text-muted)">' + lastAgo + '</span>' +
+          '<span class="card-name"><span class="card-provider ' + esc(s.provider) + '">' + esc(s.provider) + '</span> ' + esc(s.project) + '</span>' +
+          '<span style="font-size:10px;color:var(--text-muted)">' + esc(lastAgo) + '</span>' +
         '</div>' +
         '<div class="card-cwd" title="' + esc(cwd) + '">' + esc(shortCwd) + '</div>' +
         '<div class="card-stats">' +
-          '<span><strong>' + fmtN(s.events) + '</strong> events</span>' +
-          '<span><strong>' + fmtN(totalTok) + '</strong> tokens</span>' +
-          '<span><strong>' + s.tool_calls + '</strong> tools</span>' +
-          (s.models.length ? '<span>' + s.models.map(shortMdl).join(', ') + '</span>' : '') +
+          '<span><strong>' + esc(fmtN(s.events)) + '</strong> events</span>' +
+          '<span><strong>' + esc(fmtN(totalTok)) + '</strong> tokens</span>' +
+          '<span><strong>' + esc(s.tool_calls) + '</strong> tools</span>' +
+          (s.models.length ? '<span>' + s.models.map(m => esc(shortMdl(m))).join(', ') + '</span>' : '') +
         '</div>' +
-        '<div class="card-bar"><div class="card-bar-fill ' + s.provider + '" style="width:' + Math.min(100, (s.events/Math.max(1,sessions[0].events))*100) + '%"></div></div>';
+        '<div class="card-bar"><div class="card-bar-fill ' + esc(s.provider) + '" style="width:' + Math.min(100, (s.events/Math.max(1,sessions[0].events))*100) + '%"></div></div>';
       c.appendChild(div);
     }
   }
@@ -653,7 +653,7 @@
         '<div class="tool-row">' +
           '<span class="tool-name">' + esc(t.name) + '</span>' +
           '<div class="tool-bar-wrap"><div class="tool-bar" style="width:' + pct + '%"></div></div>' +
-          '<span class="tool-count">' + t.count + '</span>' +
+          '<span class="tool-count">' + esc(t.count) + '</span>' +
         '</div>';
     }
   }
@@ -745,7 +745,7 @@
     if (n>=1e3) return (n/1e3).toFixed(1)+'K';
     return ''+n;
   }
-  function esc(s) { return s ? s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;') : ''; }
+  function esc(s) { return s == null ? '' : String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function timeAgo(ts) {
     if (!ts) return '';
     try {

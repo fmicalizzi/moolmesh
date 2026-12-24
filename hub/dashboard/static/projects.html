@@ -247,7 +247,7 @@ async function loadRepos() {
     repos = await resp.json();
     const select = document.getElementById('repoSelect');
     select.innerHTML = repos.length 
-      ? repos.map(r => `<option value="${r.id}">${r.owner}/${r.repo_name}${r.kind === 'board' ? ' · board' : r.kind === 'remote' ? ' · sin clon' : ''}</option>`).join('')
+      ? repos.map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.owner)}/${escapeHtml(r.repo_name)}${r.kind === 'board' ? ' · board' : r.kind === 'remote' ? ' · sin clon' : ''}</option>`).join('')
       : '<option value="">No hay repos registrados</option>';
     if (repos.length) {
       currentRepoId = repos[0].id;
@@ -297,7 +297,7 @@ function renderIssues(issues) {
         <div class="labels">
           ${labels.map(l => `<span class="label" style="background:${labelColors[l.toLowerCase()] || 'var(--bg3)'};color:var(--text);">${escapeHtml(l)}</span>`).join('')}
         </div>
-        <div class="issue-number">#${issue.number}</div>
+        <div class="issue-number">#${escapeHtml(issue.number)}</div>
       </div>
     `;
   }).join('');
@@ -339,10 +339,10 @@ function renderPipeline(pipeline) {
       <div class="pr-card">
         <div class="pr-title">${escapeHtml(pr.title)}</div>
         <div class="pr-meta">
-          <span class="pr-number">#${pr.number}</span>
+          <span class="pr-number">#${escapeHtml(pr.number)}</span>
           <span class="pr-author">@${escapeHtml(pr.author || 'unknown')}</span>
           <div class="pr-assignees">
-            ${(pr.assignees || []).slice(0, 3).map(a => `<div class="avatar" title="${escapeHtml(a)}">${a.slice(0,2).toUpperCase()}</div>`).join('')}
+            ${(pr.assignees || []).slice(0, 3).map(a => `<div class="avatar" title="${escapeHtml(a)}">${escapeHtml(String(a).slice(0,2).toUpperCase())}</div>`).join('')}
           </div>
         </div>
       </div>
@@ -351,7 +351,7 @@ function renderPipeline(pipeline) {
     // Agregar botón "Ver más" si hay más items
     if (hasMore) {
       const remaining = prs.length - MAX_VISIBLE;
-      html += `<div class="empty" style="padding:8px;font-size:11px;cursor:pointer;" onclick="expandColumn('${state}', this)">+ ${remaining} más...</div>`;
+      html += `<div class="empty" style="padding:8px;font-size:11px;cursor:pointer;" onclick="expandColumn('${escapeHtml(state)}', this)">+ ${escapeHtml(remaining)} más...</div>`;
     }
 
     container.innerHTML = html;
@@ -368,10 +368,10 @@ function expandColumn(state, element) {
     <div class="pr-card">
       <div class="pr-title">${escapeHtml(pr.title)}</div>
       <div class="pr-meta">
-        <span class="pr-number">#${pr.number}</span>
+        <span class="pr-number">#${escapeHtml(pr.number)}</span>
         <span class="pr-author">@${escapeHtml(pr.author || 'unknown')}</span>
         <div class="pr-assignees">
-          ${(pr.assignees || []).slice(0, 3).map(a => `<div class="avatar" title="${escapeHtml(a)}">${a.slice(0,2).toUpperCase()}</div>`).join('')}
+          ${(pr.assignees || []).slice(0, 3).map(a => `<div class="avatar" title="${escapeHtml(a)}">${escapeHtml(String(a).slice(0,2).toUpperCase())}</div>`).join('')}
         </div>
       </div>
     </div>
@@ -403,14 +403,14 @@ function renderMilestones(milestones) {
       <div class="milestone-row">
         <div class="milestone-header">
           <div class="milestone-title">${escapeHtml(m.title)}</div>
-          <div class="milestone-due">${due}</div>
+          <div class="milestone-due">${escapeHtml(due)}</div>
         </div>
         <div class="milestone-progress">
           <div class="milestone-bar" style="width:${pct}%"></div>
         </div>
         <div class="milestone-stats">
-          <span>${pct}% completo</span>
-          <span>${m.open_issues} abiertas / ${m.closed_issues} cerradas</span>
+          <span>${escapeHtml(pct)}% completo</span>
+          <span>${escapeHtml(m.open_issues)} abiertas / ${escapeHtml(m.closed_issues)} cerradas</span>
         </div>
       </div>
     `;
@@ -455,14 +455,14 @@ function renderProjectBoard(board) {
       <div class="board-item">
         <div class="board-item-title">${escapeHtml(item.title || 'Untitled')}</div>
         <div class="board-item-type ${item.content_type === 'PullRequest' ? 'pr' : 'issue'}">
-          ${item.content_type === 'PullRequest' ? 'PR' : 'Issue'} ${item.content_number ? `#${item.content_number}` : ''}
+          ${item.content_type === 'PullRequest' ? 'PR' : 'Issue'} ${item.content_number ? `#${escapeHtml(item.content_number)}` : ''}
         </div>
       </div>
     `).join('');
 
     if (hasMore) {
       const remaining = items.length - MAX_BOARD_ITEMS;
-      html += `<div class="empty" style="padding:8px;font-size:11px;">+ ${remaining} más</div>`;
+      html += `<div class="empty" style="padding:8px;font-size:11px;">+ ${escapeHtml(remaining)} más</div>`;
     }
 
     container.innerHTML = html;
@@ -484,10 +484,13 @@ function startPolling() {
 }
 
 function escapeHtml(text) {
-  if (!text) return '';
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
+  if (text == null) return '';
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 // Event listeners

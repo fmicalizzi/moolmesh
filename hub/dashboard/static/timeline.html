@@ -389,7 +389,7 @@ function formatShortDate(dateStr) {
 // Minimal markdown renderer (zero-dependency)
 function renderMarkdown(text) {
   if (!text) return '';
-  return text
+  return escapeHtml(text)
     .replace(/^### (.*$)/gim, '<h3>$1</h3>')
     .replace(/^## (.*$)/gim, '<h2>$1</h2>')
     .replace(/^# (.*$)/gim, '<h1>$1</h1>')
@@ -430,7 +430,7 @@ async function loadRepos() {
     repos = await resp.json();
     const select = document.getElementById('repoSelect');
     select.innerHTML = repos.length
-      ? repos.map(r => `<option value="${r.id}">${r.owner}/${r.repo_name}</option>`).join('')
+      ? repos.map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.owner)}/${escapeHtml(r.repo_name)}</option>`).join('')
       : '<option value="">No hay repos registrados</option>';
     if (repos.length) {
       currentRepoId = repos[0].id;
@@ -664,7 +664,7 @@ async function loadPending() {
       list.innerHTML = data.items.map(item => `
         <div class="pending-item">
           <span class="pending-type ${item.is_pr ? 'pr' : 'issue'}">${item.is_pr ? 'PR' : 'Issue'}</span>
-          <span>#${item.number}</span>
+          <span>#${escapeHtml(item.number)}</span>
           <span>${escapeHtml(item.title)}</span>
         </div>
       `).join('');
@@ -769,19 +769,19 @@ function renderCommits(commits) {
     
     return `
       <div class="commit-row">
-        <div class="commit-avatar" style="background:${color}">${initials}</div>
+        <div class="commit-avatar" style="background:${color}">${escapeHtml(initials)}</div>
         <div class="commit-main">
           <div class="commit-header">
             <span class="commit-author">${escapeHtml(c.author_name)}</span>
             ${c.branch ? `<span class="commit-branch">${escapeHtml(c.branch)}</span>` : ''}
             ${badges.join('')}
-            <span class="commit-time">${formatRelativeTime(c.timestamp)}</span>
+            <span class="commit-time">${escapeHtml(formatRelativeTime(c.timestamp))}</span>
           </div>
           <div class="commit-msg">${escapeHtml(c.message.split('\n')[0])}</div>
           <div class="commit-stats">
-            ${c.files_changed ? `<span>${c.files_changed} archivos</span>` : ''}
-            ${c.insertions ? `<span class="commit-add">+${c.insertions}</span>` : ''}
-            ${c.deletions ? `<span class="commit-del">-${c.deletions}</span>` : ''}
+            ${c.files_changed ? `<span>${escapeHtml(c.files_changed)} archivos</span>` : ''}
+            ${c.insertions ? `<span class="commit-add">+${escapeHtml(c.insertions)}</span>` : ''}
+            ${c.deletions ? `<span class="commit-del">-${escapeHtml(c.deletions)}</span>` : ''}
           </div>
         </div>
       </div>
@@ -813,7 +813,7 @@ function renderAuthors(authors) {
       <div class="author-bar-bg">
         <div class="author-bar" style="width:${(a.commits / max * 100).toFixed(1)}%"></div>
       </div>
-      <div class="author-count">${a.commits}</div>
+      <div class="author-count">${escapeHtml(a.commits)}</div>
     </div>
   `).join('');
 }
@@ -848,9 +848,9 @@ function renderHotFiles(files) {
     ${files.map(f => `
       <div class="hot-file-row">
         <div class="hot-file-path" title="${escapeHtml(f.file_path)}">${escapeHtml(f.file_path)}</div>
-        <div class="hot-file-count">${f.changes}</div>
-        <div class="hot-file-add">+${f.insertions}</div>
-        <div class="hot-file-del">-${f.deletions}</div>
+        <div class="hot-file-count">${escapeHtml(f.changes)}</div>
+        <div class="hot-file-add">+${escapeHtml(f.insertions)}</div>
+        <div class="hot-file-del">-${escapeHtml(f.deletions)}</div>
       </div>
     `).join('')}
   `;
@@ -863,10 +863,13 @@ function startPolling() {
 }
 
 function escapeHtml(text) {
-  if (!text) return '';
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
+  if (text == null) return '';
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 // Estado de digests colapsados
@@ -1020,9 +1023,9 @@ async function loadDigestHistory() {
             const levelLabel = d.level > 0 ? `L${d.level}` : '·';
             return `
                 <button class="digest-day ${isActive ? 'active' : ''}"
-                        onclick="selectDigestDate('${d.date}')">
-                    <span class="digest-day-num">${d.date.split('-')[2]}</span>
-                    <span class="digest-day-level">${levelLabel}</span>
+                        onclick="selectDigestDate(${escapeHtml(JSON.stringify(String(d.date)))})">
+                    <span class="digest-day-num">${escapeHtml(String(d.date).split('-')[2])}</span>
+                    <span class="digest-day-level">${escapeHtml(levelLabel)}</span>
                 </button>
             `;
         }).join('');

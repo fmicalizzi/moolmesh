@@ -381,7 +381,7 @@
     const step = Math.max(1, Math.floor(n / 8));
     for (let i = 0; i < n; i += step) {
       const label = hourly[i].hour.slice(11, 13) + 'h';
-      svgContent += `<text x="${x(i)}" y="${H-4}" text-anchor="middle" fill="#8B8B94" font-size="9" font-family="monospace">${label}</text>`;
+      svgContent += `<text x="${x(i)}" y="${H-4}" text-anchor="middle" fill="#8B8B94" font-size="9" font-family="monospace">${esc(label)}</text>`;
     }
 
     // Draw stacked
@@ -436,7 +436,7 @@
 
   // ── Helpers ──
   function fmtN(n) { if(n>=1e9) return (n/1e9).toFixed(1)+'B'; if(n>=1e6) return (n/1e6).toFixed(1)+'M'; if(n>=1e3) return (n/1e3).toFixed(1)+'K'; return ''+n; }
-  function esc(s) { return s?s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'):''; }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function shortModel(m) { return m?m.replace('claude-','').replace(/-2025\d{4}/,'').replace('gpt-','').replace('coder-',''):'?'; }
   function estimateCost(input, output, cached) {
     // Approximate: $3/1M input, $15/1M output, $0.30/1M cache_read
