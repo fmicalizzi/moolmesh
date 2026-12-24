@@ -106,6 +106,12 @@
   .llm-rate { color: var(--muted); font-size: 11px; }
   .filter { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 12px; margin-left: auto; cursor: pointer; }
   .filter input { accent-color: var(--accent); cursor: pointer; }
+  .view-select { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+  .view-select-lbl { color: var(--muted); font-size: 11px; }
+  .view-btn { font: inherit; font-size: 11px; color: var(--muted); background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; cursor: pointer; min-height: 24px; }
+  .view-btn:hover { color: var(--text); border-color: var(--accent); }
+  .view-btn.active { color: var(--accent); border-color: var(--accent); background: rgba(200,184,138,.12); font-weight: 600; }
+  .view-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .server-error { background: rgba(229,72,77,.12); border-bottom: 1px solid rgba(229,72,77,.45); color: var(--red); padding: 8px 20px; font-size: 12px; }
 
   main { padding: 16px 16px 32px; width: auto; margin-right: var(--side-width); transition: margin-right .15s ease; }
@@ -396,6 +402,25 @@
   }
   .pane.min-pane-dot:hover { background: var(--bg3); }
   .pane.min-pane-dot:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
+  .attention-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: start; }
+  .attention-board.only-attn { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .board-column { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; min-width: 0; }
+  .board-col-title { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin-bottom: 8px; }
+  .board-col-body { display: flex; flex-direction: column; gap: 6px; }
+  .pane.board-card { display: block; width: 100%; background: var(--bg3); border: 1px solid var(--border); border-radius: 6px; padding: 8px; margin: 0; cursor: pointer; }
+  .pane.board-card:hover { background: var(--bg3); border-color: var(--accent); }
+  .board-card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 10px; margin-bottom: 4px; }
+  .board-card-head .pane-tmux-id { margin-bottom: 0; font-size: 10px; }
+  .board-card-host { font-size: 9px; }
+  .board-card-window { font-size: 10px; }
+  .board-card-phrase { font-size: 12px; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .board-card-foot { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+  .board-empty { color: var(--muted); font-size: 11px; font-style: italic; padding: 2px 0; }
+  .board-quiet-summary { display: flex; align-items: center; gap: 6px; width: 100%; background: transparent; border: 0; border-radius: 4px; color: var(--text); font: inherit; font-size: 11px; padding: 4px; cursor: pointer; text-align: left; }
+  .board-quiet-summary:hover { background: var(--bg3); }
+  .board-quiet-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .board-quiet-count { color: var(--muted); }
+  .board-quiet-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 6px 10px; }
 
   .dialog-backdrop {
     position: fixed; inset: 0; z-index: 100;
@@ -449,6 +474,10 @@
     .side-open:not([hidden]) { display: inline-block; }
   }
 
+  @media (min-width: 601px) and (max-width: 1023px) {
+    .attention-board, .attention-board.only-attn { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
   @media (max-width: 600px) {
     nav { padding: 8px 12px; gap: 10px 14px; }
     header { padding: 12px; }
@@ -458,6 +487,8 @@
     .server-error { padding: 8px 12px; }
     main { padding: 16px 16px 28px; margin-right: 0; }
     .windows { grid-template-columns: 1fr; }
+    .attention-board, .attention-board.only-attn { grid-template-columns: 1fr; }
+    .view-btn { min-height: 32px; padding: 6px 10px; }
     .dialog-backdrop { padding: 10px; }
     .signal-label { flex-basis: 76px; }
   }
@@ -495,6 +526,11 @@
 </div>
 
 <div class="view-controls" id="view-controls">
+  <div class="view-select" id="view-select">
+    <span class="view-select-lbl">Vista:</span>
+    <button type="button" class="view-btn active" id="view-hosts" data-view="hosts" aria-pressed="true">por máquina</button>
+    <button type="button" class="view-btn" id="view-attention" data-view="attention" aria-pressed="false">atención</button>
+  </div>
   <div class="view-control-group" id="columns-control" role="group" aria-label="Columnas">
     <span class="view-control-label">Columnas:</span>
     <button type="button" class="view-control-btn" data-columns="auto">auto</button>
@@ -510,7 +546,6 @@
     <button type="button" class="view-control-btn" data-density="compacta">compacta</button>
     <button type="button" class="view-control-btn" data-density="minima">mínima</button>
   </div>
-  <!-- Future view selector (kanban) goes here, in this same row. -->
 </div>
 
 <div class="server-error" id="server-status" hidden>sin conexión con el servidor</div>
@@ -651,6 +686,9 @@
   var columnsDesktop = 'auto';
   var columnsMobile = 'auto';
   var quietExpanded = {};
+  var VIEW_KEY = 'tmux:view';
+  var viewMode = 'hosts';
+  var quietExpandedHosts = {};
   var ALL_CATEGORIES = ['agente', 'monitor_sistema', 'monitor_flujo', 'servidor',
                         'shell_ejecutando', 'shell_inactiva', 'editor', 'ssh', 'otro'];
   var FILTER_CATEGORY_LABELS = {
@@ -1951,6 +1989,264 @@
     shown.forEach(function (host) {
       root.appendChild(renderHost(host));
     });
+  }
+
+  function boardColumns(doc, filters) {
+    var opts = filters || {};
+    var hiddenCats = Array.isArray(opts.hiddenCats) ? opts.hiddenCats
+      : (Array.isArray(opts.mainHiddenCats) ? opts.mainHiddenCats
+        : (Array.isArray(opts.hiddenCategories) ? opts.hiddenCategories : []));
+    var onlyAttention = opts.onlyAttention === true || opts.attentionOnly === true;
+    var hostVisible = typeof opts.hostVisible === 'function' ? opts.hostVisible : null;
+    var visibleHosts = Array.isArray(opts.visibleHosts) ? opts.visibleHosts.map(String) : null;
+    var hiddenHosts = Array.isArray(opts.hiddenHosts) ? opts.hiddenHosts.map(String) : [];
+    var onlyHost = opts.onlyHost ? String(opts.onlyHost) : '';
+    var applyHostsMain = opts.applyHostsMain === true;
+    var knownCats = ['agente', 'monitor_sistema', 'monitor_flujo', 'servidor',
+                     'shell_ejecutando', 'shell_inactiva', 'editor', 'ssh', 'otro'];
+    var columns = [
+      { id: 'te_necesita', title: 'Te necesita', panes: [], hidden: false },
+      { id: 'para_revisar', title: 'Para revisar', panes: [], hidden: false },
+      { id: 'trabajando', title: 'Trabajando', panes: [], hidden: onlyAttention },
+      { id: 'quietos', title: 'Quietos', panes: [], hidden: onlyAttention }
+    ];
+    var byId = {
+      te_necesita: columns[0],
+      para_revisar: columns[1],
+      trabajando: columns[2],
+      quietos: columns[3]
+    };
+    if (!doc || !Array.isArray(doc.hosts)) return columns;
+    doc.hosts.forEach(function (host) {
+      var hostName = host && host.host ? String(host.host) : '';
+      var allowed = true;
+      if (visibleHosts) {
+        allowed = visibleHosts.indexOf(hostName) >= 0;
+      } else if (hostVisible) {
+        allowed = !!hostVisible(hostName);
+      } else if (applyHostsMain || hiddenHosts.length || onlyHost) {
+        allowed = onlyHost ? hostName === onlyHost : hiddenHosts.indexOf(hostName) < 0;
+      }
+      if (!allowed) return;
+      var sessions = host && Array.isArray(host.sessions) ? host.sessions : [];
+      sessions.forEach(function (sess) {
+        var sessionName = sess && sess.name ? String(sess.name) : '';
+        var windows = sess && Array.isArray(sess.windows) ? sess.windows : [];
+        windows.forEach(function (win) {
+          var label = '';
+          if (win && win.label !== undefined && win.label !== null && String(win.label).trim() !== '') {
+            label = String(win.label);
+          } else if (win && win.name) {
+            label = String(win.name);
+          }
+          var muted = !!(win && win.muted === true);
+          var panes = win && Array.isArray(win.panes) ? win.panes : [];
+          panes.forEach(function (pane) {
+            if (!pane) return;
+            var rawCat = pane.category ? String(pane.category) : 'otro';
+            var cat = knownCats.indexOf(rawCat) >= 0 ? rawCat : 'otro';
+            if (hiddenCats.indexOf(cat) >= 0) return;
+            var att = pane.attention === 'te_necesita' || pane.attention === 'para_revisar' ||
+              pane.attention === 'nada' ? pane.attention : '';
+            var light = pane.light === 'rojo' || pane.light === 'ambar' ||
+              pane.light === 'verde' || pane.light === 'gris' ? pane.light : 'gris';
+            var activity = pane.activity ? String(pane.activity) : '';
+            var colId;
+            if (muted) colId = 'quietos';
+            else if (att === 'te_necesita') colId = 'te_necesita';
+            else if (att === 'para_revisar') colId = 'para_revisar';
+            else if (activity === 'trabajando' || light === 'verde') colId = 'trabajando';
+            else colId = 'quietos';
+            var winIndex = win && win.index !== undefined && win.index !== null ? win.index : null;
+            byId[colId].panes.push({
+              key: pane.key ? String(pane.key) : '',
+              host: hostName,
+              session: sessionName,
+              window_label: label,
+              window_name: win && win.name ? String(win.name) : '',
+              window_id: win && win.id ? String(win.id) : '',
+              window_index: winIndex,
+              muted: muted,
+              pane: pane,
+              tmux_id: pane.tmux_id !== undefined && pane.tmux_id !== null ? String(pane.tmux_id) : '',
+              state_since_s: pane.state_since_s
+            });
+          });
+        });
+      });
+    });
+    function stateSeconds(entry) {
+      var value = entry && entry.pane ? entry.pane.state_since_s : null;
+      if (value === null || value === undefined || value === '') return null;
+      var n = Number(value);
+      return isNaN(n) ? null : n;
+    }
+    function olderFirst(a, b) {
+      if (a === null && b === null) return false;
+      if (a === null) return false;
+      if (b === null) return true;
+      return a > b;
+    }
+    columns.forEach(function (col) {
+      for (var i = 1; i < col.panes.length; i++) {
+        var item = col.panes[i];
+        var itemSeconds = stateSeconds(item);
+        var j = i - 1;
+        while (j >= 0 && olderFirst(itemSeconds, stateSeconds(col.panes[j]))) {
+          col.panes[j + 1] = col.panes[j];
+          j -= 1;
+        }
+        col.panes[j + 1] = item;
+      }
+    });
+    return columns;
+  }
+
+  function boardFilters() {
+    return {
+      hiddenCats: mainHiddenCats,
+      onlyAttention: onlyAttention,
+      hostVisible: hostVisibleForMain
+    };
+  }
+
+  function renderBoardCard(entry, colId) {
+    var pane = entry && entry.pane ? entry.pane : {};
+    var host = entry && entry.host ? String(entry.host) : '';
+    var key = pane.key ? String(pane.key) : (entry && entry.key ? String(entry.key) : '');
+    var priv = pane.private === true;
+    var light = normalizeLight(pane.light);
+    var card = el('article', 'pane board-card board-col-card-' + colId);
+    card.dataset.key = key;
+    card.setAttribute('role', 'button');
+    card.setAttribute('tabindex', '0');
+    if (flashKey && key === flashKey) card.classList.add('pane-flash');
+
+    var head = el('div', 'board-card-head');
+    head.appendChild(dot(light));
+    head.appendChild(hostAbbrevBadge(host, 'board-card-host'));
+    head.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, entry ? entry.window_index : null)));
+    var provider = agentProviderLabel(pane);
+    if (priv) provider = 'agente';
+    head.appendChild(el('span', 'agent-provider board-card-provider', provider));
+    if (entry && entry.window_label) {
+      head.appendChild(labelChip(entry.window_label, 'board-card-window'));
+    }
+    card.appendChild(head);
+
+    var phrase = el('div', 'board-card-phrase' + (priv ? ' private-text' : ''), panePhraseText(pane));
+    phrase.title = panePhraseText(pane);
+    card.appendChild(phrase);
+    var stateChip = paneStateAgeChip(pane);
+    if (stateChip) {
+      var foot = el('div', 'board-card-foot');
+      foot.appendChild(stateChip);
+      card.appendChild(foot);
+    }
+    return card;
+  }
+
+  function renderQuietColumn(body, entries) {
+    if (!entries.length) {
+      body.appendChild(el('div', 'board-empty', 'sin panes'));
+      return;
+    }
+    var hosts = [];
+    var byHost = {};
+    entries.forEach(function (entry) {
+      var host = entry && entry.host ? String(entry.host) : '';
+      if (!byHost[host]) {
+        byHost[host] = [];
+        hosts.push(host);
+      }
+      byHost[host].push(entry);
+    });
+    hosts.forEach(function (host) {
+      var list = byHost[host];
+      var open = quietExpandedHosts[host] === true;
+      var summary = el('button', 'board-quiet-summary');
+      summary.type = 'button';
+      summary.setAttribute('aria-expanded', open ? 'true' : 'false');
+      summary.appendChild(el('span', 'accordion-caret', open ? '▾' : '▸'));
+      summary.appendChild(hostAbbrevBadge(host, 'board-quiet-host'));
+      summary.appendChild(el('span', 'board-quiet-count', ' · ' + list.length));
+      summary.addEventListener('click', function () {
+        quietExpandedHosts[host] = !quietExpandedHosts[host];
+        renderAttentionBoard(lastDoc);
+      });
+      body.appendChild(summary);
+      if (open) {
+        var listBox = el('div', 'board-quiet-list');
+        list.forEach(function (entry) {
+          listBox.appendChild(renderBoardCard(entry, 'quietos'));
+        });
+        body.appendChild(listBox);
+      }
+    });
+  }
+
+  function renderAttentionBoard(doc) {
+    var root = document.getElementById('hosts');
+    if (!root) return;
+    root.textContent = '';
+    var columns = boardColumns(doc, boardFilters());
+    var board = el('div', 'attention-board' + (onlyAttention ? ' only-attn' : ''));
+    columns.forEach(function (col) {
+      if (col.hidden) return;
+      var section = el('section', 'board-column board-col-' + col.id);
+      section.dataset.column = col.id;
+      section.appendChild(el('h2', 'board-col-title', col.title + ' (' + col.panes.length + ')'));
+      var body = el('div', 'board-col-body');
+      if (col.id === 'quietos') {
+        renderQuietColumn(body, col.panes);
+      } else if (!col.panes.length) {
+        body.appendChild(el('div', 'board-empty', 'sin panes'));
+      } else {
+        col.panes.forEach(function (entry) {
+          body.appendChild(renderBoardCard(entry, col.id));
+        });
+      }
+      section.appendChild(body);
+      board.appendChild(section);
+    });
+    root.appendChild(board);
+  }
+
+  function loadViewMode() {
+    try {
+      var raw = localStorage.getItem(VIEW_KEY);
+      viewMode = raw === 'attention' ? 'attention' : 'hosts';
+    } catch (e) {
+      viewMode = 'hosts';
+    }
+  }
+
+  function saveViewMode() {
+    try {
+      localStorage.setItem(VIEW_KEY, viewMode);
+    } catch (e) {
+      /* almacenamiento no disponible */
+    }
+  }
+
+  function applyViewSelector() {
+    var wrap = document.getElementById('view-select');
+    if (!wrap) return;
+    var buttons = wrap.querySelectorAll('[data-view]');
+    for (var i = 0; i < buttons.length; i++) {
+      var active = buttons[i].dataset.view === viewMode;
+      buttons[i].classList.toggle('active', active);
+      buttons[i].setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+  }
+
+  function setViewMode(mode) {
+    if (mode !== 'hosts' && mode !== 'attention') return;
+    if (viewMode === mode) return;
+    viewMode = mode;
+    saveViewMode();
+    applyViewSelector();
+    rerender();
   }
 
   function findPaneEntry(key) {
@@ -4261,7 +4557,8 @@
     updateTitleAndFavicon(doc);
     renderFilters();
     renderActivityLists(activityNow);
-    renderHosts(doc);
+    if (viewMode === 'attention') renderAttentionBoard(doc);
+    else renderHosts(doc);
     updateSearchCount();
     openPendingHashPane();
   }
@@ -4391,6 +4688,16 @@
     applyViewPrefs();
     var viewControls = document.getElementById('view-controls');
     if (viewControls) viewControls.addEventListener('click', onViewControlsClick);
+    loadViewMode();
+    applyViewSelector();
+    var viewSelect = document.getElementById('view-select');
+    if (viewSelect) {
+      viewSelect.addEventListener('click', function (ev) {
+        var target = ev.target && ev.target.closest ? ev.target.closest('[data-view]') : null;
+        if (!target) return;
+        setViewMode(target.dataset.view);
+      });
+    }
     loadSideWidth();
     var resizer = document.getElementById('side-resizer');
     if (resizer) {
