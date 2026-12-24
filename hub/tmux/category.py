@@ -6,19 +6,7 @@ import unicodedata
 from hub.tmux.model import (CAT_AGENT, CAT_EDITOR, CAT_FLOW_MONITOR,
                             CAT_OTHER, CAT_SERVER, CAT_SHELL_IDLE,
                             CAT_SHELL_RUNNING, CAT_SSH, CAT_SYSTEM_MONITOR)
-
-_AGENTS = {"claude", "opencode", "codex", "qwen", "gemini", "cursor-agent",
-           "pi", "antigravity"}
-_SYSTEM_MONITORS = {"htop", "btop", "top", "nvtop", "glances", "atop",
-                    "sensors", "nvidia-smi"}
-_FLOW_WORDS = ("monitor", "vigia", "status", "estado", "dashboard", "watch")
-_LOG_COMMANDS = {"tail", "journalctl", "less", "lnav"}
-_SERVER_WORDS = ("log", "serve", "server", "daemon")
-_SERVER_COMMANDS = {"uvicorn", "gunicorn", "node"}
-_PACKAGE_RUNNERS = {"npm", "pnpm", "yarn"}
-_EDITORS = {"vim", "nvim", "nano", "emacs", "hx"}
-_SSH = {"ssh", "mosh"}
-_SHELLS = {"bash", "zsh", "sh", "fish", "dash"}
+from hub.tmux.patterns import Categories, load_patterns
 
 
 def _fold(value) -> str:
@@ -33,8 +21,11 @@ def _base(token: str) -> str:
     return token.rsplit("/", 1)[-1]
 
 
-def categorize(command: str, procs, title: str) -> str:
+def categorize(command: str, procs, title: str, proc_args=None,
+               patterns=None) -> str:
     """Classify a pane from its command, descendant procs and title."""
+    pats = patterns if patterns is not None else load_patterns()
+    cats: Categories = pats.categories
     if isinstance(procs, str):
         procs = [procs]
     cmd_text = _fold(command)
@@ -49,20 +40,21 @@ def categorize(command: str, procs, title: str) -> str:
     names = ([cmd_base] if cmd_base else []) + proc_names
     title_fold = _fold(title)
 
-    if any(name in _AGENTS for name in names):
+    if pats.find_agent(command, procs, proc_args) is not None:
         return CAT_AGENT
-    if any(name in _SYSTEM_MONITORS for name in names):
+    if any(name in cats.system_monitors for name in names):
         return CAT_SYSTEM_MONITOR
-    if (any(word in name for name in names for word in _FLOW_WORDS)
-            or any(word in title_fold for word in _FLOW_WORDS)):
+    if (any(word in name for name in names for word in cats.flow_words)
+            or any(word in title_fold for word in cats.flow_words)):
         return CAT_FLOW_MONITOR
-    if _is_server(cmd_text, cmd_tokens, names, proc_names, title_fold):
+    if _is_server(cmd_text, cmd_tokens, names, proc_names, title_fold, cats):
         return CAT_SERVER
-    if any(name in _EDITORS for name in names):
+    if any(name in cats.editors for name in names):
         return CAT_EDITOR
-    if any(name in _SSH for name in names):
+    if any(name in cats.ssh for name in names):
         return CAT_SSH
-    if cmd_base in _SHELLS and all(name in _SHELLS for name in proc_names):
+    shells = set(cats.shells)
+    if cmd_base in shells and all(name in shells for name in proc_names):
         return CAT_SHELL_IDLE
     if cmd_base:
         return CAT_SHELL_RUNNING
@@ -70,18 +62,19 @@ def categorize(command: str, procs, title: str) -> str:
 
 
 def _is_server(cmd_text: str, cmd_tokens: list[str], names: list[str],
-               proc_names: list[str], title_fold: str) -> bool:
-    if any(name in _LOG_COMMANDS for name in names):
+               proc_names: list[str], title_fold: str,
+               cats: Categories) -> bool:
+    if any(name in cats.log_commands for name in names):
         return True
-    if any(word in name for name in names for word in _SERVER_WORDS):
+    if any(word in name for name in names for word in cats.server_words):
         return True
-    if any(name in _SERVER_COMMANDS for name in names):
+    if any(name in cats.server_commands for name in names):
         return True
     if (any("http.server" in name for name in names)
             or "http.server" in cmd_text or "http.server" in title_fold):
         return True
     run_words = set(proc_names) | set(cmd_tokens)
-    if (any(name in _PACKAGE_RUNNERS for name in names)
+    if (any(name in cats.package_runners for name in names)
             and ("dev" in run_words or "start" in run_words)):
         return True
     return False

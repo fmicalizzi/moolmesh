@@ -34,12 +34,12 @@ from hub.tmux.model import (CAT_AGENT, CAT_EDITOR, CAT_FLOW_MONITOR,
     ("bash", ["bash", "monitor.sh"], "", CAT_FLOW_MONITOR),
     ("bash", ["bash", "monitor.sh", "tail"], "", CAT_FLOW_MONITOR),
     ("monitor.sh", [], "", CAT_FLOW_MONITOR),
-    ("bash", ["bash", "vigia.sh"], "", CAT_FLOW_MONITOR),
-    ("bash", ["bash", "estado.py"], "", CAT_FLOW_MONITOR),
+    ("bash", ["bash", "vigia.sh"], "", CAT_SHELL_RUNNING),
+    ("bash", ["bash", "estado.py"], "", CAT_SHELL_RUNNING),
     ("bash", ["bash", "dashboard.py"], "", CAT_FLOW_MONITOR),
     ("bash", ["bash", "watch.sh"], "", CAT_FLOW_MONITOR),
     ("python", [], "Dashboard de roles", CAT_FLOW_MONITOR),
-    ("python", [], "vigía del flujo", CAT_FLOW_MONITOR),
+    ("python", [], "vigía del flujo", CAT_SHELL_RUNNING),
     ("tail", [], "", CAT_SERVER),
     ("journalctl", [], "", CAT_SERVER),
     ("less", [], "", CAT_SERVER),
@@ -106,7 +106,7 @@ def test_categorize_ignores_paths_and_case():
     assert categorize("CLAUDE", [], "") == CAT_AGENT
     assert categorize("bash", ["/usr/local/bin/opencode"], "") == CAT_AGENT
     assert categorize("bash", ["bash", "/opt/scripts/monitor.sh"], "") == CAT_FLOW_MONITOR
-    assert categorize("bash", [], "ESTADO del pipeline") == CAT_FLOW_MONITOR
+    assert categorize("bash", [], "ESTADO del pipeline") == CAT_SHELL_IDLE
 
 
 def test_agent_wins_over_everything_else():

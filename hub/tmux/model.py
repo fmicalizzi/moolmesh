@@ -112,6 +112,7 @@ class PaneRaw:
     session_attached: int = 0         # clients attached to the pane's session
     client_activity: int = 0          # newest client activity in the session (epoch)
     input_hash: str = ""              # sha1 of the user's unsent input (never the text)
+    proc_args: list[str] = field(default_factory=list)  # matched process_args substrings only (never full args)
 
     @property
     def key(self) -> str:

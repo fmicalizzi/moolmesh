@@ -42,6 +42,7 @@ include = ["hub*"]
 
 [tool.setuptools.package-data]
 "hub.dashboard" = ["static/*.html"]
+"hub.tmux" = ["*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
