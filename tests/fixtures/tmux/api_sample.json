@@ -86,9 +86,12 @@
          "reasons": [
           "pide permiso"
          ],
+         "provider": "claude",
+         "state_since_s": 25,
          "finished_ago_s": null,
          "seen": false,
          "changed_ago_s": 25,
+         "unchanged_since_s": null,
          "phrase": "Claude espera permiso para ejecutar git push en acme",
          "phrase_age_s": 20,
          "phrase_error": "",
@@ -122,9 +125,12 @@
          "light": "gris",
          "reason": "inactiva",
          "reasons": [],
+         "provider": "",
+         "state_since_s": 3600,
          "finished_ago_s": null,
          "seen": false,
          "changed_ago_s": 3600,
+         "unchanged_since_s": null,
          "phrase": "Shell inactiva en el repo acme",
          "phrase_age_s": 900,
          "phrase_error": "",
@@ -178,9 +184,12 @@
          "reasons": [
           "trabajando"
          ],
+         "provider": "opencode",
+         "state_since_s": 5,
          "finished_ago_s": null,
          "seen": false,
          "changed_ago_s": 5,
+         "unchanged_since_s": null,
          "phrase": "OpenCode corre la suite de tests de globex",
          "phrase_age_s": 40,
          "phrase_error": "",
@@ -216,9 +225,12 @@
          "reasons": [
           "error al final"
          ],
+         "provider": "",
+         "state_since_s": 60,
          "finished_ago_s": null,
          "seen": false,
          "changed_ago_s": 60,
+         "unchanged_since_s": null,
          "phrase": "El build de globex terminó con un error de importación",
          "phrase_age_s": 50,
          "phrase_error": "timeout del servidor; se conserva la frase anterior",
@@ -272,9 +284,12 @@
          "reasons": [
           "sin salida hace 12 min"
          ],
+         "provider": "",
+         "state_since_s": 720,
          "finished_ago_s": 720,
          "seen": false,
          "changed_ago_s": 720,
+         "unchanged_since_s": null,
          "phrase": "",
          "phrase_age_s": null,
          "phrase_error": "",
@@ -302,9 +317,12 @@
          "reasons": [
           "oculto por privacidad"
          ],
+         "provider": "",
+         "state_since_s": 300,
          "finished_ago_s": null,
          "seen": false,
          "changed_ago_s": 300,
+         "unchanged_since_s": null,
          "phrase": "oculto por privacidad",
          "phrase_age_s": 300,
          "phrase_error": "",

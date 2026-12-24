@@ -197,6 +197,35 @@ def test_fingerprint_ignores_spinners_clocks_counters_and_percentages():
     assert fingerprint(base) != fingerprint("Working on tests different")
 
 
+def test_provider_field_comes_from_the_agent_pattern():
+    tracker = SignalTracker(clock=Clock(1000))
+    raw = _raw(command="2.1.348")
+    raw.procs = ["claude"]
+    sig = tracker.update([raw])["devbox/%1"]
+    assert sig.provider == "claude"
+    assert tracker.update([_raw(command="bash")])["devbox/%1"].provider == ""
+    assert SignalTracker(clock=Clock(1000)).update(
+        [_raw(command="cursor-agent")])["devbox/%1"].provider == "cursor"
+    assert SignalTracker(clock=Clock(1000)).update(
+        [_raw(command="agy")])["devbox/%1"].provider == "antigravity"
+
+
+def test_unchanged_since_tracks_first_seen_of_current_screen():
+    clock = Clock(1000)
+    tracker = SignalTracker(clock=clock)
+    first = tracker.update([_raw(content="same")])["devbox/%1"]
+    assert first.changed_at == 0.0
+    assert first.unchanged_since == 1000
+    clock.now = 1300
+    same = tracker.update([_raw(content="same")])["devbox/%1"]
+    assert same.changed_at == 0.0
+    assert same.unchanged_since == 1000
+    clock.now = 1500
+    changed = tracker.update([_raw(content="new")])["devbox/%1"]
+    assert changed.changed_at == 1500
+    assert changed.unchanged_since == 1500
+
+
 def test_fingerprint_spinner_only_as_first_symbol_and_duration_variants():
     assert fingerprint("Línea normal · con punto") == fingerprint(
         "Línea normal · con punto")

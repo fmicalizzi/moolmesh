@@ -59,6 +59,7 @@ class PaneAttention:
     typing: bool = False
     last_typing_at: float | None = None
     input_sent_at: float | None = None
+    light_changed_at: float | None = None
 
 
 @dataclass
@@ -72,6 +73,7 @@ class _PaneState:
     error_since: float | None = None
     auto_seen_at: float | None = None
     shown_light: str | None = None
+    light_changed_at: float | None = None
     pending_light: str | None = None
     pending_since: float | None = None
     prev_input_hash: str | None = None
@@ -379,6 +381,7 @@ class AttentionTracker:
                 typing=typing,
                 last_typing_at=st.last_typing_at,
                 input_sent_at=st.input_sent_at,
+                light_changed_at=st.light_changed_at,
             )
             new_states[key] = st
         self._state = new_states
@@ -389,6 +392,7 @@ class AttentionTracker:
                      immediate: bool = False) -> str:
         if st.shown_light is None:
             st.shown_light = desired
+            st.light_changed_at = now
             st.pending_light = None
             st.pending_since = None
             return desired
@@ -398,6 +402,7 @@ class AttentionTracker:
             return st.shown_light
         if immediate or desired in (LIGHT_RED, LIGHT_GREEN):
             st.shown_light = desired
+            st.light_changed_at = now
             st.pending_light = None
             st.pending_since = None
             return desired
@@ -407,6 +412,7 @@ class AttentionTracker:
         if (st.pending_since is not None
                 and now - st.pending_since >= self.params.color_entry):
             st.shown_light = desired
+            st.light_changed_at = now
             st.pending_light = None
             st.pending_since = None
         return st.shown_light

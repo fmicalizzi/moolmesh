@@ -84,8 +84,18 @@
   .server-error { background: rgba(229,72,77,.12); border-bottom: 1px solid rgba(229,72,77,.45); color: var(--red); padding: 8px 20px; font-size: 12px; }
 
   main { padding: 16px 16px 32px; width: auto; margin-right: var(--side-width); transition: margin-right .15s ease; }
-  body.side-collapsed main { margin-right: 28px; }
-  body.side-resizing main, body.window-dragging main { transition: none; }
+  nav, header, .toolbar, .server-error, .legend, .category-filters { margin-right: var(--side-width); transition: margin-right .15s ease; }
+  body.side-collapsed main,
+  body.side-collapsed nav, body.side-collapsed header, body.side-collapsed .toolbar,
+  body.side-collapsed .server-error, body.side-collapsed .legend,
+  body.side-collapsed .category-filters { margin-right: 28px; }
+  body.side-resizing main, body.window-dragging main,
+  body.side-resizing nav, body.side-resizing header, body.side-resizing .toolbar,
+  body.side-resizing .server-error, body.side-resizing .legend,
+  body.side-resizing .category-filters, body.window-dragging nav,
+  body.window-dragging header, body.window-dragging .toolbar,
+  body.window-dragging .server-error, body.window-dragging .legend,
+  body.window-dragging .category-filters { transition: none; }
   body.side-resizing { user-select: none; cursor: col-resize; }
   body.window-dragging { user-select: none; }
   .side-panel {
@@ -232,6 +242,13 @@
   .filter-host-name { overflow-wrap: anywhere; }
   .filter-note { display: block; font-size: 9px; color: var(--muted); margin-bottom: 5px; line-height: 1.35; }
   .side-filters { border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 10px; }
+  .side-filters-toggle { display: block; width: 100%; background: transparent; border: 0; color: var(--accent); font: inherit; font-size: 11px; font-weight: 600; padding: 3px 2px; cursor: pointer; text-align: left; }
+  .side-filters-toggle:hover { color: var(--text); }
+  .side-filters-toggle:focus-visible, .filter-windows-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .side-filters-body { margin-top: 4px; }
+  .filter-windows-toggle { margin-bottom: 4px; }
+  .filter-windows-body { margin-top: 4px; }
+  .chip-state-age { color: var(--muted); border-style: dashed; }
   .category-filters { background: var(--bg2); border-bottom: 1px solid var(--border); padding: 7px 16px; font-size: 11px; color: var(--muted); }
   .category-filters .filter-row { margin-bottom: 0; align-items: center; }
   .window-summary { font-size: 12px; color: var(--text); overflow-wrap: anywhere; margin-bottom: 2px; }
@@ -335,14 +352,19 @@
   .signal-row:last-child { border-bottom: 0; }
   .signal-label { flex: 0 0 92px; color: var(--muted); font-size: 11px; }
   .signal-value { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .motivo-value { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .motivo-sep { color: var(--muted); }
   .dialog-chips { margin-top: 0; }
   .dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   .dialog-btn { font: inherit; font-size: 11px; color: var(--text); background: var(--bg3); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
   .dialog-btn:hover { border-color: var(--accent); }
   .dialog-missing { color: var(--muted); font-style: italic; padding: 8px 0; }
 
-  @media (max-width: 899px) {
-    main { margin-right: 0; }
+  @media (max-width: 1023px) {
+    main, nav, header, .toolbar, .server-error, .legend, .category-filters { margin-right: 0; }
+    body.side-collapsed main, body.side-collapsed nav, body.side-collapsed header,
+    body.side-collapsed .toolbar, body.side-collapsed .server-error,
+    body.side-collapsed .legend, body.side-collapsed .category-filters { margin-right: 0; }
     .side-panel { width: min(320px, 86vw); transform: translateX(100%); transition: transform .18s ease; box-shadow: -10px 0 30px rgba(0,0,0,.45); }
     .side-resizer { display: none; }
     body.side-resizing { cursor: auto; }
@@ -488,6 +510,7 @@
   var pendingDragRefresh = false;
   var focusHandleAfterRender = '';
   var LIVE_FILTERS_KEY = 'tmux:live-filters';
+  var LIVE_FILTERS_OPEN_KEY = 'tmux:live-filters-open';
   var MAIN_FILTERS_KEY = 'tmux:main-filters';
   var ALL_CATEGORIES = ['agente', 'monitor_sistema', 'monitor_flujo', 'servidor',
                         'shell_ejecutando', 'shell_inactiva', 'editor', 'ssh', 'otro'];
@@ -512,6 +535,9 @@
     attentionOnly: false,
     indications: true
   };
+  var DEFAULT_LIVE_HIDDEN_CATS = ['monitor_flujo', 'monitor_sistema'];
+  var liveFiltersOpen = false;
+  var liveWindowsOpen = false;
   var mainHiddenCats = [];
 
   /* Reusable project-label palette: FNV-1a (32-bit) hash of the label -> index in
@@ -880,6 +906,70 @@
     return el('span', 'chip chip-typing', '✍️ escribiendo');
   }
 
+  function numberOrNull(value) {
+    if (value === null || value === undefined || value === '') return null;
+    var n = Number(value);
+    return isNaN(n) ? null : n;
+  }
+
+  function agentProviderLabel(pane) {
+    var ag = pane && pane.agent ? pane.agent : null;
+    if (ag && ag.provider) return String(ag.provider);
+    if (pane && pane.provider) return String(pane.provider);
+    var command = pane && pane.command ? String(pane.command).trim() : '';
+    if (command) return /^\d+(\.\d+)+$/.test(command) ? 'agente' : command;
+    return 'agente';
+  }
+
+  function paneChangedAgeSeconds(pane) {
+    if (!pane) return null;
+    var changed = numberOrNull(pane.changed_ago_s);
+    if (changed !== null) return changed;
+    return numberOrNull(pane.unchanged_since_s);
+  }
+
+  function paneChangedText(pane) {
+    if (!pane) return '';
+    var changed = numberOrNull(pane.changed_ago_s);
+    if (changed !== null) return 'cambió hace ' + fmtAge(changed);
+    var unchanged = numberOrNull(pane.unchanged_since_s);
+    if (unchanged !== null) return 'sin cambios hace ≥ ' + fmtAge(unchanged);
+    return '';
+  }
+
+  function paneStateAgeSeconds(pane) {
+    return numberOrNull(pane && pane.state_since_s);
+  }
+
+  function paneStateLabel(pane) {
+    if (!pane) return '';
+    var att = paneAttention(pane);
+    if (att === 'te_necesita') return 'rojo';
+    if (att === 'para_revisar') return 'para revisar';
+    var light = normalizeLight(pane.light);
+    if (light === 'rojo') return 'rojo';
+    if (light === 'ambar') return 'para revisar';
+    if (light === 'verde' || pane.activity === 'trabajando') return 'trabajando';
+    return 'quieto';
+  }
+
+  function paneStateAgeChip(pane) {
+    var sec = paneStateAgeSeconds(pane);
+    if (sec === null) return null;
+    var label = paneStateLabel(pane);
+    if (!label) return null;
+    var chip = el('span', 'chip chip-state-age', label + ' hace ' + fmtAge(sec));
+    chip.title = 'tiempo en el estado actual';
+    return chip;
+  }
+
+  function agesCoincide(a, b) {
+    var na = numberOrNull(a);
+    var nb = numberOrNull(b);
+    if (na === null || nb === null) return false;
+    return fmtAge(na) === fmtAge(nb);
+  }
+
   function panePhraseText(pane) {
     if (pane && pane.private === true) return 'oculto por privacidad';
     if (pane && pane.phrase && String(pane.phrase).trim()) return String(pane.phrase);
@@ -920,8 +1010,7 @@
     var top = el('div', 'pane-top');
     top.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, winIndex)));
     top.appendChild(categoryTag('agente'));
-    var provider = ag && ag.provider ? String(ag.provider) : '';
-    if (!provider) provider = pane.command ? String(pane.command) : 'agente';
+    var provider = agentProviderLabel(pane);
     if (priv) provider = 'agente';
     top.appendChild(el('span', 'agent-provider', provider));
     var agentTyping = typingChip(pane);
@@ -959,7 +1048,12 @@
     var chips = el('div', 'chips');
     if (pane.command) chips.appendChild(el('span', 'chip chip-cmd', pane.command));
     if (pane.state) chips.appendChild(el('span', 'chip chip-state', pane.state));
-    chips.appendChild(el('span', 'chip chip-changed', 'cambió hace ' + fmtAge(pane.changed_ago_s)));
+    var stateAgeChip = paneStateAgeChip(pane);
+    if (stateAgeChip) chips.appendChild(stateAgeChip);
+    var changedText = paneChangedText(pane);
+    if (changedText && !(stateAgeChip && agesCoincide(paneStateAgeSeconds(pane), paneChangedAgeSeconds(pane)))) {
+      chips.appendChild(el('span', 'chip chip-changed', changedText));
+    }
     if (pane.project) chips.appendChild(el('span', 'chip chip-project', pane.project));
     var reasons = Array.isArray(pane.reasons) ? pane.reasons : [];
     reasons.forEach(function (reason) {
@@ -992,6 +1086,8 @@
     }
     appendInlinePhrase(line, pane, priv);
     appendPaneReason(line, pane, true);
+    var inlineStateAge = paneStateAgeChip(pane);
+    if (inlineStateAge) line.appendChild(inlineStateAge);
     line.appendChild(categoryTag(cat));
     var inlineTyping = typingChip(pane);
     if (inlineTyping) line.appendChild(inlineTyping);
@@ -1003,6 +1099,8 @@
     head.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, winIndex)));
     head.appendChild(dot(light));
     if (pane.command) head.appendChild(el('span', 'pane-cmd-line', pane.command));
+    var mediumStateAge = paneStateAgeChip(pane);
+    if (mediumStateAge) head.appendChild(mediumStateAge);
     head.appendChild(categoryTag('shell_ejecutando'));
     var mediumTyping = typingChip(pane);
     if (mediumTyping) head.appendChild(mediumTyping);
@@ -1027,6 +1125,8 @@
     row.appendChild(el('span', 'pane-minimal-line', text));
     var reason = paneReasonText(pane);
     if (reason) row.appendChild(el('span', 'pane-reason pane-reason-minimal', reason));
+    var minimalStateAge = paneStateAgeChip(pane);
+    if (minimalStateAge) row.appendChild(minimalStateAge);
   }
 
   function renderPane(pane, winIndex) {
@@ -1513,19 +1613,30 @@
     addSignalRow(sigSec, 'Luz', lightNode);
 
     var reasons = Array.isArray(pane.reasons) ? pane.reasons : [];
+    var motivoNode = el('div', 'motivo-value');
     var reasonsBox = el('div', 'chips dialog-chips');
     reasons.forEach(function (reason) {
       if (reason === null || reason === undefined || reason === '') return;
       reasonsBox.appendChild(el('span', 'chip chip-reason', String(reason)));
     });
-    if (reasonsBox.childNodes.length) addSignalRow(sigSec, 'Motivos', reasonsBox);
-    else addSignalRow(sigSec, 'Motivos', '—');
-    addSignalRow(sigSec, 'Motivo', paneReasonText(pane) || '—');
+    if (reasonsBox.childNodes.length) motivoNode.appendChild(reasonsBox);
+    var motivoText = paneReasonText(pane);
+    if (motivoText) {
+      if (motivoNode.childNodes.length) motivoNode.appendChild(el('span', 'motivo-sep', ' · '));
+      motivoNode.appendChild(el('span', 'motivo-text', motivoText));
+    }
+    if (motivoNode.childNodes.length) addSignalRow(sigSec, 'Motivo', motivoNode);
 
     addSignalRow(sigSec, 'Ubicación',
       pane.location && String(pane.location).trim() ? String(pane.location) : '—');
     addSignalRow(sigSec, 'Comando', pane.command ? String(pane.command) : '—');
-    addSignalRow(sigSec, 'Cambió', 'hace ' + fmtAge(pane.changed_ago_s));
+    var changedAgo = numberOrNull(pane.changed_ago_s);
+    var unchangedAgo = numberOrNull(pane.unchanged_since_s);
+    if (changedAgo !== null) {
+      addSignalRow(sigSec, 'Cambió', 'hace ' + fmtAge(changedAgo));
+    } else if (unchangedAgo !== null) {
+      addSignalRow(sigSec, 'Sin cambios', 'hace ≥ ' + fmtAge(unchangedAgo));
+    }
     addSignalRow(sigSec, 'Frase', 'de hace ' + fmtAge(pane.phrase_age_s));
     if (pane.finished_ago_s !== null && pane.finished_ago_s !== undefined) {
       addSignalRow(sigSec, 'Terminó', 'hace ' + fmtAge(pane.finished_ago_s));
@@ -1685,9 +1796,9 @@
 
   function isNarrowScreen() {
     try {
-      return window.matchMedia('(max-width: 899px)').matches;
+      return window.matchMedia('(max-width: 1023px)').matches;
     } catch (e) {
-      return window.innerWidth < 900;
+      return window.innerWidth < 1024;
     }
   }
 
@@ -2162,6 +2273,50 @@
     }
   }
 
+  function loadLiveFiltersOpen() {
+    try {
+      liveFiltersOpen = localStorage.getItem(LIVE_FILTERS_OPEN_KEY) === '1';
+    } catch (e) {
+      liveFiltersOpen = false;
+    }
+  }
+
+  function saveLiveFiltersOpen() {
+    try {
+      localStorage.setItem(LIVE_FILTERS_OPEN_KEY, liveFiltersOpen ? '1' : '0');
+    } catch (e) {
+      /* almacenamiento no disponible */
+    }
+  }
+
+  function countActiveLiveFilters() {
+    var n = 0;
+    var hiddenCats = Array.isArray(liveFilters.hiddenCats) ? liveFilters.hiddenCats : [];
+    DEFAULT_LIVE_HIDDEN_CATS.forEach(function (cat) {
+      if (hiddenCats.indexOf(cat) < 0) n += 1;
+    });
+    hiddenCats.forEach(function (cat) {
+      if (DEFAULT_LIVE_HIDDEN_CATS.indexOf(cat) < 0) n += 1;
+    });
+    if (Array.isArray(liveFilters.hiddenLabels)) n += liveFilters.hiddenLabels.length;
+    if (liveFilters.onlyLabel) n += 1;
+    if (Array.isArray(liveFilters.hiddenHosts)) n += liveFilters.hiddenHosts.length;
+    if (liveFilters.onlyHost) n += 1;
+    if (liveFilters.applyHostsMain === true) n += 1;
+    if (liveFilters.attentionOnly === true) n += 1;
+    if (liveFilters.indications === false) n += 1;
+    return n;
+  }
+
+  function windowFilterLabelCount() {
+    var groups = projectLabelsByHost();
+    var n = 0;
+    for (var i = 0; i < groups.length; i++) {
+      n += Array.isArray(groups[i].labels) ? groups[i].labels.length : 0;
+    }
+    return n;
+  }
+
   function loadMainHiddenCats() {
     try {
       var raw = localStorage.getItem(MAIN_FILTERS_KEY);
@@ -2297,6 +2452,23 @@
     if (!box) return;
     box.textContent = '';
 
+    var activeCount = countActiveLiveFilters();
+    var toggle = el('button', 'side-filters-toggle',
+      (liveFiltersOpen ? '▾' : '▸') + ' Filtros (' + activeCount + ' activos)');
+    toggle.type = 'button';
+    toggle.id = 'live-filters-toggle';
+    toggle.setAttribute('aria-expanded', liveFiltersOpen ? 'true' : 'false');
+    toggle.addEventListener('click', function () {
+      liveFiltersOpen = !liveFiltersOpen;
+      saveLiveFiltersOpen();
+      renderLiveFilters();
+    });
+    box.appendChild(toggle);
+
+    var content = el('div', 'side-filters-body');
+    content.hidden = !liveFiltersOpen;
+    box.appendChild(content);
+
     var hosts = hostNames();
     if (hosts.length) {
       var hostRow = el('div', 'filter-row filter-hosts');
@@ -2347,7 +2519,7 @@
         reloadActivity();
       });
       hostRow.appendChild(hostAllBtn);
-      box.appendChild(hostRow);
+      content.appendChild(hostRow);
 
       var mainHostLabel = el('label', 'filter-attn');
       var mainHostChk = el('input');
@@ -2361,7 +2533,7 @@
       });
       mainHostLabel.appendChild(mainHostChk);
       mainHostLabel.appendChild(document.createTextNode(' aplicar también a la vista principal'));
-      box.appendChild(mainHostLabel);
+      content.appendChild(mainHostLabel);
     }
 
     var catRow = el('div', 'filter-row');
@@ -2381,7 +2553,7 @@
       });
       catRow.appendChild(chip);
     });
-    box.appendChild(catRow);
+    content.appendChild(catRow);
 
     var indRow = el('div', 'filter-row');
     var indChip = el('button', 'filter-chip filter-indications' +
@@ -2396,7 +2568,25 @@
       reloadActivity();
     });
     indRow.appendChild(indChip);
-    box.appendChild(indRow);
+    content.appendChild(indRow);
+
+    var windowCount = windowFilterLabelCount();
+    var windowsWrap = null;
+    if (windowCount > 0) {
+      var windowsToggle = el('button', 'filter-chip filter-windows-toggle',
+        (liveWindowsOpen ? '▾' : '▸') + ' ventanas (' + windowCount + ')');
+      windowsToggle.type = 'button';
+      windowsToggle.id = 'live-windows-toggle';
+      windowsToggle.setAttribute('aria-expanded', liveWindowsOpen ? 'true' : 'false');
+      windowsToggle.addEventListener('click', function () {
+        liveWindowsOpen = !liveWindowsOpen;
+        renderLiveFilters();
+      });
+      content.appendChild(windowsToggle);
+      windowsWrap = el('div', 'filter-windows-body');
+      windowsWrap.hidden = !liveWindowsOpen;
+      content.appendChild(windowsWrap);
+    }
 
     projectLabelsByHost().forEach(function (group) {
       if (!group.labels.length) return;
@@ -2436,7 +2626,8 @@
         });
         projRow.appendChild(chip);
       });
-      box.appendChild(projRow);
+      if (windowsWrap) windowsWrap.appendChild(projRow);
+      else content.appendChild(projRow);
     });
     var resetRow = el('div', 'filter-row filter-projects-reset');
     var allBtn = el('button', 'filter-chip filter-reset', 'mostrar todos');
@@ -2450,9 +2641,10 @@
       reloadActivity();
     });
     resetRow.appendChild(allBtn);
-    box.appendChild(resetRow);
+    if (windowsWrap) windowsWrap.appendChild(resetRow);
+    else content.appendChild(resetRow);
 
-    box.appendChild(el('span', 'filter-note',
+    content.appendChild(el('span', 'filter-note',
       'Filtros guardados solo en este navegador. El 🔕 silencia la ventana para todos y deja de mandar a Qwen.'));
 
     var attLabel = el('label', 'filter-attn');
@@ -2467,7 +2659,7 @@
     });
     attLabel.appendChild(attChk);
     attLabel.appendChild(document.createTextNode(' solo lo que te necesita o está para revisar'));
-    box.appendChild(attLabel);
+    content.appendChild(attLabel);
   }
 
   function renderFilters() {
@@ -3228,6 +3420,7 @@
       sideCollapsed = false;
     }
     loadLiveFilters();
+    loadLiveFiltersOpen();
     loadMainHiddenCats();
     loadSideWidth();
     var resizer = document.getElementById('side-resizer');

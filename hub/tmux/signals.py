@@ -28,6 +28,11 @@ _DURATION_RE = re.compile(
     r"(?:\s+\d+(?:\.\d+)?\s*(?:h|m|s)\b)*\)?",
     re.IGNORECASE)
 _PERCENT_RE = re.compile(r"\b\d+(?:\.\d+)?\s*%")
+_PROVIDER_ALIASES = {"cursor-agent": "cursor", "agy": "antigravity"}
+
+
+def _provider_name(agent_name: str) -> str:
+    return _PROVIDER_ALIASES.get(agent_name, agent_name)
 
 
 def _normalized_screen(text: str) -> str:
@@ -136,6 +141,7 @@ class SignalTracker:
         command = (raw.command or "").strip()
         patterns = self.patterns
         agent = patterns.find_agent(command, raw.procs, raw.proc_args)
+        provider = _provider_name(agent.name) if agent is not None else ""
         is_shell = patterns.is_shell(command)
         waiting = patterns.general_needs_you + (
             agent.needs_you if agent is not None else ())
@@ -200,4 +206,6 @@ class SignalTracker:
             location=location,
             private=private,
             agent=link,
+            provider=provider,
+            unchanged_since=since,
         )
