@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ---
 
-## [Unreleased]
+## [1.37.1] — 2026-12-24
 
 Hardening of the dashboard and tmux HTTP surface (#170), privacy modes for the `/tmux` view, and a machine filter in the live panel. No new dependencies and no migrations.
 

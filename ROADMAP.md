@@ -1,6 +1,6 @@
 # MoolMesh Roadmap
 
-Last updated: December 2026 — v1.37.0
+Last updated: December 2026 — v1.37.1
 
 ---
 
@@ -267,6 +267,7 @@ The rest of the audit decisions ([#36](https://github.com/fmicalizzi/moolmesh/is
 - **v1.36.6** ([#165](https://github.com/fmicalizzi/moolmesh/issues/165)): the #161 evidence scan no longer breaks the attribution cycle on machines with Codex sub-agent sessions.
 - **v1.36.7**: documentation pass ("How it looks", relation to mool-ops in both READMEs); the worktree recovery log counts folders already registered (#161, #149).
 - **v1.37.0**: tmux observer (`/tmux`, `mool tmux status|serve|demo`, MCP `get_tmux_overview`): read-only local/SSH panes with a two-axis light (activity + attention), review only for your own instructions (rule A, 1 h), red for permission prompts, errors, stuck panes and questions for the user, a live activity panel with 24 h history, an optional `@mool-role`, a TOML pattern registry per agent and optional OpenAI-compatible LLM phrases (local or cloud as opt-in). Its own `tmux.db`; off by default. See [`docs/TMUX.md`](docs/TMUX.md).
+- **v1.37.1** ([#170](https://github.com/fmicalizzi/moolmesh/issues/170)): security hardening (digest Markdown and page data escaped, no wildcard CORS, `Host` check with `[dashboard] allowed_hosts`, `/api/generate-reports` by POST, `mool doctor` exits 1 on a failed check); `[tmux] privacy = shared | own | off` and a machine filter in the live panel.
 
 ---
 
