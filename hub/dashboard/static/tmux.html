@@ -226,6 +226,10 @@
   .filter-row-lbl { font-size: 10px; color: var(--muted); align-self: center; }
   .filter-attn { display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--text); margin-top: 4px; cursor: pointer; }
   .side-entry-project { flex: 0 0 auto; }
+  .host-abbrev { display: inline-block; font-size: 9px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 0 5px; background: var(--bg3); line-height: 1.45; white-space: nowrap; }
+  .side-entry-host { flex: 0 0 auto; }
+  .filter-host { display: inline-flex; align-items: center; gap: 4px; }
+  .filter-host-name { overflow-wrap: anywhere; }
   .filter-note { display: block; font-size: 9px; color: var(--muted); margin-bottom: 5px; line-height: 1.35; }
   .side-filters { border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 10px; }
   .category-filters { background: var(--bg2); border-bottom: 1px solid var(--border); padding: 7px 16px; font-size: 11px; color: var(--muted); }
@@ -502,6 +506,9 @@
     hiddenCats: ['monitor_flujo', 'monitor_sistema'],
     hiddenLabels: [],
     onlyLabel: '',
+    hiddenHosts: [],
+    onlyHost: '',
+    applyHostsMain: false,
     attentionOnly: false,
     indications: true
   };
@@ -1319,7 +1326,15 @@
       root.appendChild(el('div', 'empty', 'No hay hosts para mostrar.'));
       return;
     }
-    hosts.forEach(function (host) {
+    var shown = hosts.filter(function (host) {
+      var hostName = host && host.host ? String(host.host) : '';
+      return hostVisibleForMain(hostName);
+    });
+    if (!shown.length) {
+      root.appendChild(el('div', 'empty', 'No hay hosts para mostrar.'));
+      return;
+    }
+    shown.forEach(function (host) {
       root.appendChild(renderHost(host));
     });
   }
@@ -2007,6 +2022,26 @@
     return '';
   }
 
+  function sideEntryHost(entry) {
+    if (entry && entry.host !== undefined && entry.host !== null && String(entry.host)) {
+      return String(entry.host);
+    }
+    var key = entry && entry.key ? String(entry.key) : '';
+    var sep = key.indexOf('/');
+    if (sep > 0) return key.slice(0, sep);
+    if (entry && entry.key) {
+      var found = findPaneEntry(entry.key);
+      if (found && found.win && found.win.panes && found.win.panes.length) {
+        var pane = found.pane;
+        if (pane && pane.key) {
+          var paneSep = String(pane.key).indexOf('/');
+          if (paneSep > 0) return String(pane.key).slice(0, paneSep);
+        }
+      }
+    }
+    return '';
+  }
+
   function sideEntryWindowLabel(entry) {
     if (entry && entry.text !== undefined) {
       return entry.label !== undefined && entry.label !== null ? String(entry.label) : '';
@@ -2057,6 +2092,12 @@
   function liveEntryVisible(entry) {
     if (!entry) return false;
     if (sideEntryMuted(entry)) return false;
+    var host = sideEntryHost(entry);
+    if (liveFilters.onlyHost) {
+      if (host !== liveFilters.onlyHost) return false;
+    } else if (host && liveFilters.hiddenHosts.indexOf(host) >= 0) {
+      return false;
+    }
     var kind = sideEntryKind(entry);
     if (!liveFilters.indications && kind === 'indicacion') return false;
     var cat = sideEntryCategory(entry);
@@ -2070,8 +2111,8 @@
     }
     var label = sideEntryWindowLabel(entry);
     if (liveFilters.onlyLabel) {
-      if (label !== liveFilters.onlyLabel) return false;
-    } else if (label && liveFilters.hiddenLabels.indexOf(label) >= 0) {
+      if (!onlyLabelMatches(host, label)) return false;
+    } else if (label && hiddenLabelMatches(host, label)) {
       return false;
     }
     return true;
@@ -2101,6 +2142,11 @@
         liveFilters.hiddenLabels = parsed.hiddenLabels.map(function (v) { return String(v); });
       }
       if (typeof parsed.onlyLabel === 'string') liveFilters.onlyLabel = parsed.onlyLabel;
+      if (Array.isArray(parsed.hiddenHosts)) {
+        liveFilters.hiddenHosts = parsed.hiddenHosts.map(function (v) { return String(v); });
+      }
+      if (typeof parsed.onlyHost === 'string') liveFilters.onlyHost = parsed.onlyHost;
+      liveFilters.applyHostsMain = parsed.applyHostsMain === true;
       liveFilters.attentionOnly = parsed.attentionOnly === true;
       liveFilters.indications = typeof parsed.indications === 'boolean' ? parsed.indications : true;
     } catch (e) {
@@ -2137,6 +2183,72 @@
     } catch (e) {
       /* almacenamiento no disponible */
     }
+  }
+
+  function hostAbbrev(host) {
+    var text = host === null || host === undefined ? '' : String(host).trim();
+    return text.slice(0, 4);
+  }
+
+  function hostAbbrevBadge(host, extraClass) {
+    var name = host === null || host === undefined ? '' : String(host);
+    var node = el('span', 'host-abbrev' + (extraClass ? ' ' + extraClass : ''), hostAbbrev(name));
+    node.title = name;
+    return node;
+  }
+
+  function hostNames() {
+    var hosts = [];
+    if (!lastDoc || !Array.isArray(lastDoc.hosts)) return hosts;
+    lastDoc.hosts.forEach(function (host) {
+      var name = host && host.host ? String(host.host) : '';
+      if (name && hosts.indexOf(name) < 0) hosts.push(name);
+    });
+    return hosts;
+  }
+
+  function labelToken(host, label) {
+    return host ? String(host) + '/' + String(label) : String(label);
+  }
+
+  function hiddenLabelMatches(host, label) {
+    if (!label) return false;
+    var value = String(label);
+    if (liveFilters.hiddenLabels.indexOf(value) >= 0) return true;
+    return !!host && liveFilters.hiddenLabels.indexOf(labelToken(host, value)) >= 0;
+  }
+
+  function onlyLabelMatches(host, label) {
+    if (!liveFilters.onlyLabel) return false;
+    var value = String(label);
+    if (String(liveFilters.onlyLabel) === value) return true;
+    return !!host && String(liveFilters.onlyLabel) === labelToken(host, value);
+  }
+
+  function hostVisibleForMain(hostName) {
+    if (!liveFilters.applyHostsMain) return true;
+    if (liveFilters.onlyHost) return String(hostName) === liveFilters.onlyHost;
+    return liveFilters.hiddenHosts.indexOf(String(hostName)) < 0;
+  }
+
+  function projectLabelsByHost() {
+    var groups = [];
+    if (!lastDoc || !Array.isArray(lastDoc.hosts)) return groups;
+    lastDoc.hosts.forEach(function (host) {
+      var hostName = host && host.host ? String(host.host) : '';
+      if (!hostName) return;
+      var labels = [];
+      var sessions = host && Array.isArray(host.sessions) ? host.sessions : [];
+      sessions.forEach(function (sess) {
+        var windows = sess && Array.isArray(sess.windows) ? sess.windows : [];
+        windows.forEach(function (win) {
+          var label = windowLabelOnly(win);
+          if (label && labels.indexOf(label) < 0) labels.push(label);
+        });
+      });
+      groups.push({ host: hostName, labels: labels });
+    });
+    return groups;
   }
 
   function projectLabels() {
@@ -2185,6 +2297,73 @@
     if (!box) return;
     box.textContent = '';
 
+    var hosts = hostNames();
+    if (hosts.length) {
+      var hostRow = el('div', 'filter-row filter-hosts');
+      hosts.forEach(function (hostName) {
+        var isOnly = liveFilters.onlyHost === hostName;
+        var isHidden = liveFilters.onlyHost ? !isOnly : liveFilters.hiddenHosts.indexOf(hostName) >= 0;
+        var cls = 'filter-chip filter-host' + (isOnly ? ' only active' : (isHidden ? ' off' : ''));
+        var chip = el('button', cls);
+        chip.type = 'button';
+        chip.title = hostName + ' · clic: ocultar/mostrar · Alt+clic o doble clic: solo esta máquina';
+        chip.appendChild(hostAbbrevBadge(hostName, 'filter-host-tag'));
+        chip.appendChild(el('span', 'filter-host-name', hostName));
+        chip.setAttribute('aria-pressed', isHidden ? 'false' : 'true');
+        chip.addEventListener('click', function (ev) {
+          if (ev && ev.altKey) {
+            liveFilters.onlyHost = liveFilters.onlyHost === hostName ? '' : hostName;
+          } else if (liveFilters.onlyHost) {
+            liveFilters.onlyHost = liveFilters.onlyHost === hostName ? '' : hostName;
+          } else {
+            var idx = liveFilters.hiddenHosts.indexOf(hostName);
+            if (idx >= 0) liveFilters.hiddenHosts.splice(idx, 1);
+            else liveFilters.hiddenHosts.push(hostName);
+          }
+          saveLiveFilters();
+          renderFilters();
+          rerender();
+          reloadActivity();
+        });
+        chip.addEventListener('dblclick', function (ev) {
+          if (ev) ev.preventDefault();
+          liveFilters.onlyHost = liveFilters.onlyHost === hostName ? '' : hostName;
+          saveLiveFilters();
+          renderFilters();
+          rerender();
+          reloadActivity();
+        });
+        hostRow.appendChild(chip);
+      });
+      var hostAllBtn = el('button', 'filter-chip filter-reset filter-host-reset', 'mostrar todas');
+      hostAllBtn.type = 'button';
+      hostAllBtn.title = 'Quitar los filtros de máquina';
+      hostAllBtn.addEventListener('click', function () {
+        liveFilters.hiddenHosts = [];
+        liveFilters.onlyHost = '';
+        saveLiveFilters();
+        renderFilters();
+        rerender();
+        reloadActivity();
+      });
+      hostRow.appendChild(hostAllBtn);
+      box.appendChild(hostRow);
+
+      var mainHostLabel = el('label', 'filter-attn');
+      var mainHostChk = el('input');
+      mainHostChk.type = 'checkbox';
+      mainHostChk.checked = liveFilters.applyHostsMain === true;
+      mainHostChk.addEventListener('change', function () {
+        liveFilters.applyHostsMain = mainHostChk.checked;
+        saveLiveFilters();
+        renderFilters();
+        rerender();
+      });
+      mainHostLabel.appendChild(mainHostChk);
+      mainHostLabel.appendChild(document.createTextNode(' aplicar también a la vista principal'));
+      box.appendChild(mainHostLabel);
+    }
+
     var catRow = el('div', 'filter-row');
     ALL_CATEGORIES.forEach(function (cat) {
       var active = liveFilters.hiddenCats.indexOf(cat) < 0;
@@ -2219,39 +2398,47 @@
     indRow.appendChild(indChip);
     box.appendChild(indRow);
 
-    var projRow = el('div', 'filter-row');
-    projectLabels().forEach(function (label) {
-      var isOnly = liveFilters.onlyLabel === label;
-      var isHidden = liveFilters.onlyLabel ? !isOnly : liveFilters.hiddenLabels.indexOf(label) >= 0;
-      var cls = 'filter-chip filter-project' + (isOnly ? ' only active' : (isHidden ? ' off' : ''));
-      var chip = el('button', cls, label);
-      chip.type = 'button';
-      chip.title = 'Clic: ocultar/mostrar · Alt+clic o doble clic: solo este';
-      applyLabelStyle(chip, label);
-      chip.setAttribute('aria-pressed', isHidden ? 'false' : 'true');
-      chip.addEventListener('click', function (ev) {
-        if (ev && ev.altKey) {
-          liveFilters.onlyLabel = liveFilters.onlyLabel === label ? '' : label;
-        } else if (liveFilters.onlyLabel) {
-          liveFilters.onlyLabel = liveFilters.onlyLabel === label ? '' : label;
-        } else {
-          var idx = liveFilters.hiddenLabels.indexOf(label);
-          if (idx >= 0) liveFilters.hiddenLabels.splice(idx, 1);
-          else liveFilters.hiddenLabels.push(label);
-        }
-        saveLiveFilters();
-        renderFilters();
-        reloadActivity();
+    projectLabelsByHost().forEach(function (group) {
+      if (!group.labels.length) return;
+      var projRow = el('div', 'filter-row filter-projects');
+      projRow.dataset.host = group.host;
+      projRow.appendChild(hostAbbrevBadge(group.host, 'filter-project-host'));
+      group.labels.forEach(function (label) {
+        var token = labelToken(group.host, label);
+        var isOnly = liveFilters.onlyLabel === token || liveFilters.onlyLabel === label;
+        var isHidden = liveFilters.onlyLabel ? !isOnly : hiddenLabelMatches(group.host, label);
+        var cls = 'filter-chip filter-project' + (isOnly ? ' only active' : (isHidden ? ' off' : ''));
+        var chip = el('button', cls, label);
+        chip.type = 'button';
+        chip.title = group.host + ' · ' + label + ' · Clic: ocultar/mostrar · Alt+clic o doble clic: solo este';
+        applyLabelStyle(chip, label);
+        chip.setAttribute('aria-pressed', isHidden ? 'false' : 'true');
+        chip.addEventListener('click', function (ev) {
+          if (ev && ev.altKey) {
+            liveFilters.onlyLabel = liveFilters.onlyLabel === token ? '' : token;
+          } else if (liveFilters.onlyLabel) {
+            liveFilters.onlyLabel = liveFilters.onlyLabel === token ? '' : token;
+          } else {
+            var idx = liveFilters.hiddenLabels.indexOf(token);
+            if (idx >= 0) liveFilters.hiddenLabels.splice(idx, 1);
+            else liveFilters.hiddenLabels.push(token);
+          }
+          saveLiveFilters();
+          renderFilters();
+          reloadActivity();
+        });
+        chip.addEventListener('dblclick', function (ev) {
+          if (ev) ev.preventDefault();
+          liveFilters.onlyLabel = liveFilters.onlyLabel === token ? '' : token;
+          saveLiveFilters();
+          renderFilters();
+          reloadActivity();
+        });
+        projRow.appendChild(chip);
       });
-      chip.addEventListener('dblclick', function (ev) {
-        if (ev) ev.preventDefault();
-        liveFilters.onlyLabel = liveFilters.onlyLabel === label ? '' : label;
-        saveLiveFilters();
-        renderFilters();
-        reloadActivity();
-      });
-      projRow.appendChild(chip);
+      box.appendChild(projRow);
     });
+    var resetRow = el('div', 'filter-row filter-projects-reset');
     var allBtn = el('button', 'filter-chip filter-reset', 'mostrar todos');
     allBtn.type = 'button';
     allBtn.title = 'Quitar todos los filtros de proyecto';
@@ -2262,8 +2449,8 @@
       renderFilters();
       reloadActivity();
     });
-    projRow.appendChild(allBtn);
-    box.appendChild(projRow);
+    resetRow.appendChild(allBtn);
+    box.appendChild(resetRow);
 
     box.appendChild(el('span', 'filter-note',
       'Filtros guardados solo en este navegador. El 🔕 silencia la ventana para todos y deja de mandar a Qwen.'));
@@ -2299,6 +2486,11 @@
     var parts = [];
     var hiddenCats = Array.isArray(liveFilters.hiddenCats) ? liveFilters.hiddenCats : [];
     if (hiddenCats.length) parts.push('hide_cats=' + encodeQueryList(hiddenCats));
+    var hiddenHosts = Array.isArray(liveFilters.hiddenHosts) ? liveFilters.hiddenHosts : [];
+    if (hiddenHosts.length) parts.push('hide_hosts=' + encodeQueryList(hiddenHosts));
+    if (liveFilters.onlyHost) {
+      parts.push('only_host=' + encodeURIComponent(String(liveFilters.onlyHost)));
+    }
     var hiddenLabels = Array.isArray(liveFilters.hiddenLabels) ? liveFilters.hiddenLabels : [];
     if (hiddenLabels.length) parts.push('hide_labels=' + encodeQueryList(hiddenLabels));
     if (liveFilters.onlyLabel) {
@@ -2436,7 +2628,10 @@
     var label = sideEntryWindowLabel(entry);
     var text = isTyping ? '✍️ tú escribiendo' : sideEntryText(entry);
     if (kind === 'indicacion' && !text) text = '📨 recibió indicación';
-    btn.title = host ? host + ' · ' + tmuxId : tmuxId;
+    if (host) btn.title = host + ' · ' + tmuxId;
+    else btn.title = tmuxId;
+    var entryHost = sideEntryHost(entry);
+    if (entryHost) btn.appendChild(hostAbbrevBadge(entryHost, 'side-entry-host'));
     if (label) btn.appendChild(labelChip(label, 'side-entry-project'));
     btn.appendChild(dot(entry ? entry.light : 'gris'));
     btn.appendChild(el('span', 'side-entry-where', tmuxId));

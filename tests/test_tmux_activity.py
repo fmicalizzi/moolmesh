@@ -611,3 +611,164 @@ def test_activity_payload_takes_live_attention_from_the_service(tmp_path):
         assert [item["key"] for item in doc["now"]] == ["devbox/%1"]
     finally:
         store.close()
+
+
+def test_activity_hide_hosts_and_only_host_filter_now_feed_and_pages():
+    now = 5000.0
+    views = [
+        _view("devbox/%1", host="devbox", wname="acme", state=STATE_ACTIVE,
+              light=LIGHT_GREEN, changed_at=now - 5.0),
+        _view("laptop/%1", host="laptop", wname="acme", state=STATE_ACTIVE,
+              light=LIGHT_GREEN, changed_at=now - 10.0),
+        _view("buildbox/%1", host="buildbox", wname="globex",
+              state=STATE_ACTIVE, light=LIGHT_GREEN, changed_at=now - 15.0),
+    ]
+    rows = [
+        (now - 100.0, "devbox/%1", STATE_ACTIVE, LIGHT_GREEN),
+        (now - 90.0, "laptop/%1", STATE_ACTIVE, LIGHT_GREEN),
+        (now - 80.0, "buildbox/%1", STATE_ACTIVE, LIGHT_GREEN),
+    ]
+    feed_rows = [
+        {"ts": now - 70.0, "pane_key": "laptop/%1", "kind": "frase",
+         "text": "frase laptop", "window_key": "laptop:lab:acme",
+         "category": "agente", "tmux_id": "1.0"},
+        {"ts": now - 60.0, "pane_key": "devbox/%1", "kind": "frase",
+         "text": "frase devbox", "window_key": "devbox:lab:acme",
+         "category": "agente", "tmux_id": "1.0"},
+    ]
+
+    doc = activity_document(rows, views, now, feed_rows=feed_rows,
+                            hide_hosts=["laptop"])
+    assert {item["host"] for item in doc["now"]} == {"devbox", "buildbox"}
+    assert {entry["host"] for entry in doc["feed"]} == {
+        "devbox", "buildbox"}
+    assert doc["last"] == {"label": "acme", "tmux_id": "1.0",
+                           "ago_s": 60}
+
+    only = activity_document(rows, views, now, feed_rows=feed_rows,
+                             only_host="laptop")
+    assert {item["host"] for item in only["now"]} == {"laptop"}
+    assert {entry["host"] for entry in only["feed"]} == {"laptop"}
+    assert only["last"]["label"] == "acme"
+
+    paged = activity_document(rows, views, now, feed_rows=feed_rows,
+                              hide_hosts=["laptop"], limit=1)
+    assert len(paged["feed"]) == 1 and paged["more"] is True
+    assert paged["feed"][0]["host"] == "devbox"
+
+    older = activity_document(rows, views, now, feed_rows=feed_rows,
+                              hide_hosts=["laptop"], before=now - 70.0,
+                              limit=10)
+    assert [entry["ts"] for entry in older["feed"]] == [
+        now - 80.0, now - 100.0]
+    older_only = activity_document(rows, views, now,
+                                    feed_rows=feed_rows,
+                                    only_host="buildbox", before=now - 70.0)
+    assert [entry["host"] for entry in older_only["feed"]] == ["buildbox"]
+
+
+def test_activity_host_scoped_labels_and_host_kept_when_names_hidden():
+    now = 5000.0
+    views = [
+        _view("devbox/%1", host="devbox", wname="acme",
+              state=STATE_ACTIVE, light=LIGHT_GREEN,
+              changed_at=now - 5.0, phrase="frase acme"),
+        _view("laptop/%1", host="laptop", wname="acme",
+              state=STATE_ACTIVE, light=LIGHT_GREEN,
+              changed_at=now - 5.0, phrase="frase acme"),
+        _view("buildbox/%1", host="buildbox", wname="globex",
+              state=STATE_ACTIVE, light=LIGHT_GREEN, changed_at=now - 5.0),
+    ]
+    rows = [
+        (now - 100.0, "devbox/%1", STATE_ACTIVE, LIGHT_GREEN),
+        (now - 90.0, "laptop/%1", STATE_ACTIVE, LIGHT_GREEN),
+        (now - 80.0, "buildbox/%1", STATE_ACTIVE, LIGHT_GREEN),
+    ]
+
+    scoped = activity_document(rows, views, now,
+                               hide_labels=["devbox/acme"])
+    assert {item["key"] for item in scoped["now"]} == {
+        "laptop/%1", "buildbox/%1"}
+    assert {entry["key"] for entry in scoped["feed"]} == {
+        "laptop/%1", "buildbox/%1"}
+
+    all_hosts = activity_document(rows, views, now, hide_labels=["acme"])
+    assert {entry["key"] for entry in all_hosts["feed"]} == {"buildbox/%1"}
+
+    only = activity_document(rows, views, now,
+                             only_label="laptop/acme")
+    assert {item["key"] for item in only["now"]} == {"laptop/%1"}
+    assert {entry["key"] for entry in only["feed"]} == {"laptop/%1"}
+
+    only_plain = activity_document(rows, views, now, only_label="acme")
+    assert {entry["host"] for entry in only_plain["feed"]} == {
+        "devbox", "laptop"}
+
+    masked = activity_document(rows, views, now, hide_project_names=True)
+    assert {item["host"] for item in masked["now"]} == {
+        "devbox", "laptop", "buildbox"}
+    assert {entry["host"] for entry in masked["feed"]} == {
+        "devbox", "laptop", "buildbox"}
+    assert all(item["label"].startswith("hidden:")
+               for item in masked["now"])
+    assert all(entry["label"].startswith("hidden:")
+               for entry in masked["feed"])
+    raw = json.dumps(masked, ensure_ascii=False, sort_keys=True)
+    assert "acme" not in raw and "globex" not in raw
+    assert "devbox" in raw and "laptop" in raw and "buildbox" in raw
+
+
+def test_activity_endpoint_parses_host_filters_and_host_scoped_labels(tmp_path):
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        now = 1_000_000.0
+        views = [
+            _view("devbox/%1", host="devbox", wname="acme",
+                  category="agente"),
+            _view("laptop/%1", host="laptop", wname="acme",
+                  category="agente"),
+        ]
+        store.save_sweep(
+            [HostStatus("devbox", True, "ok", "", now),
+             HostStatus("laptop", False, "ok", "", now)],
+            [(view.raw, Signals(state=STATE_IDLE, light=LIGHT_GREY,
+                                reasons=[], content_hash="h",
+                                changed_at=now - 5.0, category="agente"))
+             for view in views],
+            now=now)
+        store.add_feed_event(now - 10.0, "devbox/%1", "frase", "hola devbox",
+                             "devbox:lab:acme", "agente", "1.0")
+        store.add_feed_event(now - 20.0, "laptop/%1", "frase", "hola laptop",
+                             "laptop:lab:acme", "agente", "1.0")
+        service = SimpleNamespace(store=store, config=SimpleNamespace(
+            tmux_feed_hours=24, tmux_history_days=7,
+            hide_project_names=False))
+
+        hidden = activity_payload(service, "hide_hosts=laptop", now=now)
+        assert {item["host"] for item in hidden["now"]} == {"devbox"}
+        assert {entry["host"] for entry in hidden["feed"]} == {"devbox"}
+
+        only = activity_payload(service, "only_host=laptop", now=now)
+        assert {item["host"] for item in only["now"]} == {"laptop"}
+        assert {entry["host"] for entry in only["feed"]} == {"laptop"}
+
+        scoped = activity_payload(service, "hide_labels=devbox%2Facme",
+                                  now=now)
+        assert {entry["host"] for entry in scoped["feed"]} == {"laptop"}
+
+        only_label = activity_payload(service, "only_label=devbox%2Facme",
+                                      now=now)
+        assert {entry["host"] for entry in only_label["feed"]} == {"devbox"}
+    finally:
+        store.close()
+
+
+def test_filter_mute_and_order_keys_do_not_cross_hosts():
+    from hub.tmux.service import order_scope, window_mute_key
+    assert window_mute_key("devbox", "lab", "acme") == "devbox:lab:acme"
+    assert window_mute_key("laptop", "lab", "acme") == "laptop:lab:acme"
+    assert (window_mute_key("devbox", "lab", "acme")
+            != window_mute_key("laptop", "lab", "acme"))
+    assert order_scope("devbox", "lab") == "devbox:lab"
+    assert order_scope("laptop", "lab") == "laptop:lab"
+    assert order_scope("devbox", "lab") != order_scope("laptop", "lab")
