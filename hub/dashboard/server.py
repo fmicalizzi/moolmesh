@@ -15,6 +15,7 @@ from typing import Any
 
 from hub.adapters.codex_adapter import is_dir_extra
 from hub.cache.event_store import EventStore
+from hub.http_guard import reject_bad_host
 
 # Stale-data banner injected before </body> on every dashboard page (#76).
 # Polls /api/freshness; shown only when the data is stale. UI text in Spanish.
@@ -272,6 +273,7 @@ class DashboardServer:
         self.ollama_client: Any | None = None
         from hub.config import load_config
         config = load_config()
+        self.config = config
         self.tmux_service: Any | None = None
         if config.tmux_enabled:
             from hub.tmux.service import TmuxService
@@ -688,8 +690,28 @@ class DashboardServer:
     def _make_handler(self) -> type:
         server_ref = self
         static_dir = Path(__file__).parent / "static"
+        cfg = getattr(server_ref, "config", None)
+        if cfg is None:
+            try:
+                from hub.config import load_config
+                cfg = load_config()
+            except Exception:  # noqa: BLE001 — bare test servers keep working
+                cfg = None
+        allowed_hosts = [
+            h for h in (getattr(cfg, "dashboard_allowed_hosts", None) or [])
+            if isinstance(h, str)
+        ]
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            def _host_ok(self) -> bool:
+                host = getattr(server_ref, "host", "") or ""
+                if not host:
+                    try:
+                        host = self.server.server_address[0]
+                    except (AttributeError, IndexError, TypeError):
+                        host = ""
+                return reject_bad_host(self, host, allowed_hosts)
+
             @staticmethod
             def _parse_int(params, key, default=0):
                 try:
@@ -698,6 +720,8 @@ class DashboardServer:
                     return default
 
             def do_GET(self):
+                if not self._host_ok():
+                    return
                 match self.path:
                     case "/":
                         self._serve_file(static_dir / "dashboard.html", "text/html")
@@ -728,7 +752,10 @@ class DashboardServer:
                     case _ if self.path.startswith("/api/analytics"):
                         self._serve_analytics()
                     case "/api/generate-reports":
-                        self._serve_generate_reports()
+                        self._serve_json_status(
+                            405, {"ok": False,
+                                  "error": "método no permitido; usar POST"},
+                            {"Allow": "POST"})
                     case "/api/report-status":
                         self._serve_json(getattr(server_ref, '_last_report', {"status": "idle"}))
                     # --- tmux observer (only when [tmux] enabled) ---
@@ -886,10 +913,19 @@ class DashboardServer:
                         self.send_error(404)
 
             def do_POST(self):
+                if not self._host_ok():
+                    return
                 from urllib.parse import urlparse
                 from hub.tmux.http import (WRITE_PATHS, check_write_request,
                                            handle_write, read_request_body)
                 path = urlparse(self.path).path
+                if path == "/api/generate-reports":
+                    body = read_request_body(self.headers, self.rfile)
+                    status, data = check_write_request(self.headers, body)
+                    if status == 200:
+                        status, data = self._generate_reports()
+                    self._serve_json_status(status, data)
+                    return
                 if path not in WRITE_PATHS:
                     self.send_error(404)
                     return
@@ -901,13 +937,7 @@ class DashboardServer:
                 if status == 200:
                     status, data = handle_write(server_ref.tmux_service,
                                                 path, data)
-                payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type",
-                                 "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+                self._serve_json_status(status, data)
 
             def _serve_file(self, path: Path, content_type: str):
                 try:
@@ -927,21 +957,26 @@ class DashboardServer:
                 self.end_headers()
                 self.wfile.write(data)
 
-            def _serve_json(self, data):
+            def _serve_json_status(self, status: int, data, headers=None):
                 body = json.dumps(data).encode("utf-8")
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
-                self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Content-Length", str(len(body)))
+                for name, value in (headers or {}).items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _serve_json(self, data):
+                self._serve_json_status(200, data)
+
             def _serve_sse(self):
+                if not self._host_ok():
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "keep-alive")
-                self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("X-Accel-Buffering", "no")
                 self.end_headers()
 
@@ -1032,7 +1067,7 @@ class DashboardServer:
                 result["period"] = period
                 self._serve_json(result)
 
-            def _serve_generate_reports(self):
+            def _generate_reports(self):
                 """Trigger batch report generation in a background thread."""
                 import threading
                 from pathlib import Path
@@ -1054,8 +1089,7 @@ class DashboardServer:
                         server_ref._last_report = {"status": "error", "error": str(e)}
 
                 if getattr(server_ref, '_report_running', False):
-                    self._serve_json({"status": "already_running"})
-                    return
+                    return 200, {"status": "already_running"}
 
                 server_ref._report_running = True
                 server_ref._last_report = {"status": "running"}
@@ -1067,7 +1101,8 @@ class DashboardServer:
                         server_ref._report_running = False
 
                 threading.Thread(target=wrapper, daemon=True).start()
-                self._serve_json({"status": "started", "output_dir": str(output_dir)})
+                return 200, {"status": "started",
+                             "output_dir": str(output_dir)}
 
             def _serve_history(self):
                 """Handle /api/history?provider=X&project=Y&limit=N queries."""

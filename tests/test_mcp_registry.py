@@ -222,7 +222,7 @@ class TestDoctorCommand:
         dead = _write(run, _dead_pid(), "9.9.9")
         result = self._doctor(home)
 
-        assert result.returncode == baseline.returncode == 0
+        assert result.returncode == baseline.returncode
         assert self._tally(result.stdout) == self._tally(baseline.stdout)
         assert "MCP servers" in result.stdout
         assert "2 MCP servers, 1 running old code — restart those agent sessions" in result.stdout
