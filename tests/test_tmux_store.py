@@ -413,3 +413,37 @@ def test_save_load_views_keeps_pane_position(tmp_path):
         assert (views[0].raw.pane_top, views[0].raw.pane_left) == (20, 40)
     finally:
         store.close()
+
+
+def test_seen_and_muted_tables_roundtrip_and_prune(tmp_path):
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        store.mark_seen("devbox/%1", 100.0, "tmux", 105.0)
+        store.mark_seen("devbox/%1", 120.0, "web", 130.0)
+        store.mark_seen("devbox/%2", 90.0, "web", 95.0)
+        assert store.load_seen() == {"devbox/%1": 120.0, "devbox/%2": 90.0}
+        assert store._conn.execute(
+            "SELECT source FROM tmux_seen WHERE pane_key = 'devbox/%1' "
+            "AND finished_at = 120.0").fetchone()[0] == "web"
+
+        now = 1_000_000.0
+        store.mark_seen("devbox/%1", 999_000.0, "web", now - 86400)
+        store.mark_seen("devbox/%3", 50.0, "tmux", now - 3 * 86400)
+        assert store.load_seen()["devbox/%1"] == 999_000.0
+        store.prune(days=7, now=now)
+        assert store.load_seen() == {"devbox/%1": 999_000.0}
+
+        store.set_muted("devbox:lab:w", True, 10.0)
+        store.set_muted("devbox:lab:u", True, 11.0)
+        assert store.load_muted() == {"devbox:lab:w", "devbox:lab:u"}
+        store.set_muted("devbox:lab:w", False, 12.0)
+        assert store.load_muted() == {"devbox:lab:u"}
+
+        reopened = TmuxStore(tmp_path / "tmux.db")
+        try:
+            assert reopened.load_muted() == {"devbox:lab:u"}
+            assert reopened.load_seen() == {"devbox/%1": 999_000.0}
+        finally:
+            reopened.close()
+    finally:
+        store.close()

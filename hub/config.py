@@ -211,6 +211,7 @@ class HubConfig:
     tmux_dashboard_url: str = ""
     tmux_ssh_options: list[str] = field(default_factory=list)
     tmux_llm_servers: list[dict[str, str]] = field(default_factory=list)
+    tmux_muted: list[str] = field(default_factory=list)
 
     # --- Vista efectiva cliente/exclusiones (issue #95): local + registro ---
 
@@ -558,6 +559,9 @@ def _serialize_toml(config: HubConfig) -> str:
     if config.tmux_ssh_options != tmux_defaults.tmux_ssh_options:
         vals = ", ".join(f'"{_toml_escape(o)}"' for o in config.tmux_ssh_options)
         tmux_lines.append(f"ssh_options = [{vals}]")
+    if config.tmux_muted != tmux_defaults.tmux_muted:
+        vals = ", ".join(f'"{_toml_escape(m)}"' for m in config.tmux_muted)
+        tmux_lines.append(f"muted = [{vals}]")
     if tmux_lines or config.tmux_llm_servers:
         lines.append("[tmux]")
         lines.extend(tmux_lines)
@@ -870,6 +874,9 @@ def load_config() -> HubConfig:
             if "ssh_options" in tmux:
                 config.tmux_ssh_options = _tmux_str_list(
                     tmux["ssh_options"], defaults.tmux_ssh_options, "ssh_options")
+            if "muted" in tmux:
+                config.tmux_muted = _tmux_str_list(
+                    tmux["muted"], defaults.tmux_muted, "muted")
             if "llm_servers" in tmux:
                 config.tmux_llm_servers = _tmux_llm_servers(tmux["llm_servers"])
 

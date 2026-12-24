@@ -187,29 +187,31 @@ class _FakeLLM:
 
 
 def test_phrase_for_pane_parses_json_and_fenced_json():
-    raw = '```json\n{"frase": "Claude corre tests", "semaforo": "verde", "motivo": "activo"}\n```'
+    raw = '```json\n{"frase": "Claude corre tests", "detalle": "3 tests"}\n```'
     fake = _FakeLLM([(raw, "srv-a")])
     ph = phrase_for_pane(fake, "pantalla", "ACTIVO")
-    assert ph.text == "Claude corre tests"
-    assert ph.light == "verde" and ph.reason == "activo"
+    assert ph.text == "Claude corre tests" and ph.detail == "3 tests"
+    assert ph.light is None
     assert ph.server == "srv-a" and ph.generated_at > 0
     system, user, _ = fake.calls[0]
-    assert "JSON" in system and "semaforo" in system
+    assert "JSON" in system and "semaforo" not in system
+    assert "motivo" not in system
     assert "pantalla" in user and "ACTIVO" in user
 
 
 def test_phrase_for_pane_retries_once_then_succeeds():
-    bad = '{"frase": "", "semaforo": "verde"}'
-    good = 'texto antes {"frase": "espera permiso", "semaforo": "rojo", "motivo": "y/n"} fin'
+    bad = '{"frase": ""}'
+    good = 'texto antes {"frase": "espera permiso", "detalle": "pide (y/n)"} fin'
     fake = _FakeLLM([bad, good])
     ph = phrase_for_pane(fake, "ctx", "ESPERA")
-    assert ph.text == "espera permiso" and ph.light == "rojo"
+    assert ph.text == "espera permiso" and ph.detail == "pide (y/n)"
+    assert ph.light is None
     assert len(fake.calls) == 2
 
 
 def test_phrase_for_pane_invalid_twice_returns_error():
-    fake = _FakeLLM([('{"semaforo": "purple", "frase": "x"}', "s"),
-                     ('{"semaforo": "verde"}', "s")])
+    fake = _FakeLLM([('{"detalle": "sin frase"}', "s"),
+                     ('{"frase": 5}', "s")])
     ph = phrase_for_pane(fake, "ctx", "ACTIVO")
     assert ph.text == "" and ph.light is None
     assert ph.error == "respuesta inválida del LLM"
@@ -224,10 +226,9 @@ def test_phrase_for_pane_truncates_phrase_to_category_limit():
     }
     assert CATEGORY_LIMITS == limits
     for category, limit in limits.items():
-        fake = _FakeLLM([json.dumps({"frase": "a" * 200,
-                                     "semaforo": "ambar"})])
+        fake = _FakeLLM([json.dumps({"frase": "a" * 200})])
         ph = phrase_for_pane(fake, "ctx", "QUIETO", category=category)
-        assert len(ph.text) == limit and ph.light == "ambar"
+        assert len(ph.text) == limit and ph.light is None
 
 
 def test_pane_kind_is_a_category_alias():
@@ -245,7 +246,6 @@ def test_phrase_for_pane_user_includes_category_and_format_hint():
                      CAT_SERVER, CAT_SHELL_RUNNING, CAT_EDITOR, CAT_SSH,
                      CAT_OTHER):
         fake = _FakeLLM([json.dumps({"frase": "CPU 87 %",
-                                     "semaforo": "verde",
                                      "detalle": "load 2.1"})])
         ph = phrase_for_pane(fake, "pantalla", "estado=ACTIVO",
                              category=category)
@@ -256,32 +256,33 @@ def test_phrase_for_pane_user_includes_category_and_format_hint():
 
 
 def test_phrase_for_pane_category_positional_and_old_kind_keyword():
-    fake = _FakeLLM([json.dumps({"frase": "x", "semaforo": "verde"})])
+    fake = _FakeLLM([json.dumps({"frase": "x"})])
     phrase_for_pane(fake, "ctx", "x", CAT_FLOW_MONITOR)
     assert f"Categoría: {CAT_FLOW_MONITOR}." in fake.calls[0][1]
-    fake = _FakeLLM([json.dumps({"frase": "x", "semaforo": "verde"})])
+    fake = _FakeLLM([json.dumps({"frase": "x"})])
     phrase_for_pane(fake, "ctx", "x", kind=CAT_SERVER)
     assert f"Categoría: {CAT_SERVER}." in fake.calls[0][1]
 
 
 def test_phrase_for_pane_parses_optional_llm_category():
-    fake = _FakeLLM([json.dumps({"frase": "x", "semaforo": "verde",
+    fake = _FakeLLM([json.dumps({"frase": "x",
                                  "categoria": "servidor"})])
     ph = phrase_for_pane(fake, "ctx", "x", category="shell_ejecutando")
     assert ph.llm_category == "servidor"
 
-    fake = _FakeLLM([json.dumps({"frase": "x", "semaforo": "verde",
+    fake = _FakeLLM([json.dumps({"frase": "x",
                                  "categoria": "inventada"})])
     ph = phrase_for_pane(fake, "ctx", "x", category="otro")
     assert ph.llm_category == ""
 
-    fake = _FakeLLM([json.dumps({"frase": "x", "semaforo": "verde"})])
+    fake = _FakeLLM([json.dumps({"frase": "x"})])
     assert phrase_for_pane(fake, "ctx", "x", category="otro").llm_category == ""
 
 
 def test_system_pane_prompt_requests_optional_category():
     from hub.tmux.llm import SYSTEM_PANE
     assert "categoria" in SYSTEM_PANE and "opcional" in SYSTEM_PANE
+    assert "semaforo" not in SYSTEM_PANE and "motivo" not in SYSTEM_PANE
     for category in (CAT_AGENT, CAT_SYSTEM_MONITOR, CAT_FLOW_MONITOR,
                      CAT_SERVER, CAT_SHELL_RUNNING, CAT_SHELL_IDLE,
                      CAT_EDITOR, CAT_SSH, CAT_OTHER):
@@ -289,11 +290,11 @@ def test_system_pane_prompt_requests_optional_category():
 
 
 def test_phrase_for_pane_detail_is_optional_and_truncated_to_300():
-    fake = _FakeLLM([json.dumps({"frase": "ok", "semaforo": "verde"})])
+    fake = _FakeLLM([json.dumps({"frase": "ok"})])
     assert phrase_for_pane(fake, "ctx", "x").detail == ""
 
     long_detail = "d" * 400
-    fake = _FakeLLM([json.dumps({"frase": "ok", "semaforo": "verde",
+    fake = _FakeLLM([json.dumps({"frase": "ok",
                                  "detalle": long_detail})])
     ph = phrase_for_pane(fake, "ctx", "x")
     assert len(ph.detail) == 300 and ph.detail == "d" * 300
@@ -304,7 +305,6 @@ def test_phrase_for_pane_redacts_secret_from_phrase_detail_and_reason():
     raw = json.dumps({
         "frase": f"token {token}",
         "detalle": f"usa {token} en el comando",
-        "semaforo": "ambar",
         "motivo": f"vio {token}",
     })
     fake = _FakeLLM([raw])
@@ -358,10 +358,9 @@ def test_at_most_two_in_flight_per_server_even_with_failover():
     assert peak["a"] <= 2 and peak["b"] <= 2
 
 
-def test_light_word_with_accent_or_synonym_is_accepted():
+def test_llm_semaforo_is_ignored():
     from hub.tmux.llm import _validated_phrase
-    for word, light in (("ámbar", "ambar"), ("Ámbar ", "ambar"), ("amarillo", "ambar"),
-                        ("Verde", "verde"), ("grey", "gris")):
-        got = _validated_phrase('{"frase": "CPU 40 %", "semaforo": "' + word + '"}')
-        assert got is not None and got[1] == light
-    assert _validated_phrase('{"frase": "x", "semaforo": "azul"}') is None
+    got = _validated_phrase('{"frase": "CPU 40 %", "semaforo": "azul"}')
+    assert got is not None and got[0] == "CPU 40 %"
+    fake = _FakeLLM(['{"frase": "CPU 40 %", "semaforo": "rojo"}'])
+    assert phrase_for_pane(fake, "ctx", "x").light is None

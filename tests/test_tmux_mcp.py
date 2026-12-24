@@ -74,7 +74,9 @@ def test_overview_document_counts_signals_and_phrases(tmux_db):
 
     assert doc["version"] == 1
     assert doc["generated_at"] == 1000.0
-    assert doc["counts"] == {"rojo": 1, "ambar": 1, "verde": 1, "gris": 2}
+    assert doc["counts"] == {
+        "rojo": 1, "ambar": 1, "verde": 1, "gris": 2,
+        "te_necesita": 1, "para_revisar": 1, "trabajando": 1, "quietos": 4}
     assert doc["llm"] == {"servers": [], "queue": 0, "requests_per_min": 0}
     assert [h["host"] for h in doc["hosts"]] == ["devbox", "far"]
 
@@ -88,15 +90,21 @@ def test_overview_document_counts_signals_and_phrases(tmux_db):
     assert set(windows) == {"@1", "@2"}
     first = windows["@1"]
     assert first["index"] == 0 and first["name"] == "work"
-    assert first["light"] == "rojo"
+    assert first["light"] == "verde" and first["activity"] == "verde"
+    assert first["mute_key"] == "devbox:lab:work" and first["label"] == "work"
+    assert first["needs"] == 1 and first["review"] == 0
+    assert first["dots"] == ["rojo", "verde"]
     assert first["summary"] == "acme: espera permiso"
     assert first["summary_age_s"] == 15
     assert windows["@2"]["light"] == "ambar"
+    assert windows["@2"]["needs"] == 0 and windows["@2"]["review"] == 1
 
     panes = {p["pane_id"]: p for p in first["panes"]}
     red = panes["%1"]
     assert red["key"] == "devbox/%1"
     assert red["light"] == "rojo" and red["state"] == STATE_WAITING
+    assert red["activity"] == "quieto" and red["attention"] == "te_necesita"
+    assert red["reason"] == "pide permiso" and red["seen"] is False
     assert red["phrase"] == "Claude espera permiso"
     assert red["phrase_age_s"] == 20
     assert red["changed_ago_s"] == 30

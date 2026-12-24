@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from hub.config import masked_label
 from hub.tmux.redact import redact
 
 # Traffic lights, most severe first. The UI and the API use these exact words.
@@ -157,15 +158,16 @@ class PaneView:
     raw: PaneRaw
     signals: Signals
     phrase: Phrase | None = None
+    attention: Any = None
 
     @property
     def light(self) -> str:
-        # The LLM's light only counts for the very screen it described: once
-        # the screen changes, the programmatic light rules until a new phrase
-        # arrives (a stale red or grey must not hide a pane that is working).
-        fresh = (self.phrase is not None and bool(self.phrase.content_hash)
-                 and self.phrase.content_hash == self.signals.content_hash)
-        return merge_light(self.signals.light, self.phrase.light if fresh else None)
+        # The light is the attention tracker's; without it the pane is grey.
+        attention = self.attention
+        if attention is None:
+            return LIGHT_GREY
+        light = getattr(attention, "light", None)
+        return light if light in LIGHTS else LIGHT_GREY
 
 
 @dataclass
@@ -183,43 +185,68 @@ def _age(now: float, then: float) -> int | None:
 
 def api_document(hosts: list[HostStatus], panes: list[PaneView],
                  summaries: dict[str, Phrase], llm_status: dict[str, Any],
-                 now: float, *, agent_url: str = "") -> dict[str, Any]:
+                 now: float, *, agent_url: str = "",
+                 hide_project_names: bool = False,
+                 muted: set[str] | None = None) -> dict[str, Any]:
     """The ``/api/tmux`` JSON document (contract version 1).
 
     ``summaries`` maps ``"<host>/<session>/<window_id>"`` to the window's
     summary. ``agent_url`` is the base URL of the sessions view ("" means
-    the same origin). Shape::
+    the same origin). ``muted`` is the set of muted window keys
+    (``<host>:<session>:<window_name>``). Shape::
 
         {"version": 1, "generated_at": epoch,
-         "counts": {"rojo": n, "ambar": n, "verde": n, "gris": n},
+         "counts": {"rojo": n, "ambar": n, "verde": n, "gris": n,
+                    "te_necesita": n, "para_revisar": n,
+                    "trabajando": n, "quietos": n},
          "llm": {...llm_status...},
          "hosts": [{"host", "local", "status", "error", "scanned_at",
                     "sessions": [{"name", "windows": [{
-                        "index", "name", "id", "light", "summary",
-                        "summary_age_s", "last_activity": null | {"key",
-                        "command", "changed_ago_s", "phrase"}, "panes": [{
+                        "index", "name", "id", "label", "mute_key", "muted",
+                        "light", "activity", "needs", "review", "dots",
+                        "summary", "summary_age_s", "last_activity": null |
+                        {"key", "command", "changed_ago_s", "phrase"},
+                        "panes": [{
                             "key", "pane_id", "index", "tmux_id", "top",
                             "left", "command", "category", "project",
-                            "location", "detail",
-                            "state", "light", "reasons", "changed_ago_s",
+                            "location", "detail", "state", "activity",
+                            "attention", "light", "reason", "reasons",
+                            "finished_ago_s", "seen", "changed_ago_s",
                             "phrase", "phrase_age_s", "phrase_error",
                             "private", "agent": null | {"provider",
                             "session_id", "name", "status", "confidence",
                             "last_event_ago_s", "url"}}]}]}]}]}
 
-    ``tmux_id`` is ``"<window_index>.<pane_index>"``; ``index`` stays the
-    pane's tmux number.  Panes of a window are ordered by their tmux index
-    (0, 1, 2…); windows by their index.  ``top``/``left`` are the pane's
-    position, for a layout sketch.
+    ``light`` on a pane is the attention tracker's light (``gris`` without
+    attention); the window ``light`` equals its ``activity``: ``verde`` if
+    any pane works, else ``ambar`` if any is for review, else ``gris``.
+    ``dots`` are the pane lights in tmux index order. ``counts`` carries the
+    Model B counters plus the colour counters for compatibility.
     """
     counts = {light: 0 for light in LIGHTS}
+    counts.update({"te_necesita": 0, "para_revisar": 0,
+                   "trabajando": 0, "quietos": 0})
+    muted_set = set(muted or ())
     tree: dict[str, dict[str, dict[str, Any]]] = {}
     for view in sorted(panes, key=lambda v: (v.raw.host, v.raw.session,
                                              v.raw.window_index,
                                              v.raw.pane_index)):
-        raw, sig, ph = view.raw, view.signals, view.phrase
+        raw, sig, ph, att = view.raw, view.signals, view.phrase, view.attention
         light = view.light
         counts[light] += 1
+        activity = getattr(att, "activity", "quieto") if att is not None else "quieto"
+        attention = getattr(att, "attention", "nada") if att is not None else "nada"
+        reason = redact(getattr(att, "reason", "") or "") if att is not None else ""
+        finished_at = getattr(att, "finished_at", None) if att is not None else None
+        seen = bool(getattr(att, "seen", False)) if att is not None else False
+        if attention == "te_necesita":
+            counts["te_necesita"] += 1
+        elif attention == "para_revisar":
+            counts["para_revisar"] += 1
+        if activity == "trabajando":
+            counts["trabajando"] += 1
+        elif activity in ("quieto", "muerto"):
+            counts["quietos"] += 1
         agent = None
         if sig.agent:
             agent = {"provider": sig.agent.provider, "session_id": sig.agent.session_id,
@@ -230,9 +257,15 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                      "url": f"{agent_url}/?session={sig.agent.session_id}"}
         sessions = tree.setdefault(raw.host, {})
         windows = sessions.setdefault(raw.session, {})
+        window_key = f"{raw.host}:{raw.session}:{raw.window_name}"
         win = windows.setdefault(raw.window_id, {
-            "index": raw.window_index, "name": raw.window_name, "id": raw.window_id,
-            "light": LIGHT_GREY, "summary": "", "summary_age_s": None,
+            "index": raw.window_index, "name": raw.window_name,
+            "id": raw.window_id,
+            "label": masked_label(raw.window_name, hide_project_names),
+            "mute_key": window_key, "muted": window_key in muted_set,
+            "light": LIGHT_GREY, "activity": LIGHT_GREY,
+            "needs": 0, "review": 0, "dots": [],
+            "summary": "", "summary_age_s": None,
             "last_activity": None, "panes": []})
         win["panes"].append({
             "key": raw.key, "pane_id": raw.pane_id, "index": raw.pane_index,
@@ -241,7 +274,11 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
             "command": raw.command, "category": sig.category,
             "project": sig.project, "location": sig.location,
             "detail": redact(ph.detail) if ph else "", "state": sig.state,
-            "light": light, "reasons": [redact(r) for r in sig.reasons],
+            "activity": activity, "attention": attention,
+            "light": light, "reason": reason,
+            "reasons": [redact(r) for r in sig.reasons],
+            "finished_ago_s": _age(now, finished_at),
+            "seen": seen,
             "changed_ago_s": _age(now, sig.changed_at),
             "phrase": redact(ph.text) if ph else "",
             "phrase_age_s": _age(now, ph.generated_at) if ph else None,
@@ -253,9 +290,19 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
         for sname, windows in sorted(tree.get(hs.host, {}).items()):
             wins = sorted(windows.values(), key=lambda w: w["index"])
             for w in wins:
-                w["light"] = worst([p["light"] for p in w["panes"]])
+                panes_out = w["panes"]
+                working = any(p["activity"] == "trabajando" for p in panes_out)
+                review = any(p["attention"] == "para_revisar" for p in panes_out)
+                w["activity"] = (LIGHT_GREEN if working else
+                                 LIGHT_AMBER if review else LIGHT_GREY)
+                w["light"] = w["activity"]
+                w["needs"] = sum(1 for p in panes_out
+                                 if p["attention"] == "te_necesita")
+                w["review"] = sum(1 for p in panes_out
+                                  if p["attention"] == "para_revisar")
+                w["dots"] = [p["light"] for p in panes_out]
                 # The pane that changed most recently, and what it last said.
-                recent = [p for p in w["panes"] if p["changed_ago_s"] is not None]
+                recent = [p for p in panes_out if p["changed_ago_s"] is not None]
                 if recent:
                     last = min(recent, key=lambda p: p["changed_ago_s"])
                     w["last_activity"] = {"key": last["key"], "command": last["command"],

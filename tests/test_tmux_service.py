@@ -1,8 +1,10 @@
-"""TmuxService: sweeps, private phrases, errors, summaries and document."""
+"""TmuxService: attention, muted windows, private phrases, errors, summaries."""
 import hashlib
 import threading
 import time
 from types import SimpleNamespace
+
+import pytest
 
 import hub.tmux.service as service_module
 from hub.cache.event_store import EventStore
@@ -12,6 +14,12 @@ from hub.tmux.model import (CAT_AGENT, CAT_SERVER, LIGHT_AMBER, LIGHT_GREEN,
                             AgentLink, HostStatus, PaneRaw, Phrase, Signals)
 from hub.tmux.service import TmuxService
 from hub.tmux.store import TmuxStore
+from tests import test_tmux_attention_stub as attention_stub
+
+
+@pytest.fixture(autouse=True)
+def _attention_stub(monkeypatch):
+    monkeypatch.setattr(service_module, "attention", attention_stub)
 
 
 def _raw(pid="%1", host="devbox", session="lab", widx=0, wname="w",
@@ -729,6 +737,118 @@ def test_llm_category_correction_survives_restart(tmp_path, monkeypatch):
         restarted.sweep_local()
         pane = restarted.document()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
         assert pane["category"] == CAT_AGENT
+    finally:
+        store.close()
+
+
+def test_muted_window_skips_llm_but_keeps_needs(tmp_path, monkeypatch):
+    config = HubConfig(tmux_muted=["devbox:lab:w"])
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        fake_context = FakeContext()
+        fake_llm = FakeLLM()
+        fake_scheduler, _ = _scheduler_module()
+        _patch_modules(monkeypatch, fake_context, fake_llm, fake_scheduler)
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        collector = FakeCollector(local=[
+            _raw("%1", content="Permission required? (y/n)")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock(1500.0))
+        service.sweep_local()
+        service.refresh_phrases()
+
+        assert fake_llm.phrase_calls == []
+        assert fake_llm.summary_calls == []
+        assert fake_context.build_calls == []
+        assert service.muted_keys() == {"devbox:lab:w"}
+        doc = service.document()
+        window = doc["hosts"][0]["sessions"][0]["windows"][0]
+        assert window["muted"] is True
+        assert window["mute_key"] == "devbox:lab:w"
+        assert window["needs"] == 1 and window["review"] == 0
+        assert window["activity"] == "gris" and window["light"] == "gris"
+        pane = window["panes"][0]
+        assert pane["attention"] == "te_necesita"
+        assert pane["activity"] == "quieto"
+        assert pane["light"] == "rojo"
+        assert doc["counts"] == {
+            "rojo": 1, "ambar": 0, "verde": 0, "gris": 0,
+            "te_necesita": 1, "para_revisar": 0,
+            "trabajando": 0, "quietos": 1}
+        assert store.load_phrases() == {}
+        assert store.load_summaries() == {}
+    finally:
+        store.close()
+
+
+def test_mark_seen_turns_amber_grey_and_records_store(tmp_path, monkeypatch):
+    config = HubConfig()
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        collector = FakeCollector(local=[_raw("%1", content="done")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock(1500.0))
+        service.sweep_local()
+        pane = service.document()["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+        assert pane["light"] == "ambar"
+        assert pane["attention"] == "para_revisar"
+        assert pane["seen"] is False and pane["finished_ago_s"] == 500
+
+        marked = service.mark_seen(["devbox/%1"], now=1600.0)
+        assert marked == 1
+        assert store.load_seen()["devbox/%1"] == 1000.0
+        source = store._conn.execute(
+            "SELECT source FROM tmux_seen WHERE pane_key = 'devbox/%1'"
+        ).fetchone()[0]
+        assert source == "web"
+        window = service.document()["hosts"][0]["sessions"][0]["windows"][0]
+        pane = window["panes"][0]
+        assert pane["light"] == "gris"
+        assert pane["attention"] == "nada"
+        assert pane["seen"] is True
+        assert pane["activity"] == "quieto"
+        assert window["activity"] == "gris" and window["review"] == 0
+        _, views = store.load_views()
+        assert views[0].signals.light == "gris"
+        assert service.mark_seen(["devbox/%1"], now=1700.0) == 0
+    finally:
+        store.close()
+
+
+def test_mark_window_seen_and_muted_key_validation(tmp_path, monkeypatch):
+    config = HubConfig(tmux_muted=["far:work:api"])
+    store = TmuxStore(tmp_path / "tmux.db")
+    try:
+        _patch_modules(monkeypatch, FakeContext(), FakeLLM(),
+                       _scheduler_module()[0])
+        monkeypatch.setattr(service_module, "load_claude_sessions",
+                            lambda d: {})
+        collector = FakeCollector(local=[
+            _raw("%1", content="done"),
+            _raw("%2", pidx=1, content="done")])
+        service = TmuxService(config, store=store, local_host="devbox",
+                              collector=collector, llm_client=FakeClient(),
+                              clock=Clock(1500.0))
+        service.sweep_local()
+        assert service.mark_window_seen("devbox:lab:w") == 2
+        assert service.mark_window_seen("devbox:lab:other") == 0
+        assert service.mark_window_seen("devbox/%1") == 0
+
+        assert service.set_muted("devbox:lab:u", True) is True
+        assert store.load_muted() == {"devbox:lab:u"}
+        assert service.muted_keys() == {"far:work:api", "devbox:lab:u"}
+        assert service.set_muted("devbox:lab:u", False) is True
+        assert store.load_muted() == set()
+        assert service.set_muted("devbox/%1", True) is False
+        assert service.set_muted("", True) is False
+        assert service.set_muted("devbox:lab:@1", True) is False
     finally:
         store.close()
 
