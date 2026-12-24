@@ -1,6 +1,7 @@
 # El observador de tmux, explicado
 
 English: [TMUX.md](TMUX.md)
+Hoja de decisiones: [TMUX-decisions.es.md](TMUX-decisions.es.md)
 
 Este documento cuenta qué hace el observador de tmux de MoolMesh, con las reglas y números tal como están en el código. Está pensado para leerlo sin ser programador de este código.
 
