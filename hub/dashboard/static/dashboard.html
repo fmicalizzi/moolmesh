@@ -765,7 +765,7 @@
     btn.style.color = '#D4A054';
     btn.disabled = true;
     try {
-      await fetch('/api/generate-reports');
+      await fetch('/api/generate-reports', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
       const poll = setInterval(async () => {
         const r = await fetch('/api/report-status').then(r=>r.json());
         if (r.status === 'done') {

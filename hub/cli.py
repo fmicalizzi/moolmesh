@@ -1256,7 +1256,7 @@ def cmd_backfill(args: argparse.Namespace) -> None:
         sys.exit(130)
 
 
-def cmd_doctor(args: argparse.Namespace) -> None:
+def cmd_doctor(args: argparse.Namespace) -> int:
     import shutil
     import socket
     import sys
@@ -1403,8 +1403,9 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     print()
     if checks_fail == 0:
         print(green("  All checks passed.\n"))
-    else:
-        print(yellow(f"  {checks_ok} passed, {checks_fail} failed\n"))
+        return 0
+    print(yellow(f"  {checks_ok} passed, {checks_fail} failed\n"))
+    return 1
 
 
 def _doctor_autostart(info: dict | None) -> int:
@@ -2559,7 +2560,7 @@ def main() -> None:
             else:
                 tmux_parser.print_help()
         case "doctor":
-            cmd_doctor(args)
+            sys.exit(cmd_doctor(args))
         case "install":
             cmd_install(args)
         case _:

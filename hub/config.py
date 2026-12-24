@@ -215,6 +215,8 @@ class HubConfig:
     tmux_ssh_options: list[str] = field(default_factory=list)
     tmux_llm_servers: list[dict[str, Any]] = field(default_factory=list)
     tmux_muted: list[str] = field(default_factory=list)
+    # --- [dashboard] (host check hardening) ---
+    dashboard_allowed_hosts: list[str] = field(default_factory=list)
 
     # --- Vista efectiva cliente/exclusiones (issue #95): local + registro ---
 
@@ -530,6 +532,14 @@ def _serialize_toml(config: HubConfig) -> str:
         lines.extend(team_lines)
         lines.append("")
 
+    # Sección [dashboard] — sólo si la lista no está vacía.
+    if config.dashboard_allowed_hosts:
+        vals = ", ".join(
+            f'"{_toml_escape(h)}"' for h in config.dashboard_allowed_hosts)
+        lines.append("[dashboard]")
+        lines.append(f"allowed_hosts = [{vals}]")
+        lines.append("")
+
     # Sección [tmux] (opt-in) — sólo si algo difiere del default, así un
     # config sin tmux queda igual byte a byte.
     tmux_defaults = HubConfig()
@@ -644,6 +654,12 @@ def _tmux_warn(key: str) -> None:
         "[tmux] %s inválido; uso el valor por defecto", key)
 
 
+def _dashboard_warn(key: str) -> None:
+    from hub.log import get as get_logger
+    get_logger("Config").warning(
+        "[dashboard] %s inválido; uso el valor por defecto", key)
+
+
 def _tmux_positive_float(value, default: float, key: str) -> float:
     if isinstance(value, bool):
         _tmux_warn(key)
@@ -674,18 +690,26 @@ def _tmux_positive_int(value, default: int, key: str) -> int:
     return number
 
 
-def _tmux_str_list(value, default: list[str], key: str) -> list[str]:
+def _validated_str_list(value, default: list[str], key: str, warn) -> list[str]:
     if not isinstance(value, list):
-        _tmux_warn(key)
+        warn(key)
         return list(default)
     out: list[str] = []
     for item in value:
         if not isinstance(item, str):
-            _tmux_warn(key)
+            warn(key)
             return list(default)
         if item.strip():
             out.append(item)
     return out
+
+
+def _tmux_str_list(value, default: list[str], key: str) -> list[str]:
+    return _validated_str_list(value, default, key, _tmux_warn)
+
+
+def _dashboard_str_list(value, default: list[str], key: str) -> list[str]:
+    return _validated_str_list(value, default, key, _dashboard_warn)
 
 
 def _tmux_llm_servers(value) -> list[dict[str, Any]]:
@@ -853,6 +877,18 @@ def load_config() -> HubConfig:
         config.contributor_aliases = _str_map(
             team.get("contributor_aliases", {})) or {}
         config.bot_logins = _str_list(team.get("bot_logins", [])) or []
+
+    # Parse [dashboard] section — extra hosts accepted by the Host check.
+    if "dashboard" in data:
+        dash = data["dashboard"]
+        if not isinstance(dash, dict):
+            _dashboard_warn("section")
+        else:
+            defaults = HubConfig()
+            if "allowed_hosts" in dash:
+                config.dashboard_allowed_hosts = _dashboard_str_list(
+                    dash["allowed_hosts"], defaults.dashboard_allowed_hosts,
+                    "allowed_hosts")
 
     # Parse [tmux] section (opt-in tmux observer) — invalid values fall back
     # to the default with a warning; never raises.

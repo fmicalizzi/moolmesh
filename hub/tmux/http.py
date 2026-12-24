@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from hub.http_guard import reject_bad_host
 from hub.log import get
 from hub.tmux.activity import activity_document
 from hub.tmux.service import TmuxService
@@ -216,12 +217,24 @@ def activity_payload(service, query: str = "", now: float | None = None) -> dict
         hide_labels=hide_labels, only_label=only_label, kinds=kinds)
 
 
-def _handler_for(service: TmuxService):
+def _handler_for(service: TmuxService, bind_host: str = "",
+                 allowed_hosts=None):
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             log.debug("tmux http: " + fmt, *args)
 
+        def _host_ok(self) -> bool:
+            host = bind_host
+            if not host:
+                try:
+                    host = self.server.server_address[0]
+                except (AttributeError, IndexError, TypeError):
+                    host = ""
+            return reject_bad_host(self, host, allowed_hosts)
+
         def do_GET(self):
+            if not self._host_ok():
+                return
             path = urlparse(self.path).path
             if path == "/":
                 self.send_response(302)
@@ -254,6 +267,8 @@ def _handler_for(service: TmuxService):
             self.send_error(404)
 
         def do_POST(self):
+            if not self._host_ok():
+                return
             path = urlparse(self.path).path
             if path not in WRITE_PATHS:
                 self.send_error(404)
@@ -289,7 +304,6 @@ def _handler_for(service: TmuxService):
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -300,8 +314,10 @@ def _handler_for(service: TmuxService):
 def serve(host: str, port: int, config) -> None:
     """Run the tmux-only HTTP server until Ctrl+C or SIGTERM."""
     service = TmuxService(config)
+    allowed_hosts = list(
+        getattr(config, "dashboard_allowed_hosts", None) or [])
     server = http.server.ThreadingHTTPServer(
-        (host, port), _handler_for(service))
+        (host, port), _handler_for(service, host, allowed_hosts))
     service.start()
     previous: dict[int, object] = {}
 
