@@ -1,6 +1,6 @@
 # Propuesta: el semáforo del observador de tmux
 
-> Estado: **propuesta para discutir**, no implementada. Rama `feat/tmux-observer`.
+> Estado: **Decidido 2026-12-24: Modelo B**, completo, con los arreglos del Modelo A; implementado en `hub/tmux/attention.py`. El LLM ya no opina del color. Este documento queda como registro de la decisión; la referencia vigente es `docs/TMUX.es.md`.
 > Medición: una traza de 45 min sobre una máquina real (74 panes: 25 de Claude Code, 19 de OpenCode y el resto shells, monitores y logs), un barrido cada ~5,7 s, 441 barridos. La traza guarda **solo** estados, colores, banderas y edades por pane; ningún texto de pantalla.
 
 ## 1. Cómo funciona hoy (una página)
