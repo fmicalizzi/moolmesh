@@ -1,6 +1,11 @@
 """The static /tmux page and its navigation links."""
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 STATIC = Path(__file__).resolve().parent.parent / "hub" / "dashboard" / "static"
 TMUX = STATIC / "tmux.html"
@@ -405,3 +410,112 @@ def test_tmux_page_saved_filters_mute_and_order_keys_are_host_scoped():
                    "liveFilters.hiddenLabels.push(token)",
                    "liveFilters.onlyLabel = liveFilters.onlyLabel === token ? '' : token"):
         assert needle in raw, f"missing {needle!r}"
+
+
+def test_tmux_page_has_view_controls_for_columns_and_density():
+    raw = _html()
+    for needle in (
+        'class="view-controls" id="view-controls"',
+        'id="columns-control"', 'id="density-control"',
+        "Columnas:", "Densidad:",
+        'data-columns="auto"', 'data-columns="1"', 'data-columns="2"',
+        'data-columns="3"', 'data-columns="4"', 'data-columns="5"',
+        'data-density="comoda"', 'data-density="compacta"', 'data-density="minima"',
+        "cómoda", "compacta", "mínima",
+        "tmux:columns:desktop", "tmux:columns:mobile", "tmux:density",
+        "document.body.dataset.density", "document.body.dataset.columns",
+        "target.closest('.view-control-btn[data-columns]')",
+        "target.closest('.view-control-btn[data-density]')",
+        'body[data-columns="1"] .windows',
+        'body[data-columns="5"] .windows',
+        "repeat(1, minmax(0, 1fr))", "repeat(5, minmax(0, 1fr))",
+    ):
+        assert needle in raw, f"missing {needle!r}"
+    assert raw.index('class="toolbar"') < raw.index('id="view-controls"')
+    assert raw.index('id="view-controls"') < raw.index('<main id="hosts">')
+
+
+def test_tmux_page_compact_and_minimal_renderers():
+    raw = _html()
+    for needle in (
+        "function isQuietPane(", "function renderPaneCompact(",
+        "function renderWindowCompact(", "function renderWindowMinima(",
+        "function compactPaneProvider(", "function compactPanePhraseText(",
+        "function compactPaneAge(", "function compactSummaryLine(",
+        "function createWindowCard(", "function buildWindowHead(",
+        "quiet-toggle", "quietos", "▸ ", "▾ ",
+        "min-pane-dot", "window-dots-min", "window-min-meta",
+        "window-summary-line", "aria-expanded", "pane-compact",
+        "if (density === 'compacta')", "if (density === 'minima')",
+    ):
+        assert needle in raw, f"missing {needle!r}"
+
+
+def test_tmux_page_default_density_is_comoda_and_base_grid_kept():
+    raw = _html()
+    assert "var density = 'comoda';" in raw
+    assert ".windows { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }" in raw
+    assert 'body[data-columns="auto"] .windows' not in raw
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_tmux_page_view_pref_and_compact_helpers():
+    raw = _html()
+    fns = "\n".join(_js_function(raw, name) for name in (
+        "normalizeDensity", "normalizeColumns", "isMobileColumnsWidth",
+        "currentColumnsValue", "compactPanePhraseText", "panePhraseText",
+    ))
+    script = f"""
+var window = {{ innerWidth: 1200 }};
+var document = {{ documentElement: {{ clientWidth: 1200 }} }};
+var DENSITIES = ['comoda', 'compacta', 'minima'];
+var COLUMNS_DESKTOP = ['auto', '1', '2', '3', '4', '5'];
+var COLUMNS_MOBILE = ['auto', '1', '2'];
+var COLUMNS_MOBILE_MAX = 600;
+var columnsDesktop = '3';
+var columnsMobile = '2';
+{fns}
+console.log(JSON.stringify([
+  normalizeDensity('compacta'), normalizeDensity('nope'),
+  normalizeColumns('5', false), normalizeColumns('5', true),
+  isMobileColumnsWidth(), currentColumnsValue(),
+  compactPanePhraseText({{ phrase: 'uno dos tres cuatro cinco seis siete' }}, false),
+  compactPanePhraseText({{ phrase: 'corto' }}, false),
+  compactPanePhraseText({{ private: true, phrase: 'secreto' }}, true)
+]));
+window.innerWidth = 390;
+document.documentElement.clientWidth = 390;
+console.log(JSON.stringify([isMobileColumnsWidth(), currentColumnsValue()]));
+"""
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True,
+                         timeout=30, check=True).stdout
+    first, second = [json.loads(line) for line in out.strip().splitlines()]
+    assert first == [
+        "compacta", "comoda", "5", "auto", False, "3",
+        "uno dos tres cuatro cinco seis…", "corto", "oculto por privacidad",
+    ]
+    assert second == [True, "2"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_tmux_page_quiet_pane_folding_helpers():
+    raw = _html()
+    fns = "\n".join(_js_function(raw, name) for name in (
+        "normalizeLight", "isAttention", "paneAttention", "paneNeedsAttention",
+        "isQuietPane",
+    ))
+    script = f"""
+var LIGHT_LABELS = {{ rojo: 'rojo', ambar: 'ámbar', verde: 'verde', gris: 'gris' }};
+{fns}
+console.log(JSON.stringify([
+  isQuietPane({{ light: 'gris' }}),
+  isQuietPane({{ light: 'rojo' }}),
+  isQuietPane({{ light: 'ambar' }}),
+  isQuietPane({{ light: 'verde' }}),
+  isQuietPane({{ light: 'gris', attention: 'te_necesita' }}),
+  isQuietPane({{ light: 'gris', attention: 'nada' }})
+]));
+"""
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True,
+                         timeout=30, check=True).stdout
+    assert json.loads(out) == [True, False, False, False, False, True]

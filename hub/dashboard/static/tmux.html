@@ -70,6 +70,31 @@
     flex-wrap: wrap;
     font-size: 12px;
   }
+  .view-controls {
+    background: var(--bg2);
+    border-bottom: 1px solid var(--border);
+    padding: 7px 20px;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    margin-right: var(--side-width);
+    transition: margin-right .15s ease;
+  }
+  body.side-collapsed .view-controls { margin-right: 28px; }
+  body.side-resizing .view-controls, body.window-dragging .view-controls { transition: none; }
+  .view-control-group { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .view-control-label { color: var(--muted); font-size: 11px; }
+  .view-control-btn {
+    font: inherit; font-size: 11px; line-height: 1.4;
+    padding: 2px 8px; border-radius: 10px;
+    border: 1px solid var(--border); background: transparent; color: var(--muted);
+    cursor: pointer;
+  }
+  .view-control-btn:hover { color: var(--text); border-color: var(--accent); }
+  .view-control-btn[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: rgba(200,184,138,.12); font-weight: 600; }
+  .view-control-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .counts { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
   .count-item { display: inline-flex; align-items: center; gap: 5px; }
   .count-num { font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
@@ -198,6 +223,11 @@
   .session-name:hover { background: var(--bg3); }
   .session-label { overflow-wrap: anywhere; }
   .windows { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }
+  body[data-columns="1"] .windows { grid-template-columns: repeat(1, minmax(0, 1fr)); }
+  body[data-columns="2"] .windows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body[data-columns="3"] .windows { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  body[data-columns="4"] .windows { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  body[data-columns="5"] .windows { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .window-card { background: var(--bg2); border: 1px solid var(--border); border-left: 3px solid var(--border); border-radius: 8px; padding: 12px; min-width: 0; }
   .window-card.w-rojo, .window-card.w-ambar, .window-card.w-verde, .window-card.w-gris { border-left-color: var(--border); }
   .window-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
@@ -325,6 +355,48 @@
   .pane-tail { margin: 0; padding: 10px; background: #08080A; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; font-size: 11px; line-height: 1.45; color: var(--text); white-space: pre; overflow-x: auto; max-height: 420px; overflow-y: auto; }
   .pane-tail.tail-msg { color: var(--muted); white-space: pre-wrap; }
 
+  body[data-density="compacta"] .window-card { padding: 8px 10px; }
+  body[data-density="compacta"] .window-head { margin-bottom: 3px; gap: 6px; }
+  body[data-density="compacta"] .window-dots { margin-bottom: 3px; }
+  .window-summary-line {
+    font-size: 11px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    margin-bottom: 3px;
+  }
+  body[data-density="compacta"] .pane.pane-compact {
+    border-top: 1px solid var(--bg3);
+    padding: 4px 3px;
+    display: flex; align-items: center; gap: 6px;
+    min-width: 0; white-space: nowrap; overflow: hidden;
+    font-size: 12px;
+  }
+  .pane-compact .pane-tmux-id { margin-bottom: 0; flex: 0 0 auto; }
+  .pane-compact .dot { flex: 0 0 auto; }
+  .pane-compact-provider { color: var(--cyan); font-size: 11px; font-weight: 600; flex: 0 0 auto; max-width: 32%; overflow: hidden; text-overflow: ellipsis; }
+  .pane-compact-phrase { color: var(--text); font-size: 12px; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .pane-compact-phrase.private-text { color: var(--muted); font-style: italic; }
+  .pane-compact-age { color: var(--muted); font-size: 10px; flex: 0 0 auto; margin-left: auto; }
+  .quiet-toggle {
+    font: inherit; font-size: 11px; color: var(--muted);
+    background: transparent; border: 0; border-top: 1px solid var(--bg3);
+    padding: 5px 3px; text-align: left; cursor: pointer; width: 100%;
+  }
+  .quiet-toggle:hover { color: var(--text); }
+  .quiet-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+
+  body[data-density="minima"] .window-card { padding: 8px 10px; }
+  body[data-density="minima"] .window-head { margin-bottom: 4px; }
+  body[data-density="minima"] .window-body-min { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .window-min-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; }
+  body[data-density="minima"] .window-dots-min { margin: 0; align-items: center; }
+  .pane.min-pane-dot {
+    border-top: 0; padding: 4px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center; line-height: 0;
+    background: transparent;
+  }
+  .pane.min-pane-dot:hover { background: var(--bg3); }
+  .pane.min-pane-dot:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
+
   .dialog-backdrop {
     position: fixed; inset: 0; z-index: 100;
     background: rgba(0, 0, 0, .62);
@@ -361,10 +433,11 @@
   .dialog-missing { color: var(--muted); font-style: italic; padding: 8px 0; }
 
   @media (max-width: 1023px) {
-    main, nav, header, .toolbar, .server-error, .legend, .category-filters { margin-right: 0; }
+    main, nav, header, .toolbar, .view-controls, .server-error, .legend, .category-filters { margin-right: 0; }
     body.side-collapsed main, body.side-collapsed nav, body.side-collapsed header,
     body.side-collapsed .toolbar, body.side-collapsed .server-error,
-    body.side-collapsed .legend, body.side-collapsed .category-filters { margin-right: 0; }
+    body.side-collapsed .legend, body.side-collapsed .category-filters,
+    body.side-collapsed .view-controls { margin-right: 0; }
     .side-panel { width: min(320px, 86vw); transform: translateX(100%); transition: transform .18s ease; box-shadow: -10px 0 30px rgba(0,0,0,.45); }
     .side-resizer { display: none; }
     body.side-resizing { cursor: auto; }
@@ -380,6 +453,7 @@
     nav { padding: 8px 12px; gap: 10px 14px; }
     header { padding: 12px; }
     .toolbar { padding: 10px 12px; gap: 10px 14px; }
+    .view-controls { padding: 7px 12px; gap: 10px 14px; }
     .filter { margin-left: 0; }
     .server-error { padding: 8px 12px; }
     main { padding: 16px 16px 28px; margin-right: 0; }
@@ -409,6 +483,25 @@
   <div class="counts" id="counts"></div>
   <div class="llm" id="llm"><span class="llm-rate">LLM: —</span></div>
   <label class="filter"><input type="checkbox" id="only-attn"> solo lo que requiere atención</label>
+</div>
+
+<div class="view-controls" id="view-controls">
+  <div class="view-control-group" id="columns-control" role="group" aria-label="Columnas">
+    <span class="view-control-label">Columnas:</span>
+    <button type="button" class="view-control-btn" data-columns="auto">auto</button>
+    <button type="button" class="view-control-btn" data-columns="1">1</button>
+    <button type="button" class="view-control-btn" data-columns="2">2</button>
+    <button type="button" class="view-control-btn" data-columns="3">3</button>
+    <button type="button" class="view-control-btn" data-columns="4">4</button>
+    <button type="button" class="view-control-btn" data-columns="5">5</button>
+  </div>
+  <div class="view-control-group" id="density-control" role="group" aria-label="Densidad">
+    <span class="view-control-label">Densidad:</span>
+    <button type="button" class="view-control-btn" data-density="comoda">cómoda</button>
+    <button type="button" class="view-control-btn" data-density="compacta">compacta</button>
+    <button type="button" class="view-control-btn" data-density="minima">mínima</button>
+  </div>
+  <!-- Future view selector (kanban) goes here, in this same row. -->
 </div>
 
 <div class="server-error" id="server-status" hidden>sin conexión con el servidor</div>
@@ -512,6 +605,17 @@
   var LIVE_FILTERS_KEY = 'tmux:live-filters';
   var LIVE_FILTERS_OPEN_KEY = 'tmux:live-filters-open';
   var MAIN_FILTERS_KEY = 'tmux:main-filters';
+  var DENSITY_KEY = 'tmux:density';
+  var COLUMNS_DESKTOP_KEY = 'tmux:columns:desktop';
+  var COLUMNS_MOBILE_KEY = 'tmux:columns:mobile';
+  var COLUMNS_MOBILE_MAX = 600;
+  var DENSITIES = ['comoda', 'compacta', 'minima'];
+  var COLUMNS_DESKTOP = ['auto', '1', '2', '3', '4', '5'];
+  var COLUMNS_MOBILE = ['auto', '1', '2'];
+  var density = 'comoda';
+  var columnsDesktop = 'auto';
+  var columnsMobile = 'auto';
+  var quietExpanded = {};
   var ALL_CATEGORIES = ['agente', 'monitor_sistema', 'monitor_flujo', 'servidor',
                         'shell_ejecutando', 'shell_inactiva', 'editor', 'ssh', 'otro'];
   var FILTER_CATEGORY_LABELS = {
@@ -790,6 +894,112 @@
       localStorage.setItem(key, collapsed ? '1' : '0');
     } catch (e) {
       /* almacenamiento no disponible */
+    }
+  }
+
+  function normalizeDensity(value) {
+    return DENSITIES.indexOf(value) >= 0 ? value : 'comoda';
+  }
+
+  function normalizeColumns(value, mobile) {
+    var allowed = mobile ? COLUMNS_MOBILE : COLUMNS_DESKTOP;
+    return allowed.indexOf(value) >= 0 ? value : 'auto';
+  }
+
+  function isMobileColumnsWidth() {
+    var w = Number(window.innerWidth);
+    if (isNaN(w) || w <= 0) {
+      w = (document.documentElement && document.documentElement.clientWidth) || 0;
+    }
+    return w > 0 && w <= COLUMNS_MOBILE_MAX;
+  }
+
+  function currentColumnsValue() {
+    return isMobileColumnsWidth() ? columnsMobile : columnsDesktop;
+  }
+
+  function loadViewPrefs() {
+    try {
+      density = normalizeDensity(localStorage.getItem(DENSITY_KEY));
+      columnsDesktop = normalizeColumns(localStorage.getItem(COLUMNS_DESKTOP_KEY), false);
+      columnsMobile = normalizeColumns(localStorage.getItem(COLUMNS_MOBILE_KEY), true);
+    } catch (e) {
+      density = 'comoda';
+      columnsDesktop = 'auto';
+      columnsMobile = 'auto';
+    }
+  }
+
+  function saveDensity() {
+    try {
+      localStorage.setItem(DENSITY_KEY, density);
+    } catch (e) {
+      /* almacenamiento no disponible */
+    }
+  }
+
+  function saveColumns() {
+    try {
+      if (isMobileColumnsWidth()) localStorage.setItem(COLUMNS_MOBILE_KEY, columnsMobile);
+      else localStorage.setItem(COLUMNS_DESKTOP_KEY, columnsDesktop);
+    } catch (e) {
+      /* almacenamiento no disponible */
+    }
+  }
+
+  function updateViewControls() {
+    var root = document.getElementById('view-controls');
+    if (!root) return;
+    var mobile = isMobileColumnsWidth();
+    var current = mobile ? columnsMobile : columnsDesktop;
+    var colBtns = root.querySelectorAll('[data-columns]');
+    for (var i = 0; i < colBtns.length; i++) {
+      var val = colBtns[i].getAttribute('data-columns');
+      colBtns[i].hidden = mobile && COLUMNS_MOBILE.indexOf(val) < 0;
+      colBtns[i].setAttribute('aria-pressed', val === current ? 'true' : 'false');
+    }
+    var denBtns = root.querySelectorAll('[data-density]');
+    for (var j = 0; j < denBtns.length; j++) {
+      var dval = denBtns[j].getAttribute('data-density');
+      denBtns[j].setAttribute('aria-pressed', dval === density ? 'true' : 'false');
+    }
+  }
+
+  function applyViewPrefs() {
+    var columns = currentColumnsValue();
+    if (document.body && document.body.dataset) {
+      document.body.dataset.density = density;
+      document.body.dataset.columns = columns;
+    }
+    var hosts = document.getElementById('hosts');
+    if (hosts && hosts.dataset) {
+      hosts.dataset.density = density;
+      hosts.dataset.columns = columns;
+    }
+    updateViewControls();
+  }
+
+  function onViewControlsClick(ev) {
+    var target = ev.target;
+    if (!target || !target.closest) return;
+    var colBtn = target.closest('.view-control-btn[data-columns]');
+    if (colBtn) {
+      var mobile = isMobileColumnsWidth();
+      var value = normalizeColumns(colBtn.getAttribute('data-columns'), mobile);
+      if (mobile) columnsMobile = value;
+      else columnsDesktop = value;
+      saveColumns();
+      applyViewPrefs();
+      return;
+    }
+    var denBtn = target.closest('.view-control-btn[data-density]');
+    if (denBtn) {
+      var next = normalizeDensity(denBtn.getAttribute('data-density'));
+      if (next === density) return;
+      density = next;
+      saveDensity();
+      applyViewPrefs();
+      rerender();
     }
   }
 
@@ -1129,7 +1339,69 @@
     if (minimalStateAge) row.appendChild(minimalStateAge);
   }
 
+  function isQuietPane(pane) {
+    if (!pane) return true;
+    if (paneNeedsAttention(pane)) return false;
+    return normalizeLight(pane.light) === 'gris';
+  }
+
+  function compactPaneProvider(pane, priv) {
+    var cat = normalizeCategory(pane ? pane.category : 'otro');
+    if (priv) return CATEGORY_LABELS[cat] || 'otro';
+    var ag = pane && pane.agent ? pane.agent : null;
+    var provider = ag && ag.provider ? String(ag.provider) : '';
+    if (!provider && pane && pane.provider) provider = String(pane.provider);
+    if (!provider && pane && pane.command) provider = String(pane.command);
+    if (provider && cat === 'agente' && /^\d+(\.\d+)+$/.test(provider)) provider = '';
+    if (!provider) provider = CATEGORY_LABELS[cat] || 'otro';
+    return provider;
+  }
+
+  function compactPanePhraseText(pane, priv) {
+    var text = panePhraseText(pane);
+    if (priv) return text;
+    var words = text.split(/\s+/).filter(function (w) { return w.length > 0; });
+    if (words.length > 6) return words.slice(0, 6).join(' ') + '…';
+    return text;
+  }
+
+  function compactPaneAge(pane) {
+    if (!pane) return '';
+    var sec = pane.state_since_s;
+    if (sec === null || sec === undefined || sec === '') sec = pane.changed_ago_s;
+    if (sec === null || sec === undefined || sec === '') sec = pane.phrase_age_s;
+    if (sec === null || sec === undefined || sec === '') return '';
+    var age = fmtAge(sec);
+    if (!age || age === '—') return '';
+    return 'hace ' + age;
+  }
+
+  function renderPaneCompact(pane, winIndex) {
+    var key = pane && pane.key ? String(pane.key) : '';
+    var priv = !!(pane && pane.private === true);
+    var light = normalizeLight(pane ? pane.light : 'gris');
+    var cat = normalizeCategory(pane ? pane.category : 'otro');
+    var row = el('div', 'pane pane-compact clickable pane-cat-' + cat + (priv ? ' is-private' : ''));
+    row.dataset.key = key;
+    row.dataset.private = priv ? '1' : '0';
+    row.dataset.category = cat;
+    if (flashKey && key === flashKey) row.classList.add('pane-flash');
+    row.setAttribute('role', 'button');
+    row.setAttribute('tabindex', '0');
+    row.appendChild(dot(light));
+    row.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, winIndex)));
+    row.appendChild(el('span', 'pane-compact-provider', compactPaneProvider(pane, priv)));
+    var phrase = el('span', 'pane-compact-phrase' + (priv ? ' private-text' : ''), compactPanePhraseText(pane, priv));
+    phrase.title = panePhraseText(pane);
+    row.appendChild(phrase);
+    appendPhraseWarn(row, pane, priv);
+    var age = compactPaneAge(pane);
+    if (age) row.appendChild(el('span', 'pane-compact-age', age));
+    return row;
+  }
+
   function renderPane(pane, winIndex) {
+    if (density === 'compacta') return renderPaneCompact(pane, winIndex);
     var key = pane && pane.key ? String(pane.key) : '';
     var priv = !!(pane && pane.private === true);
     var light = normalizeLight(pane ? pane.light : 'gris');
@@ -1158,8 +1430,7 @@
     return row;
   }
 
-  function renderWindow(win, panes, hostName, sessionName, allPanes, orderingAvailable) {
-    var fullPanes = Array.isArray(allPanes) ? allPanes : panes;
+  function createWindowCard(win, hostName, sessionName, fullPanes) {
     var light = normalizeLight(win ? win.light : 'gris');
     var activity = windowActivityColor(win, fullPanes);
     var needs = windowNeeds(win, fullPanes);
@@ -1174,7 +1445,20 @@
     card.dataset.muted = muted ? '1' : '0';
     card.dataset.label = windowLabelOnly(win);
     card.dataset.windowIndex = win && win.index !== undefined && win.index !== null ? String(win.index) : '';
+    return {
+      card: card, light: light, activity: activity, needs: needs,
+      review: review, muted: muted, muteKey: muteKey, label: label
+    };
+  }
 
+  function buildWindowHead(ctx, win, hostName, sessionName, orderingAvailable) {
+    var card = ctx.card;
+    var activity = ctx.activity;
+    var needs = ctx.needs;
+    var review = ctx.review;
+    var muted = ctx.muted;
+    var muteKey = ctx.muteKey;
+    var label = ctx.label;
     var head = el('div', 'window-head');
     if (orderingAvailable) {
       var handle = el('button', 'window-drag-handle', '⠿');
@@ -1275,6 +1559,123 @@
     actions.appendChild(btnMute);
     head.appendChild(actions);
     card.appendChild(head);
+    return head;
+  }
+
+  function compactSummaryLine(win) {
+    var summary = win && win.summary ? String(win.summary) : 'sin resumen todavía';
+    var parts = [summary, 'resumen de hace ' + fmtAge(win ? win.summary_age_s : null)];
+    var last = win && win.last_activity ? win.last_activity : null;
+    if (last) {
+      var lastCmd = last.command ? String(last.command) : '—';
+      var lastPhrase = last.phrase ? String(last.phrase) : 'sin frase todavía';
+      parts.push('Última actividad: ' + lastCmd + ' · hace ' + fmtAge(last.changed_ago_s) + ' · ' + lastPhrase);
+    }
+    var line = el('div', 'window-summary-line', parts.join(' · '));
+    line.title = parts.join(' · ');
+    return line;
+  }
+
+  function renderWindowCompact(win, panes, hostName, sessionName, fullPanes, orderingAvailable) {
+    var ctx = createWindowCard(win, hostName, sessionName, fullPanes);
+    var card = ctx.card;
+    var muted = ctx.muted;
+    buildWindowHead(ctx, win, hostName, sessionName, orderingAvailable);
+
+    var bodyWrap = el('div', 'window-body window-body-compact');
+    bodyWrap.hidden = muted;
+    var dots = windowDots(win, fullPanes);
+    if (dots.length) {
+      var dotsRow = el('div', 'window-dots');
+      dots.forEach(function (dotLight, idx) {
+        var pane = fullPanes[idx];
+        var d = dot(dotLight);
+        d.title = pane ? paneTmuxId(pane, win ? win.index : null) : '';
+        dotsRow.appendChild(d);
+      });
+      bodyWrap.appendChild(dotsRow);
+    }
+    bodyWrap.appendChild(compactSummaryLine(win));
+
+    var list = el('div', 'panes panes-compact');
+    var visiblePanes = [];
+    var quietPanes = [];
+    panes.forEach(function (pane) {
+      if (isQuietPane(pane)) quietPanes.push(pane);
+      else visiblePanes.push(pane);
+    });
+    visiblePanes.forEach(function (pane) {
+      list.appendChild(renderPaneCompact(pane, win ? win.index : null));
+    });
+    if (quietPanes.length) {
+      var quietKey = ctx.muteKey;
+      var expanded = !!quietExpanded[quietKey];
+      var quietLabel = (expanded ? '▾ ' : '▸ ') + quietPanes.length +
+        (quietPanes.length === 1 ? ' quieto' : ' quietos');
+      var toggle = el('button', 'quiet-toggle', quietLabel);
+      toggle.type = 'button';
+      toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      toggle.addEventListener('click', function (ev) {
+        if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+        quietExpanded[quietKey] = !quietExpanded[quietKey];
+        rerender();
+      });
+      list.appendChild(toggle);
+      if (expanded) {
+        quietPanes.forEach(function (pane) {
+          list.appendChild(renderPaneCompact(pane, win ? win.index : null));
+        });
+      }
+    }
+    bodyWrap.appendChild(list);
+    card.appendChild(bodyWrap);
+    return card;
+  }
+
+  function renderWindowMinima(win, panes, hostName, sessionName, fullPanes, orderingAvailable) {
+    var ctx = createWindowCard(win, hostName, sessionName, fullPanes);
+    var card = ctx.card;
+    var muted = ctx.muted;
+    buildWindowHead(ctx, win, hostName, sessionName, orderingAvailable);
+
+    var bodyWrap = el('div', 'window-body window-body-min');
+    bodyWrap.hidden = muted;
+    var dots = windowDots(win, fullPanes);
+    var meta = el('div', 'window-min-meta');
+    var dotsRow = el('div', 'window-dots window-dots-min');
+    dots.forEach(function (dotLight, idx) {
+      var pane = fullPanes[idx];
+      var key = pane && pane.key ? String(pane.key) : '';
+      var btn = el('button', 'pane min-pane-dot', '');
+      btn.type = 'button';
+      if (key) btn.dataset.key = key;
+      btn.setAttribute('role', 'button');
+      btn.setAttribute('tabindex', '0');
+      var id = pane ? paneTmuxId(pane, win ? win.index : null) : '';
+      btn.title = id ? id + ' · ' + LIGHT_LABELS[dotLight] : LIGHT_LABELS[dotLight];
+      btn.setAttribute('aria-label', 'Abrir pane ' + (id || '—'));
+      btn.appendChild(dot(dotLight));
+      dotsRow.appendChild(btn);
+    });
+    meta.appendChild(dotsRow);
+    meta.appendChild(renderLightSummary(dots));
+    bodyWrap.appendChild(meta);
+    card.appendChild(bodyWrap);
+    return card;
+  }
+
+  function renderWindow(win, panes, hostName, sessionName, allPanes, orderingAvailable) {
+    var fullPanes = Array.isArray(allPanes) ? allPanes : panes;
+    if (density === 'compacta') {
+      return renderWindowCompact(win, panes, hostName, sessionName, fullPanes, orderingAvailable);
+    }
+    if (density === 'minima') {
+      return renderWindowMinima(win, panes, hostName, sessionName, fullPanes, orderingAvailable);
+    }
+    var ctx = createWindowCard(win, hostName, sessionName, fullPanes);
+    var card = ctx.card;
+    var muted = ctx.muted;
+    buildWindowHead(ctx, win, hostName, sessionName, orderingAvailable);
 
     var bodyWrap = el('div', 'window-body');
     bodyWrap.hidden = muted;
@@ -3422,6 +3823,10 @@
     loadLiveFilters();
     loadLiveFiltersOpen();
     loadMainHiddenCats();
+    loadViewPrefs();
+    applyViewPrefs();
+    var viewControls = document.getElementById('view-controls');
+    if (viewControls) viewControls.addEventListener('click', onViewControlsClick);
     loadSideWidth();
     var resizer = document.getElementById('side-resizer');
     if (resizer) {
@@ -3433,6 +3838,7 @@
     window.addEventListener('resize', function () {
       applySideWidth();
       applySidePanel();
+      applyViewPrefs();
     });
     renderActivityLists([]);
     updateTitleAndFavicon(lastDoc);
