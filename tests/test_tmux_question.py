@@ -39,3 +39,10 @@ def test_statement_and_empty_are_not_questions():
 def test_custom_rules_extend_the_phrases():
     rules = QuestionRules.from_patterns(asks=[r"\bpodés confirmar\b"])
     assert classify("Hice el cambio. Podés confirmar el despliegue", rules) == STRONG
+
+
+def test_registry_rules_come_from_the_default_toml():
+    from hub.tmux.question import registry_rules
+    rules = registry_rules()
+    assert rules.asks and rules.options is not None
+    assert classify("Listo.\n\n¿Querés que lo publique?", rules) == STRONG

@@ -39,6 +39,7 @@ _AGENT_KEYS = frozenset(
     ("commands", "process_args", "needs_you", "working", "error", "verificado"))
 _GENERAL_KEYS = frozenset(("needs_you", "working"))
 _SHELL_KEYS = frozenset(("error",))
+_QUESTION_KEYS = frozenset(("asks", "options"))
 _CATEGORY_KEYS = frozenset((
     "flow_words", "system_monitors", "log_commands", "server_words",
     "server_commands", "package_runners", "editors", "ssh", "shells"))
@@ -78,6 +79,8 @@ class Patterns:
     general_working: tuple[re.Pattern[str], ...] = ()
     shell_error: tuple[re.Pattern[str], ...] = ()
     categories: Categories = Categories()
+    question_asks: tuple[str, ...] = ()     # raw regex sources (hub.tmux.question)
+    question_options: tuple[str, ...] = ()
     user_path: str = ""
 
     @property
@@ -203,6 +206,7 @@ def _merge_user(default_raw: dict, user_raw: dict, path: str) -> dict:
     merged.setdefault("agents", {})
     merged.setdefault("shell", {"error": []})
     merged.setdefault("categories", {})
+    merged.setdefault("question", {"asks": [], "options": []})
     for key, value in user_raw.items():
         if key == "version":
             continue
@@ -228,6 +232,11 @@ def _merge_user(default_raw: dict, user_raw: dict, path: str) -> dict:
                 raise ValueError("shell: se esperaba una tabla")
             _merge_section(merged["shell"], value, _SHELL_KEYS,
                            f"{path}: shell")
+        elif key == "question":
+            if not isinstance(value, dict):
+                raise ValueError("question: se esperaba una tabla")
+            _merge_section(merged["question"], value, _QUESTION_KEYS,
+                           f"{path}: question")
         elif key == "categories":
             if not isinstance(value, dict):
                 raise ValueError("categories: se esperaba una tabla")
@@ -288,8 +297,14 @@ def _build_patterns(raw: dict) -> Patterns:
         ssh=words("ssh"),
         shells=tuple(item.lower() for item in words("shells")),
     )
+    question = raw.get("question") or {}
+    asks = [str(item) for item in question.get("asks", []) if str(item)]
+    options = [str(item) for item in question.get("options", []) if str(item)]
+    _compile_list(asks + options, "question")      # validate only
     return Patterns(
         agents=agents,
+        question_asks=tuple(asks),
+        question_options=tuple(options),
         general_needs_you=_compile_list(
             general.get("needs_you", []), "general.needs_you"),
         general_working=_compile_list(

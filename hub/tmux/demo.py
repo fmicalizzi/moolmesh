@@ -21,7 +21,7 @@ done
 """
 
 ASK_SCRIPT = r"""#!/usr/bin/env bash
-printf 'Do you want to proceed?\n'
+printf 'Do you want to proceed? (y/n)\n'
 printf '❯ 1. Yes\n'
 printf '  2. No\n'
 exec sleep 86400
@@ -136,37 +136,38 @@ def create_demo(runner=subprocess.run, which=None) -> Path:
     script_dir = _new_script_dir()
     scripts = write_scripts(script_dir)
     monitor = monitor_command(which)
-    commands = [
-        ["tmux", "new-session", "-d", "-s", DEMO_SESSION, "-n", "agentes",
-         "-c", str(script_dir)],
-        ["tmux", "split-window", "-t", f"{DEMO_SESSION}:agentes",
-         "-c", str(script_dir)],
-        ["tmux", "split-window", "-t", f"{DEMO_SESSION}:agentes",
-         "-c", str(script_dir)],
-        ["tmux", "new-window", "-t", DEMO_SESSION, "-n", "build",
-         "-c", str(script_dir)],
-        ["tmux", "split-window", "-t", f"{DEMO_SESSION}:build",
-         "-c", str(script_dir)],
-        ["tmux", "new-window", "-t", DEMO_SESSION, "-n", "sistema",
-         "-c", str(script_dir)],
-        ["tmux", "split-window", "-t", f"{DEMO_SESSION}:sistema",
-         "-c", str(script_dir)],
+    d = str(script_dir)
+    # (tmux command, fallback target, what to start in the new pane or None).
+    # ``-P -F #{pane_id}`` prints the new pane's id, so the targets do not
+    # depend on the user's base-index / pane-base-index settings.
+    plan = [
+        (["new-session", "-d", "-s", DEMO_SESSION, "-n", "agentes", "-c", d],
+         f"{DEMO_SESSION}:agentes.0", scripts["fake-agent-work.sh"]),
+        (["split-window", "-t", f"{DEMO_SESSION}:agentes", "-c", d],
+         f"{DEMO_SESSION}:agentes.1", scripts["fake-agent-ask.sh"]),
+        (["split-window", "-t", f"{DEMO_SESSION}:agentes", "-c", d],
+         f"{DEMO_SESSION}:agentes.2", scripts["fake-agent-done.sh"]),
+        (["new-window", "-t", DEMO_SESSION, "-n", "build", "-c", d],
+         f"{DEMO_SESSION}:build.0", scripts["fake-build.sh"]),
+        (["split-window", "-t", f"{DEMO_SESSION}:build", "-c", d],
+         f"{DEMO_SESSION}:build.1", None),
+        (["new-window", "-t", DEMO_SESSION, "-n", "sistema", "-c", d],
+         f"{DEMO_SESSION}:sistema.0", monitor),
+        (["split-window", "-t", f"{DEMO_SESSION}:sistema", "-c", d],
+         f"{DEMO_SESSION}:sistema.1", scripts["fake-serve.sh"]),
     ]
-    sends = [
-        (f"{DEMO_SESSION}:agentes.0", scripts["fake-agent-work.sh"]),
-        (f"{DEMO_SESSION}:agentes.1", scripts["fake-agent-ask.sh"]),
-        (f"{DEMO_SESSION}:agentes.2", scripts["fake-agent-done.sh"]),
-        (f"{DEMO_SESSION}:build.0", scripts["fake-build.sh"]),
-        (f"{DEMO_SESSION}:sistema.0", monitor),
-        (f"{DEMO_SESSION}:sistema.1", scripts["fake-serve.sh"]),
-    ]
-    for command in commands:
+    sends = []
+    for args, fallback, value in plan:
+        command = ["tmux", *args, "-P", "-F", "#{pane_id}"]
         result = _run_tmux(runner, command)
         if result.returncode != 0:
             _kill_quietly(runner)
             raise DemoError(
                 "no se pudo crear la demo: tmux "
                 f"{' '.join(command[1:4])} falló")
+        if value is not None:
+            target = (getattr(result, "stdout", "") or "").strip() or fallback
+            sends.append((target, value))
     for target, value in sends:
         result = _run_tmux(
             runner, ["tmux", "send-keys", "-t", target,

@@ -604,9 +604,10 @@ class TmuxService:
                 or now - self._questions_at >= EVENT_TIMES_TTL
                 or set(session_ids) != self._question_sessions):
             turns = last_agent_turns(session_ids, _events_db_path())
+            rules = question_mod.registry_rules()
             self._session_questions = {
                 sid: when for sid, (when, text) in turns.items()
-                if question_mod.classify(text) is not None}
+                if question_mod.classify(text, rules) is not None}
             self._questions_at = now
             self._question_sessions = set(session_ids)
         self._questions = {}

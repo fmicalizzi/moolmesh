@@ -46,31 +46,31 @@ verificado = true
 [agents.codex]
 commands = ["codex"]
 process_args = ["/codex", "@openai/codex", "codex-cli"]
-needs_you = ['(?i)allow', '(?i)do you want to', '(?i)would you like to']
-working = ['(?i)esc (to )?interrupt', '(?i)\bworking\b']
+needs_you = ['(?i)\ballow (once|always|for this session)\b', '(?i)do you want to', '(?i)would you like to run']
+working = ['(?i)esc (to )?interrupt']
 error = []
 verificado = false
 
 [agents.gemini]
 commands = ["gemini"]
 process_args = ["gemini-cli", "@google/gemini-cli"]
-needs_you = ['(?i)allow', '(?i)do you want to', '(?i)permission required']
-working = ['(?i)esc (to )?interrupt', '(?i)\bthinking\b']
+needs_you = ['(?i)\ballow (once|always|for this session)\b', '(?i)do you want to', '(?i)permission required']
+working = ['(?i)esc (to )?(interrupt|cancel)']
 error = []
 verificado = false
 
 [agents.qwen]
 commands = ["qwen"]
 process_args = ["qwen-cli", "@qwen/qwen-code", "/qwen"]
-needs_you = ['(?i)allow', '(?i)do you want to', '(?i)permission required']
-working = ['(?i)esc (to )?interrupt']
+needs_you = ['(?i)\ballow (once|always|for this session)\b', '(?i)do you want to', '(?i)permission required']
+working = ['(?i)esc (to )?(interrupt|cancel)']
 error = []
 verificado = false
 
 [agents.pi]
 commands = ["pi"]
 process_args = ["@mariozechner/pi-coding-agent", "pi-coding-agent"]
-needs_you = ['(?i)allow', '(?i)do you want to', '(?i)permission required']
+needs_you = ['(?i)\ballow (once|always|for this session)\b', '(?i)do you want to', '(?i)permission required']
 working = ['(?i)esc (to )?interrupt']
 error = []
 verificado = false
@@ -78,7 +78,7 @@ verificado = false
 [agents.cursor-agent]
 commands = ["cursor-agent", "cursor"]
 process_args = ["cursor-agent"]
-needs_you = ['(?i)allow', '(?i)do you want to', '(?i)permission required']
+needs_you = ['(?i)\ballow (once|always|for this session)\b', '(?i)do you want to', '(?i)permission required']
 working = ['(?i)esc (to )?interrupt']
 error = []
 verificado = false
@@ -86,10 +86,23 @@ verificado = false
 [agents.agy]
 commands = ["agy", "antigravity"]
 process_args = ["/agy", "antigravity"]
-needs_you = ['(?i)allow', '(?i)do you want to', '(?i)permission required']
+needs_you = ['(?i)\ballow (once|always|for this session)\b', '(?i)do you want to', '(?i)permission required']
 working = ['(?i)esc (to )?interrupt']
 error = []
 verificado = false
+
+# An agent whose last message ends with a question for the user turns red
+# ("te necesita: te hizo una pregunta"); see hub/tmux/question.py.  Only the
+# last paragraph is looked at, so a rhetorical question mid-text does not
+# count.  asks: phrases that ask for a decision; options: one numbered option
+# line (two or more of them plus a question make it a question).
+[question]
+asks = [
+    '¿\s*(autorizo|autoriz[aá]s|quer[eé]s que|quieres que|prefer[ií]s|prefieres|sigo|seguimos|contin[uú]o|avanzo|lo hago|procedo|confirm[aá]s|apruebo|cu[aá]l (prefer|eleg)|qu[eé] opci[oó]n)',
+    '\b(eleg[ií]|elige|decime|dime) (cu[aá]l|qu[eé]|si)\b',
+    '\b(should i|shall i|do you want me to|would you like me to|want me to|which (option|one) (do|would) you|can i proceed|may i proceed|ok to proceed|let me know (which|if you want))\b',
+]
+options = ['^\s*(\(?[1-9][.)]|[a-d][.)]|[-*•]\s*\(?[1-9][.)])\s+\S']
 
 [shell]
 error = [

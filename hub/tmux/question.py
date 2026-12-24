@@ -110,3 +110,21 @@ def classify(text: str, rules: QuestionRules | None = None) -> str | None:
     if tail.rstrip().rstrip("*_`)\"'»”").rstrip().endswith("?"):
         return WEAK
     return None
+
+
+_registry_cache: tuple[object, QuestionRules] | None = None
+
+
+def registry_rules() -> QuestionRules:
+    """Rules from the tmux patterns registry (``[question]``), cached per
+    loaded registry; the built-in defaults if the registry has none."""
+    global _registry_cache
+    from hub.tmux.patterns import load_patterns
+    patterns = load_patterns()
+    if _registry_cache is not None and _registry_cache[0] is patterns:
+        return _registry_cache[1]
+    asks = list(getattr(patterns, "question_asks", ()) or ()) or None
+    options = (list(getattr(patterns, "question_options", ()) or ()) or [None])[0]
+    rules = QuestionRules.from_patterns(asks, options)
+    _registry_cache = (patterns, rules)
+    return rules
