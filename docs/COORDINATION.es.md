@@ -6,7 +6,7 @@ para la capa de coordinación: tableros Projects v2 completos (vinculados a
 repos y por dueño), referencias extraídas del texto de issues/PRs e historial
 de estados de GitHub (timeline REST, eventos de estado de Projects por GraphQL
 y diffs de poll de campos de opción). Los cambios de esquema son las
-**migraciones 9, 10, 11, 12 y 13 de github.db**, todas aditivas. La 9 agrega
+**migraciones 9, 10, 11, 12, 13 y 14 de github.db**, todas aditivas. La 9 agrega
 una columna nueva nullable (`project_id` en `github_project_items`) y cinco
 tablas nuevas; la 10 agrega la tabla de marca de jerarquía por elemento
 (`github_issue_hierarchy_sync`) y una columna `status` en
@@ -20,8 +20,9 @@ procedencia `timeline`/`graphql`/`diff`; las filas existentes quedan en
 `timeline`/vacío) y `status_fetched_at` en `github_issue_event_sync` (marca del
 historial de estados por GraphQL); la 13 agrega `read_failures`,
 `last_read_error`, `last_failure_at` y `last_read_ok_at` en `github_projects`
-(estado de fallos de lectura del tablero). No se borra ni renombra ninguna
-columna existente, no se reescribe ninguna fila, y los lectores previos
+(estado de fallos de lectura del tablero); la 14 agrega `project_updated_at` en
+`github_projects` (último `ProjectV2.updatedAt` visto en una lectura completa
+de tarjetas). No se borra ni renombra ninguna columna existente, no se reescribe ninguna fila, y los lectores previos
 (dashboard, MCP, `mool snapshot export`) conservan su forma exacta y sus bytes.
 
 Todo es **observación de solo lectura**: MoolMesh llama a GitHub sólo con GET y
@@ -33,6 +34,8 @@ consultas GraphQL, nunca escribe en GitHub.
 # ~/.moolmesh/config.toml
 [github]
 reference_patterns = ["TKT#\\d+", "ACME-\\d+"]
+project_interval_seconds = 60          # cadencia del poll de Projects (60 por defecto)
+project_full_refresh_minutes = 30      # lectura completa de seguridad (30 por defecto; 0 la desactiva)
 ```
 
 `[github] reference_patterns` es una lista de expresiones regulares de Python
@@ -41,6 +44,14 @@ extraen de issues y PRs. Nada está hardcodeado: si la clave falta o está
 vacía, no se generan referencias `external`. Las regex inválidas se ignoran con
 un aviso en el log (`reference_patterns: patrón inválido …`). La clave se
 escribe sólo si tiene contenido; un config sin ella no cambia al guardarse.
+
+`[github] project_interval_seconds` fija la cadencia del poll de Projects en
+segundos (`60` por defecto, igual que antes; valores `<= 0` o no numéricos
+vuelven a 60). `[github] project_full_refresh_minutes` fija cada cuántos
+minutos se hace una lectura completa de seguridad de las tarjetas (`30` por
+defecto; `0` desactiva la lectura completa periódica y confía sólo en el
+chequeo de `updatedAt`). Ambas son opcionales y `save_config` las escribe sólo
+si difieren de su valor por defecto.
 
 ## 1. Tableros Projects v2 completos
 
@@ -75,45 +86,92 @@ escribe sólo si tiene contenido; un config sin ella no cambia al guardarse.
   incluso tableros sin vínculo a ningún repo. Los dos dueños se consultan en una
   sola query con `allow_partial` (el tipo que no corresponde viene nulo); una
   página fallida o un cursor faltante/repetido devuelve `None` para no podar
-  nada. El harvester los descubre por cada dueño de repo una vez por ciclo de
-  poll (TTL 60 s) y adjunta un proyecto de dueño sin vínculo a su repo hogar
-  (el primer repo que lo consulta; si está vinculado a varios, el `repo_id`
-  vinculado menor), consultando sus tarjetas una sola vez en vez de una por
-  repo.
+  nada. El harvester los descubre por cada dueño de repo cada 10 min
+  (`OWNER_PROJECTS_TTL` = 600 s; una lista fallida se reintenta a los 60 s) y
+  adjunta un proyecto de dueño sin vínculo a su repo hogar (el primer repo que
+  lo consulta; si está vinculado a varios, el `repo_id` vinculado menor),
+  consultando sus tarjetas una sola vez en vez de una por repo.
+- **Un tablero, una lectura de tarjetas por ciclo.** Primero se descubre para
+  todos los repos; los proyectos del ciclo se deduplican por `project_id`, así
+  un tablero vinculado a varios repos se pagina una vez (`get_project_items`) y
+  sus tarjetas se guardan en la copia de cada repo vinculado (se asocian a cada
+  repo de `github_projects`). Sólo la copia hogar (el `repo_id` vinculado menor)
+  emite los eventos `diff` de campos de opción; las otras copias nunca los
+  duplican.
+- **Saltar tableros sin cambios (`updatedAt`).** Antes de paginar `items`, el
+  harvester hace una consulta barata en lote por token con
+  `nodes(ids: [...]) { ... on ProjectV2 { id updatedAt } }` (hasta 100 ids por
+  consulta; `GitHubClient.get_projects_updated_at`), medida en **1 punto** para
+  los 22 tableros (`nodeCount: 22`). Si el `updatedAt` del tablero coincide con
+  el `project_updated_at` guardado por su última lectura completa (migración
+  14), no se leen sus tarjetas; un id faltante, un chequeo en lote fallido, un
+  tablero con fallos de lectura, uno con una copia de repo recién vinculada o
+  uno sin línea base fuerzan lectura completa. `ProjectV2.updatedAt` se
+  verificó de solo lectura contra GitHub para los 22 tableros de la copia local
+  de la base: los 16 tableros con historial `status_changed` conocido
+  tenían `updatedAt` igual o posterior a su último `status_changed` (11
+  posteriores, 5 un segundo antes — redondeo de 1 s; ninguno anterior), así que
+  mover una tarjeta de columna (editar el campo `Status`) avanza `updatedAt`;
+  los otros 6 tableros también tenían `updatedAt` reciente. Las ediciones de
+  otros campos no están en ese historial; la lectura completa de seguridad
+  cada 30 minutos cubre cualquiera que no haya avanzado `updatedAt`.
+- **Lectura completa periódica de seguridad.** Independiente de `updatedAt`,
+  cada tablero se lee completo cada `[github] project_full_refresh_minutes`
+  (30 minutos por defecto; se mide con `last_read_ok_at`; `0` la desactiva), así
+  una señal que GitHub no avance (o una edición de campo no vista) se recupera
+  dentro de esa ventana. Una lectura completa fallida o incompleta conserva
+  igual las tarjetas anteriores y cuenta el fallo como antes.
 - El repo del contenido de cada tarjeta (`Issue.repository.nameWithOwner` /
   `PullRequest.repository.nameWithOwner`) se lee como `content_repo` y se
   guarda en `github_project_items`; las tarjetas con contenido de otro repo
   conservan su identidad en vez de atribuirse al repo del tablero.
 - **Cuota GraphQL y lecturas fallidas del tablero.** El poll de Projects es el
-  mayor consumidor del presupuesto GraphQL de 5.000 puntos/hora: con muchos
-  repos registrados, una consulta `projectsV2` por repo por ciclo más las
-  lecturas de tarjetas (2 puntos por página de hasta 100 tarjetas; un tablero
-  con más de 100 pagina y un proyecto vinculado a varios repos se lee una vez
-  por repo vinculado) cada minuto agotaba el presupuesto cerca del final de
-  cada hora. La lista de proyectos vinculados a cada repo se cachea ahora 10
-  minutos por repo (`REPO_PROJECTS_TTL`; una lista fallida se reintenta en el
-  ciclo siguiente) mientras las tarjetas de cada tablero se siguen leyendo
-  cada 60 s — el caché elimina la consulta de lista por repo mientras las
-  páginas de tarjetas siguen siendo el costo principal, y si el presupuesto
-  se supera igual, la guarda espera el reinicio y lo informa.
-  `GitHubClient.graphql` detecta errores GraphQL
-  `RATE_LIMIT` y la cabecera `remaining: 0` por token, recuerda la hora de
-  reinicio (`graphql_blocked_seconds`, `graphql_remaining`,
-  `graphql_last_error`, nunca se loguea el token), devuelve `None` sin hacer
-  más pedidos hasta el reinicio y registra la causa una vez; el loop de
-  Projects espera el reinicio en vez de reintentar cada tablero cada minuto.
-  Cada lectura fallida o incompleta suma `read_failures`, guarda el motivo y
-  la hora (`last_read_error`, `last_failure_at`) en las filas de
-  `github_projects` del proyecto y conserva las tarjetas anteriores; una
-  lectura completa reinicia el contador y registra `last_read_ok_at`.
-  `activity.v1` lo exporta como `freshness.boards` más una nota, sin tocar
-  `freshness.complete`.
+  mayor consumidor del presupuesto GraphQL de 5.000 puntos/hora. Con el diseño
+  anterior (listas por repo cacheadas 10 min, tarjetas de cada tablero leídas
+  cada 60 s, un tablero vinculado a varios repos leído una vez por repo
+  vinculado) el escenario de W2 de 50 repos y 22 tableros costaba **7.200
+  puntos/hora** con ciclo de 60 s (3.000 de listas por repo + 300 de listas por
+  dueño + 6.600 de 55 páginas de tarjetas × 2 puntos); con la cadencia real de
+  ~17 barridos/hora eran **~2.300–2.700 puntos/hora**, igual una porción grande
+  del token compartido con `:5200`. Las listas de proyectos vinculados a cada
+  repo se cachean 10 min por repo (`REPO_PROJECTS_TTL`; una lista fallida se
+  reintenta en el ciclo siguiente), las de dueño 10 min (`OWNER_PROJECTS_TTL`,
+  fallos 60 s), cada tablero se lee una vez por ciclo en vez de una por repo
+  vinculado, los tableros sin cambios se saltan con el chequeo de `updatedAt`
+  de 1 punto, y se fuerza una lectura completa cada 30 min. Costos medidos de
+  solo lectura con `rateLimit(dryRun: true)`: `repository.projectsV2` **1**,
+  `organization/user.projectsV2` **1**, `nodes(ids: [22]) { updatedAt }` **1**
+  (`nodeCount: 22`), una página de `items` **2** (`nodeCount: 10.600`),
+  historial de estados **1**.
+  **Costo después** en el mismo escenario de 50 repos / 22 tableros con el
+  ciclo por defecto de 60 s (~60 ciclos/hora): listas por repo 50 × 6 =
+  300/h; listas por dueño 5 × 6 = 30/h; chequeo de `updatedAt` 1 × 60 = 60/h;
+  lectura completa periódica 2/h × 48 páginas únicas de tarjetas × 2 = 192/h
+  (o 220/h con las 55 páginas de W2) → **~582–610 puntos/hora**, debajo de 800
+  con margen para tableros cambiados (el primer ciclo tras actualizar/desplegar
+  lee cada tablero una vez: 48 páginas ≈ 96 puntos). Un tablero cambiado suma
+  sólo sus propias páginas cuando se mueve su `updatedAt`; con
+  `project_interval_seconds = 900` (cadencia de 15 minutos) el mismo escenario
+  cuesta ~**444 puntos/hora** (200 listas por repo + 20 listas por dueño + 4
+  `updatedAt` + 220 de lectura completa).
+  `GitHubClient.graphql` detecta errores GraphQL `RATE_LIMIT` y la cabecera
+  `remaining: 0` por token, recuerda la hora de reinicio
+  (`graphql_blocked_seconds`, `graphql_remaining`, `graphql_last_error`, nunca
+  se loguea el token), devuelve `None` sin hacer más pedidos hasta el reinicio
+  y registra la causa una vez; el loop de Projects espera el reinicio en vez de
+  reintentar cada tablero cada minuto y respeta
+  `[github] project_interval_seconds`. Cada lectura fallida o incompleta suma
+  `read_failures`, guarda el motivo y la hora (`last_read_error`,
+  `last_failure_at`) en las filas de `github_projects` del proyecto y conserva
+  las tarjetas anteriores; una lectura completa reinicia el contador y registra
+  `last_read_ok_at` y `project_updated_at`. `activity.v1` lo exporta como
+  `freshness.boards` más una nota, sin tocar `freshness.complete`.
 
 ### Tablas
 
 | Tabla | Columnas | Notas |
 |---|---|---|
-| `github_projects` | `repo_id`, `project_id`, `owner`, `number`, `title`, `synced_at`, **`read_failures` INTEGER NOT NULL DEFAULT 0**, **`last_read_error` TEXT NOT NULL DEFAULT ''**, **`last_failure_at` TEXT**, **`last_read_ok_at` TEXT**; PK `(repo_id, project_id)` | Proyectos vinculados a cada repo más los proyectos por dueño adjuntos a su repo hogar. `GitStore.find_project_by_owner_number(owner, number)` busca por dueño (organización o usuario, sin distinguir mayúsculas) y número; `list_projects(repo_id)` lista los proyectos de un repo; `get_project_home(project_id)` devuelve el `repo_id` vinculado menor; `record_project_read_failure`/`record_project_read_success`, `get_project_read_state` y `list_failed_projects` manejan el estado de fallos de lectura de la migración 13. `upsert_projects` conserva ese estado. |
+| `github_projects` | `repo_id`, `project_id`, `owner`, `number`, `title`, `synced_at`, **`read_failures` INTEGER NOT NULL DEFAULT 0**, **`last_read_error` TEXT NOT NULL DEFAULT ''**, **`last_failure_at` TEXT**, **`last_read_ok_at` TEXT**, **`project_updated_at` TEXT**; PK `(repo_id, project_id)` | Proyectos vinculados a cada repo más los proyectos por dueño adjuntos a su repo hogar. `GitStore.find_project_by_owner_number(owner, number)` busca por dueño (organización o usuario, sin distinguir mayúsculas) y número; `list_projects(repo_id)` lista los proyectos de un repo; `get_project_home(project_id)` devuelve el `repo_id` vinculado menor; `get_project_links(project_id)` devuelve cada copia de repo vinculada con su estado de fallo/lectura; `record_project_read_failure`/`record_project_read_success`, `get_project_read_state` y `list_failed_projects` manejan el estado de fallos de lectura de la migración 13 (`record_project_read_success` además guarda `project_updated_at`, migración 14); `has_project_items`/`copy_project_items` copian tarjetas entre repos vinculados cuando un tablero saltado gana una copia. `upsert_projects` conserva ese estado. |
 | `github_project_items` | columnas viejas + **`project_id` TEXT NULL** + **`content_repo` TEXT NOT NULL DEFAULT ''** | La lectura del tablero existente (`get_project_board`, `/api/github/board`) no cambia: mismas claves, mismo agrupado por `status`. `project_id` es `NULL` en las filas anteriores a la migración 9; esas filas viejas se podan sólo tras una lectura completa y correcta de todos los proyectos del repo. `content_repo` es el `owner/repo` del contenido de la tarjeta (`''` en borradores y filas anteriores a la migración 12). |
 | `github_project_item_fields` | `repo_id`, `item_id`, `project_id`, `field_name`, `field_type`, `value`, `date_value`, `number_value`, `detail_json`; PK `(repo_id, item_id, field_name)` | Una fila por campo de cada tarjeta. `field_type` es `single_select`, `iteration`, `date`, `number` o `text`. Los campos de fecha llenan `date_value` (fecha ISO) y `value`; los numéricos llenan `number_value` y `value`; los detalles de iteración (`iteration_id`, `start_date`, `duration`) van en `detail_json`. Se borran con su tarjeta (`ON DELETE CASCADE`). |
 

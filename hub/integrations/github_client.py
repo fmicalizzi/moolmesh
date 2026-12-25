@@ -759,6 +759,46 @@ class GitHubClient:
             after = cursor
         return nodes_all
 
+    PROJECT_UPDATED_AT_CHUNK = 100
+
+    def get_projects_updated_at(self, project_ids: list[str], owner: str | None = None
+                                ) -> dict[str, str] | None:
+        """Batched ``ProjectV2.updatedAt`` of several boards (cheap check).
+
+        One GraphQL query per 100 ids with ``nodes(ids:)`` so all boards of an
+        owner share a single point instead of paginating every card page.
+        Returns ``{project_id: updatedAt}``; an id missing from the answer is
+        absent from the dict (the caller reads that board in full). ``None``
+        when a response is unusable, so the caller falls back to a full read.
+        """
+        ids = [str(pid) for pid in project_ids if str(pid or "").strip()]
+        if not ids:
+            return {}
+        out: dict[str, str] = {}
+        step = self.PROJECT_UPDATED_AT_CHUNK
+        for start in range(0, len(ids), step):
+            chunk = ids[start:start + step]
+            query = """
+            query($ids: [ID!]!) {
+              nodes(ids: $ids) {
+                ... on ProjectV2 { id updatedAt }
+              }
+            }"""
+            data = self.graphql(query, {"ids": chunk}, owner=owner)
+            if not isinstance(data, dict) or not isinstance(
+                    data.get("nodes"), list):
+                return None
+            for node in data.get("nodes") or []:
+                if not isinstance(node, dict):
+                    continue
+                pid = node.get("id")
+                if not pid:
+                    continue
+                updated = node.get("updatedAt")
+                if updated:
+                    out[str(pid)] = str(updated)
+        return out
+
     def get_project_by_owner_number(self, owner: str,
                                     number: int) -> dict | None:
         """Find a Project v2 by its owner (organization OR user) and number.

@@ -5,8 +5,8 @@ Contract version: **1.1** (`COORDINATION_CONTRACT_VERSION` in
 for the coordination layer: complete Projects v2 boards (repo-linked and
 owner-level), references extracted from issue/PR text and GitHub status
 history (REST timeline, GraphQL Project status events and option-field poll
-diffs). The schema changes are **github.db migrations 9, 10, 11, 12 and 13**,
-all additive. Migration 9 adds one nullable column (`project_id` on
+diffs). The schema changes are **github.db migrations 9, 10, 11, 12, 13 and
+14**, all additive. Migration 9 adds one nullable column (`project_id` on
 `github_project_items`) and five new tables; migration 10 adds the per-element
 hierarchy marker table (`github_issue_hierarchy_sync`) and a `status` column
 on `github_issue_event_sync` (existing rows keep `synced`); migration 11 adds
@@ -19,8 +19,10 @@ project and provenance `timeline`/`graphql`/`diff`; existing rows default to
 `timeline`/empty) and `status_fetched_at` to `github_issue_event_sync` (the
 GraphQL status-history marker); migration 13 adds `read_failures`,
 `last_read_error`, `last_failure_at` and `last_read_ok_at` to
-`github_projects` (board read-failure state). No existing column is dropped or
-renamed, no existing row is rewritten, and the readers that existed before
+`github_projects` (board read-failure state); migration 14 adds
+`project_updated_at` to `github_projects` (last board `ProjectV2.updatedAt`
+seen on a full card read). No existing column is dropped or renamed, no
+existing row is rewritten, and the readers that existed before
 them (dashboard, MCP, `mool snapshot export`) keep their exact shape and bytes.
 
 Everything is **read-only observation**: MoolMesh calls GitHub only with GET
@@ -32,6 +34,8 @@ and GraphQL queries, never writes to GitHub.
 # ~/.moolmesh/config.toml
 [github]
 reference_patterns = ["TKT#\\d+", "ACME-\\d+"]
+project_interval_seconds = 60          # Projects poll cadence (default 60)
+project_full_refresh_minutes = 30      # safety full card read (default 30; 0 disables)
 ```
 
 `[github] reference_patterns` is a list of Python regular expressions for
@@ -40,6 +44,13 @@ extracted from issues and PRs. Nothing is hardcoded: with the key absent or
 empty, no `external` references are produced. Invalid regexes are ignored with
 a warning in the log (`reference_patterns: patrón inválido …`). The key is
 written only when non-empty; a config without it does not change on save.
+
+`[github] project_interval_seconds` sets the Projects poll cadence in seconds
+(default `60`, the same as before; values `<= 0` or non-numeric fall back to
+60). `[github] project_full_refresh_minutes` sets the safety full card read
+interval in minutes (default `30`; `0` disables the periodic full read and
+relies only on the `updatedAt` check). Both keys are optional and are written
+by `save_config` only when they differ from their default.
 
 ## 1. Complete Projects v2 boards
 
@@ -74,42 +85,89 @@ written only when non-empty; a config without it does not change on save.
   including boards not linked to any repository. Both holders are asked in
   one query with `allow_partial` (the wrong owner type resolves to null); a
   failed page or a missing/repeated cursor returns `None` so nothing is
-  pruned. The harvester discovers them for every repo owner once per poll
-  cycle (60 s TTL) and attaches an unlinked owner project to its home repo
-  (the first repo that polls it; a project linked to several repos uses its
-  lowest linked `repo_id`), polling its cards once instead of once per repo.
+  pruned. The harvester discovers them for every repo owner once per 10 min
+  (`OWNER_PROJECTS_TTL` = 600 s; a failed list retries after 60 s) and
+  attaches an unlinked owner project to its home repo (the first repo that
+  polls it; a project linked to several repos uses its lowest linked
+  `repo_id`), polling its cards once instead of once per repo.
+- **One board, one card read per cycle.** Discovery for every repo runs
+  first; the projects of the cycle are deduplicated by `project_id`, so a
+  board linked to several repos is paginated once (`get_project_items`) and
+  its cards are stored under every linked repo copy (they are associated to
+  each repo linked in `github_projects`). Only the home copy (lowest linked
+  `repo_id`) emits the option-field diff events; the other copies never
+  duplicate them.
+- **Skip unchanged boards (`updatedAt`).** Before paginating any `items`, the
+  harvester runs one cheap batched query per token with
+  `nodes(ids: [...]) { ... on ProjectV2 { id updatedAt } }` (up to 100 ids per
+  query; `GitHubClient.get_projects_updated_at`), measured at **1 point** for
+  all 22 boards (`nodeCount: 22`). If the board's `updatedAt` equals the
+  `project_updated_at` stored by its last complete card read (migration 14),
+  its cards are not read; a missing id, a failed batched check, a board with
+  read failures, a board with a newly linked repo copy, or a board without
+  baseline forces a full read. `ProjectV2.updatedAt` was verified read-only
+  against GitHub for the 22 boards of the local database copy: the 16 boards
+  with known `status_changed` history all had `updatedAt` at or after their
+  last `status_changed` (11 later, 5 one second before — 1 s timestamp
+  rounding; none older), so moving a card between columns (a `Status` field
+  edit) advances `updatedAt`; the other 6 boards also had fresh `updatedAt`
+  values. Edits of other fields are not present in that history; the 30-minute
+  safety full read covers any of them that did not advance `updatedAt`.
+- **Periodic safety full read.** Independently of `updatedAt`, every board is
+  read in full every `[github] project_full_refresh_minutes` (default 30
+  minutes; tracked by `last_read_ok_at`; `0` disables it), so a signal that
+  GitHub did not advance (or a missed field edit) is caught within that
+  window. A failed or incomplete full read still keeps the previous cards and
+  counts the failure as before.
 - Each card's content repository (`Issue.repository.nameWithOwner` /
   `PullRequest.repository.nameWithOwner`) is read as `content_repo` and stored
   on `github_project_items`; cards from cross-repo content keep their content
   identity instead of being attributed to the board's repo.
 - **GraphQL quota and failed board reads.** Projects polling is the largest
-  consumer of GitHub's 5,000-point/hour GraphQL budget: with many registered
-  repos, one `projectsV2` repo query per repo per cycle plus the card reads
-  (2 points per page of up to 100 cards; a board with more than 100 cards
-  paginates and a project linked to several repos is read once per linked
-  repo) every minute exceeded the budget near the end of every hour.
-  Repo-linked project lists are now cached per repo for 10 minutes
-  (`REPO_PROJECTS_TTL`; a failed list is retried on the next cycle) while the
-  cards of every board are still read every 60 s — the cache removes the
-  per-repo list query while card pages remain the main cost, and if the budget
-  is still exceeded the guard waits for the reset and reports it.
-  `GitHubClient.graphql`
-  detects GraphQL `RATE_LIMIT` errors and a `remaining: 0` header per token,
-  remembers the reset time (`graphql_blocked_seconds`, `graphql_remaining`,
-  `graphql_last_error`, no token ever logged), returns `None` without making
-  more requests until the reset, and logs the cause once; the projects loop
-  waits for the reset instead of retrying every board every minute. Every
-  failed or incomplete board read increments `read_failures`, stores the
-  reason and time (`last_read_error`, `last_failure_at`) on the project's
-  `github_projects` rows and keeps the previous cards; a complete read resets
-  the counter and records `last_read_ok_at`. `activity.v1` exports this as
+  consumer of GitHub's 5,000-point/hour GraphQL budget. With the previous
+  design (per-repo lists cached 10 min, every board's cards read every 60 s,
+  a board linked to several repos read once per linked repo) the W2 scenario
+  of 50 repos and 22 boards cost **7,200 points/hour** at a 60 s cycle
+  (3,000 repo lists + 300 owner lists + 6,600 for 55 card pages × 2 points);
+  at the measured ~17 sweeps/hour cadence that was **~2,300–2,700
+  points/hour**, still a large share of the token shared with `:5200`.
+  Repo-linked project lists are cached per repo for 10 min
+  (`REPO_PROJECTS_TTL`; a failed list retries on the next cycle), owner-level
+  lists for 10 min (`OWNER_PROJECTS_TTL`, errors 60 s), each board is read
+  once per cycle instead of once per linked repo, unchanged boards are
+  skipped by the 1-point `updatedAt` check, and a full read is forced every
+  30 min. Measured read-only costs with `rateLimit(dryRun: true)`:
+  `repository.projectsV2` **1**, `organization/user.projectsV2` **1**,
+  `nodes(ids: [22]) { updatedAt }` **1** (`nodeCount: 22`), one `items` page
+  **2** (`nodeCount: 10,600`), status history **1**.
+  **Cost after** in the same 50-repo / 22-board scenario at the default 60 s
+  cycle (~60 cycles/hour): repo lists 50 × 6 = 300/h; owner lists 5 × 6 =
+  30/h; `updatedAt` check 1 × 60 = 60/h; periodic full read 2/h × 48 unique
+  card pages × 2 = 192/h (or 220/h with W2's 55-page figure) → **~582–610
+  points/hour**, under 800 with headroom for changed boards (the first cycle
+  after the upgrade/deploy reads every board once: 48 pages ≈ 96 points).
+  A changed board adds only its own pages when its `updatedAt` moves; with
+  `project_interval_seconds = 900` (a 15-minute cadence) the same scenario
+  costs ~**444 points/hour** (200 repo lists + 20 owner lists + 4 `updatedAt` + 220
+  full refresh).
+  `GitHubClient.graphql` detects GraphQL `RATE_LIMIT` errors and a
+  `remaining: 0` header per token, remembers the reset time
+  (`graphql_blocked_seconds`, `graphql_remaining`, `graphql_last_error`, no
+  token ever logged), returns `None` without making more requests until the
+  reset, and logs the cause once; the projects loop waits for the reset
+  instead of retrying every board every minute and honors
+  `[github] project_interval_seconds`. Every failed or incomplete board read
+  increments `read_failures`, stores the reason and time (`last_read_error`,
+  `last_failure_at`) on the project's `github_projects` rows and keeps the
+  previous cards; a complete read resets the counter and records
+  `last_read_ok_at` and `project_updated_at`. `activity.v1` exports this as
   `freshness.boards` plus a note, leaving `freshness.complete` untouched.
 
 ### Tables
 
 | Table | Columns | Notes |
 |---|---|---|
-| `github_projects` | `repo_id`, `project_id`, `owner`, `number`, `title`, `synced_at`, **`read_failures` INTEGER NOT NULL DEFAULT 0**, **`last_read_error` TEXT NOT NULL DEFAULT ''**, **`last_failure_at` TEXT**, **`last_read_ok_at` TEXT**; PK `(repo_id, project_id)` | Projects linked to each repo plus owner-level projects attached to their home repo. `GitStore.find_project_by_owner_number(owner, number)` searches by owner (organization or user, case-insensitive) and number; `list_projects(repo_id)` lists a repo's projects; `get_project_home(project_id)` returns the lowest linked `repo_id`; `record_project_read_failure`/`record_project_read_success`, `get_project_read_state` and `list_failed_projects` manage the migration-13 read-failure state. `upsert_projects` preserves that state. |
+| `github_projects` | `repo_id`, `project_id`, `owner`, `number`, `title`, `synced_at`, **`read_failures` INTEGER NOT NULL DEFAULT 0**, **`last_read_error` TEXT NOT NULL DEFAULT ''**, **`last_failure_at` TEXT**, **`last_read_ok_at` TEXT**, **`project_updated_at` TEXT**; PK `(repo_id, project_id)` | Projects linked to each repo plus owner-level projects attached to their home repo. `GitStore.find_project_by_owner_number(owner, number)` searches by owner (organization or user, case-insensitive) and number; `list_projects(repo_id)` lists a repo's projects; `get_project_home(project_id)` returns the lowest linked `repo_id`; `get_project_links(project_id)` returns every linked repo copy with its failure/read state; `record_project_read_failure`/`record_project_read_success`, `get_project_read_state` and `list_failed_projects` manage the migration-13 read-failure state (`record_project_read_success` also stores `project_updated_at`, migration 14); `has_project_items`/`copy_project_items` copy cards between linked repos when a skipped board gains a copy. `upsert_projects` preserves that state. |
 | `github_project_items` | old columns + **`project_id` TEXT NULL** + **`content_repo` TEXT NOT NULL DEFAULT ''** | The existing board read (`get_project_board`, `/api/github/board`) is unchanged: same keys, same grouping by `status`. `project_id` is `NULL` on rows from before migration 9; those legacy rows are pruned only after a complete, successful read of every project of the repo. `content_repo` is the `owner/repo` of the card's content (`''` for drafts and rows from before migration 12). |
 | `github_project_item_fields` | `repo_id`, `item_id`, `project_id`, `field_name`, `field_type`, `value`, `date_value`, `number_value`, `detail_json`; PK `(repo_id, item_id, field_name)` | One row per field of each card. `field_type` is `single_select`, `iteration`, `date`, `number` or `text`. Date fields fill `date_value` (ISO date) and `value`; number fields fill `number_value` and `value`; iteration details (`iteration_id`, `start_date`, `duration`) go in `detail_json`. Deleted with its card (`ON DELETE CASCADE`). |
 

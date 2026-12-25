@@ -489,6 +489,26 @@ def _mig_13_project_read_errors(conn: sqlite3.Connection) -> int:
     return changed
 
 
+def _mig_14_project_updated_at(conn: sqlite3.Connection) -> int:
+    """Migration 14: last board ``updatedAt`` seen on a full card read.
+
+    Additive and idempotent: one nullable column (``project_updated_at``) on
+    ``github_projects``. The Projects poll compares its batched
+    ``ProjectV2.updatedAt`` check against it to skip paginating the cards when
+    nothing changed; NULL forces a full read. No existing column or row is
+    rewritten.
+    """
+    cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_projects)")}
+    changed = 0
+    if "project_updated_at" not in cols:
+        conn.execute(
+            "ALTER TABLE github_projects ADD COLUMN project_updated_at TEXT")
+        changed += 1
+    conn.commit()
+    return changed
+
+
 # Register migrations
 _MIGRATIONS = [
     (1, "normalize_timestamps", _mig_1_normalize_timestamps),
@@ -504,6 +524,7 @@ _MIGRATIONS = [
     (11, "gone_context", _mig_11_gone_context),
     (12, "coordination_history", _mig_12_coordination_history),
     (13, "project_read_errors", _mig_13_project_read_errors),
+    (14, "project_updated_at", _mig_14_project_updated_at),
 ]
 
 
@@ -1545,17 +1566,24 @@ class GitStore:
             conn.commit()
 
     def record_project_read_success(self, repo_id: int,
-                                    project_id: str) -> None:
-        """Clear a project's failure count after a complete card read."""
+                                    project_id: str,
+                                    updated_at: str | None = None) -> None:
+        """Clear a project's failure count after a complete card read.
+
+        ``updated_at`` is the board's ``ProjectV2.updatedAt`` seen in the
+        batched check that led to this read; when given it becomes the
+        baseline the next checks compare against.
+        """
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
             conn = self._get_conn()
             conn.execute(
                 """UPDATE github_projects
                    SET read_failures = 0, last_read_error = '',
-                       last_read_ok_at = ?
+                       last_read_ok_at = ?,
+                       project_updated_at = COALESCE(?, project_updated_at)
                    WHERE project_id = ?""",
-                (now, str(project_id)),
+                (now, updated_at or None, str(project_id)),
             )
             conn.commit()
 
@@ -1573,6 +1601,81 @@ class GitStore:
             return None
         return {"failures": int(row[0] or 0), "last_error": row[1] or "",
                 "last_failed_at": row[2], "last_read_ok_at": row[3]}
+
+    def get_project_links(self, project_id: str) -> list[dict]:
+        """Every repo row of a project with its read-failure and sync state."""
+        with self._lock:
+            rows = self._get_conn().execute(
+                """SELECT repo_id, read_failures, last_read_ok_at,
+                          project_updated_at
+                   FROM github_projects
+                   WHERE project_id = ? ORDER BY repo_id""",
+                (str(project_id),)).fetchall()
+        return [{"repo_id": int(r[0]), "failures": int(r[1] or 0),
+                 "last_read_ok_at": r[2],
+                 "project_updated_at": r[3] or ""} for r in rows]
+
+    def has_project_items(self, repo_id: int, project_id: str) -> bool:
+        """True when ``repo_id`` already stores cards of this project."""
+        with self._lock:
+            row = self._get_conn().execute(
+                """SELECT 1 FROM github_project_items
+                   WHERE repo_id = ? AND project_id = ? LIMIT 1""",
+                (int(repo_id), str(project_id))).fetchone()
+        return row is not None
+
+    def copy_project_items(self, src_repo_id: int, dst_repo_id: int,
+                           project_id: str) -> int:
+        """Copy one project's stored cards (and fields) between repo copies.
+
+        Used when a board read is skipped by its unchanged ``updatedAt`` and a
+        newly linked repo copy is still missing; the home copy keeps emitting
+        the diff events. No existing card of ``dst_repo_id`` for this project
+        is kept beyond the copied snapshot (it is replaced).
+        """
+        if int(src_repo_id) == int(dst_repo_id):
+            return 0
+        pid = str(project_id)
+        with self._lock:
+            conn = self._get_conn()
+            items = conn.execute(
+                """SELECT item_id, project_title, content_type,
+                          content_number, title, status, updated_at,
+                          project_id, content_repo
+                   FROM github_project_items
+                   WHERE repo_id = ? AND project_id = ?""",
+                (int(src_repo_id), pid)).fetchall()
+            if not items:
+                return 0
+            fields = conn.execute(
+                """SELECT item_id, project_id, field_name, field_type, value,
+                          date_value, number_value, detail_json
+                   FROM github_project_item_fields
+                   WHERE repo_id = ? AND item_id IN (
+                     SELECT item_id FROM github_project_items
+                     WHERE repo_id = ? AND project_id = ?)""",
+                (int(src_repo_id), int(src_repo_id), pid)).fetchall()
+            conn.execute(
+                "DELETE FROM github_project_items"
+                " WHERE repo_id = ? AND project_id = ?",
+                (int(dst_repo_id), pid))
+            for row in items:
+                conn.execute(
+                    """INSERT OR REPLACE INTO github_project_items
+                       (repo_id, item_id, project_title, content_type,
+                        content_number, title, status, updated_at,
+                        project_id, content_repo)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (int(dst_repo_id), *row))
+            for row in fields:
+                conn.execute(
+                    """INSERT OR REPLACE INTO github_project_item_fields
+                       (repo_id, item_id, project_id, field_name, field_type,
+                        value, date_value, number_value, detail_json)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (int(dst_repo_id), *row))
+            conn.commit()
+            return len(items)
 
     def list_failed_projects(self, repo_id: int | None = None) -> list[dict]:
         """Projects whose last card read failed (consecutive failures > 0)."""

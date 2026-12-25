@@ -5,6 +5,7 @@ import collections
 import hashlib
 import json
 import re
+from datetime import datetime
 import sqlite3
 import threading
 import time
@@ -47,7 +48,8 @@ class GitHubHarvester:
     MAX_HIERARCHY_PER_POLL: int = 50
     MAX_ISSUE_EVENTS_PER_POLL: int = 20
     ISSUE_COMMENTS_PER_PAGE: int = 100
-    OWNER_PROJECTS_TTL: float = 60.0
+    OWNER_PROJECTS_TTL: float = 600.0
+    OWNER_PROJECTS_ERROR_TTL: float = 60.0
     # Repo-linked projects are discovered with one GraphQL call per repo;
     # caching them cuts the per-minute quota cost on installs with many repos
     # while board cards are still polled every cycle. A failed list is
@@ -87,6 +89,9 @@ class GitHubHarvester:
         # Repo-linked Projects v2 discovery, cached per repo (TTL above).
         self._repo_projects_cache: dict[str, tuple[float, list | None]] = {}
         self._rate_limit_wait_logged_until: float = 0.0
+        # One Projects poll cycle across every repo: plans deduplicated by
+        # project_id and the batched updatedAt check.
+        self._project_cycle: dict | None = None
 
     def start(self) -> None:
         self._running = True
@@ -147,7 +152,7 @@ class GitHubHarvester:
                 self._poll_all_repos(self._poll_projects)
             except Exception:
                 _log.warning("Error polling projects", exc_info=True)
-            self._stop_event.wait(self.PROJECT_INTERVAL)
+            self._stop_event.wait(self._project_interval_seconds())
 
     def _get_cached_config(self):
         """Retorna config cacheada, recargando si expiró."""
@@ -159,6 +164,25 @@ class GitHubHarvester:
         return self._config_cache
 
     def _poll_all_repos(self, poll_fn) -> None:
+        """Itera repos registrados que tengan github_enabled.
+
+        A Projects poll runs as one cycle across every repo: discovery is
+        queued per repo and cards are read once per project after all linked
+        repos are known (see ``_poll_projects``).
+        """
+        if getattr(poll_fn, "__func__", None) is GitHubHarvester._poll_projects:
+            if self._project_cycle is None:
+                self._project_cycle = {"plans": {}, "repo_projects": {},
+                                       "repo_list_ok": {}, "repo_names": {}}
+                try:
+                    self._poll_all_repos_inner(poll_fn)
+                    self._process_project_cycle(self._project_cycle)
+                finally:
+                    self._project_cycle = None
+                return
+        self._poll_all_repos_inner(poll_fn)
+
+    def _poll_all_repos_inner(self, poll_fn) -> None:
         """Itera repos registrados que tengan github_enabled."""
         config = self._get_cached_config()
         excl = exclusions_of(config)
@@ -179,6 +203,28 @@ class GitHubHarvester:
             else:
                 self._error_counts.pop(error_key, None)
                 self._error_types.pop(error_key, None)
+
+    def _project_interval_seconds(self) -> float:
+        """Configured Projects poll cadence ([github] project_interval_seconds)."""
+        try:
+            config = self._get_cached_config()
+        except Exception:
+            return self.PROJECT_INTERVAL
+        value = getattr(config, "github_project_interval_seconds", None)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return self.PROJECT_INTERVAL
+        return float(value) if value > 0 else self.PROJECT_INTERVAL
+
+    def _project_full_refresh_seconds(self) -> float:
+        """Safety full card refresh interval; 0 disables it."""
+        try:
+            config = self._get_cached_config()
+        except Exception:
+            return 30.0 * 60.0
+        value = getattr(config, "github_project_full_refresh_minutes", 30)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            value = 30
+        return max(0.0, float(value)) * 60.0
 
     def _poll_identities(self) -> None:
         """Keep each repo's numeric GitHub id and current name (#94).
@@ -561,8 +607,11 @@ class GitHubHarvester:
         key = owner.lower()
         now = time.monotonic()
         cached = self._owner_projects_cache.get(key)
-        if cached is not None and now - cached[0] < self.OWNER_PROJECTS_TTL:
-            return cached[1]
+        if cached is not None:
+            ttl = (self.OWNER_PROJECTS_TTL if cached[1] is not None
+                   else self.OWNER_PROJECTS_ERROR_TTL)
+            if now - cached[0] < ttl:
+                return cached[1]
         try:
             projects = getter(owner)
         except Exception:
@@ -630,12 +679,19 @@ class GitHubHarvester:
             _log.warning("Projects: no se pudo registrar el fallo de %s",
                          project_id, exc_info=True)
 
-    def _record_project_success(self, repo_id: int, project_id: str) -> None:
+    def _record_project_success(self, repo_id: int, project_id: str,
+                                updated_at: str | None = None) -> None:
         fn = getattr(self._store, "record_project_read_success", None)
         if not callable(fn):
             return
         try:
-            fn(repo_id, project_id)
+            if updated_at:
+                try:
+                    fn(repo_id, project_id, updated_at)
+                except TypeError:
+                    fn(repo_id, project_id)
+            else:
+                fn(repo_id, project_id)
         except Exception:
             _log.warning("Projects: no se pudo limpiar el fallo de %s",
                          project_id, exc_info=True)
@@ -671,11 +727,33 @@ class GitHubHarvester:
             self._record_project_failure(repo_id, pid, reason)
 
     def _poll_projects(self, repo_id: int, owner: str, repo: str) -> None:
-        """Fetch Projects v2 linked to the repo and owned by its owner."""
+        """Discover Projects v2 for a repo and plan the cycle's board reads.
+
+        Inside ``_poll_all_repos`` every repo is discovered first and cards are
+        read once per ``project_id`` (then stored under each linked repo).
+        A direct call is a one-repo cycle of its own.
+        """
+        cycle = self._project_cycle
+        standalone = cycle is None
+        if standalone:
+            cycle = {"plans": {}, "repo_projects": {},
+                     "repo_list_ok": {}, "repo_names": {}}
+            self._project_cycle = cycle
+        try:
+            self._discover_repo_projects(repo_id, owner, repo, cycle)
+            if standalone:
+                self._process_project_cycle(cycle)
+        finally:
+            if standalone:
+                self._project_cycle = None
+
+    def _discover_repo_projects(self, repo_id: int, owner: str, repo: str,
+                                cycle: dict) -> None:
         if self._graphql_blocked_seconds(owner) > 0:
             # Quota already exhausted for this token: do not burn requests;
             # the stored boards were not refreshed this cycle.
             self._mark_stored_projects_failed(repo_id, "GraphQL rate limit")
+            cycle["repo_list_ok"][repo_id] = False
             return
         repo_projects = self._get_repo_projects(repo_id, owner, repo)
         repo_list_ok = isinstance(repo_projects, list)
@@ -715,6 +793,8 @@ class GitHubHarvester:
                 if pid and pid not in combined_ids:
                     self._record_project_failure(repo_id, pid, reason)
         if not combined:
+            cycle["repo_list_ok"][repo_id] = repo_list_ok
+            cycle["repo_projects"][repo_id] = set()
             if repo_list_ok:
                 removed = self._store.prune_unassigned_project_items(repo_id)
                 if removed:
@@ -726,67 +806,203 @@ class GitHubHarvester:
             {**project, "owner": project.get("owner") or owner}
             for project in combined
         ])
-        all_projects_ok = True
-        for idx, project in enumerate(combined):
-            project_id = project["id"]
-            project_title = project.get("title", "")
-            if self._graphql_blocked_seconds(owner) > 0:
-                reason = self._graphql_last_error(owner) or (
-                    "GraphQL rate limit")
-                for rest in combined[idx:]:
-                    rest_id = rest.get("id") if isinstance(rest, dict) else None
-                    if rest_id:
-                        self._record_project_failure(repo_id, str(rest_id),
-                                                     reason)
-                all_projects_ok = False
-                break
-
-            # Fetch all items (paginated) with every field value.
-            all_items = []
-            cursor = None
-            seen_cursors: set[str] = set()
-            fetch_ok = True
-            while True:
-                items, next_cursor, has_next = self._client.get_project_items(
-                    project_id, after=cursor
-                )
-                if items is None:
-                    fetch_ok = False
-                    break
-                for item in items:
-                    item["project_title"] = project_title
-                    item["project_id"] = project_id
-                all_items.extend(items)
-                if not has_next:
-                    break
-                if not next_cursor or next_cursor in seen_cursors:
-                    fetch_ok = False
-                    break
-                seen_cursors.add(next_cursor)
-                cursor = next_cursor
-            if not fetch_ok:
-                # A failed or incomplete read keeps the previous board
-                # instead of pruning it.
-                all_projects_ok = False
-                reason = (self._graphql_last_error(owner)
-                          or "incomplete read")
-                self._record_project_failure(repo_id, project_id, reason)
-                _log.warning("Projects %s/%s: no se pudieron leer las tarjetas "
-                             "de %s (%s); se conserva el tablero", owner, repo,
-                             project_id, reason)
+        pids: set[str] = set()
+        for project in combined:
+            pid = str(project.get("id") or "")
+            if not pid:
                 continue
+            pids.add(pid)
+            entry = cycle["plans"].get(pid)
+            if entry is None:
+                entry = {
+                    "project": project,
+                    "owner": project.get("owner") or owner,
+                    "title": project.get("title", ""),
+                    "repo_ids": [],
+                }
+                cycle["plans"][pid] = entry
+            elif not entry.get("owner"):
+                entry["owner"] = project.get("owner") or owner
+            if repo_id not in entry["repo_ids"]:
+                entry["repo_ids"].append(repo_id)
+        cycle["repo_projects"][repo_id] = pids
+        cycle["repo_list_ok"][repo_id] = repo_list_ok
+        cycle["repo_names"][repo_id] = f"{owner}/{repo}"
 
-            # prune=True removes cards taken off this board (E19 change 1);
-            # timeline history lives in github_issue_events and is untouched.
-            self._store.upsert_project_items(
-                repo_id, all_items, prune=True, project_ids=[project_id])
-            self._record_project_success(repo_id, project_id)
+    def _fetch_project_items(self, project_id: str,
+                             project_title: str) -> list[dict] | None:
+        """Read every card page of one board once (None on failed read)."""
+        all_items: list[dict] = []
+        cursor = None
+        seen_cursors: set[str] = set()
+        while True:
+            items, next_cursor, has_next = self._client.get_project_items(
+                project_id, after=cursor)
+            if items is None:
+                return None
+            for item in items:
+                item["project_title"] = project_title
+                item["project_id"] = project_id
+            all_items.extend(items)
+            if not has_next:
+                break
+            if not next_cursor or next_cursor in seen_cursors:
+                return None
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        return all_items
 
-        if all_projects_ok and repo_list_ok:
+    def _fetch_projects_updated_at(self, plans: dict) -> dict[str, str] | None:
+        """One batched ``updatedAt`` check per token (None if unavailable)."""
+        getter = getattr(self._client, "get_projects_updated_at", None)
+        if not callable(getter):
+            return None
+        token_of = getattr(self._client, "token_for_owner", None)
+        groups: dict[object, tuple[str, list[str]]] = {}
+        for pid, plan in plans.items():
+            owner = str(plan.get("owner") or "")
+            key: object = owner
+            if callable(token_of):
+                try:
+                    key = token_of(owner) if owner else ""
+                except Exception:
+                    key = owner
+            group = groups.get(key)
+            if group is None:
+                groups[key] = (owner, [pid])
+            else:
+                group[1].append(pid)
+        merged: dict[str, str] = {}
+        for _key, (rep_owner, ids) in groups.items():
+            try:
+                try:
+                    res = getter(ids, owner=rep_owner)
+                except TypeError:
+                    res = getter(ids)
+            except Exception:
+                _log.warning("Projects: error inesperado al leer updatedAt",
+                             exc_info=True)
+                res = None
+            if isinstance(res, dict):
+                for pid, value in res.items():
+                    if str(pid) in plans and value:
+                        merged[str(pid)] = str(value)
+        return merged
+
+    def _ensure_project_copies(self, project_id: str,
+                               repo_ids: list[int]) -> None:
+        """Give a linked repo its card copy after a skipped board read."""
+        has_items = getattr(self._store, "has_project_items", None)
+        copier = getattr(self._store, "copy_project_items", None)
+        if not callable(has_items) or not callable(copier):
+            return
+        home = None
+        home_getter = getattr(self._store, "get_project_home", None)
+        if callable(home_getter):
+            try:
+                home = home_getter(project_id)
+            except Exception:
+                home = None
+        if home is None and repo_ids:
+            home = min(repo_ids)
+        if home is None:
+            return
+        try:
+            if not has_items(home, project_id):
+                return
+            for rid in repo_ids:
+                if int(rid) == int(home):
+                    continue
+                if has_items(rid, project_id):
+                    continue
+                copier(home, rid, project_id)
+        except Exception:
+            _log.warning("Projects: no se pudo copiar las tarjetas de %s",
+                         project_id, exc_info=True)
+
+    def _process_project_cycle(self, cycle: dict) -> None:
+        plans = cycle.get("plans") or {}
+        if not plans:
+            return
+        updates = self._fetch_projects_updated_at(plans)
+        refresh_seconds = self._project_full_refresh_seconds()
+        now = time.time()
+        success_pids: set[str] = set()
+        for pid in sorted(plans):
+            plan = plans[pid]
+            owner = str(plan.get("owner") or "")
+            title = str(plan.get("title") or "")
+            links = self._store.get_project_links(pid)
+            if not isinstance(links, list):
+                links = []
+            if not links:
+                links = [{"repo_id": rid, "failures": 0,
+                          "last_read_ok_at": None, "project_updated_at": ""}
+                         for rid in plan.get("repo_ids") or []]
+            repo_ids = [int(link["repo_id"]) for link in links]
+            if not repo_ids:
+                continue
+            failures = max((int(link.get("failures") or 0)
+                            for link in links), default=0)
+            last_ok = [link.get("last_read_ok_at") for link in links]
+            new_link = any(not value for value in last_ok)
+            stored_updated = next(
+                (str(link.get("project_updated_at") or "")
+                 for link in links if link.get("project_updated_at")), "")
+            refresh_due = False
+            if refresh_seconds > 0:
+                parsed: list[datetime] = []
+                bad = False
+                for value in last_ok:
+                    if not value:
+                        continue
+                    try:
+                        parsed.append(datetime.fromisoformat(str(value)))
+                    except (TypeError, ValueError):
+                        bad = True
+                if bad or not parsed:
+                    refresh_due = True
+                else:
+                    try:
+                        oldest = min(parsed)
+                        refresh_due = (
+                            now - oldest.timestamp()) >= refresh_seconds
+                    except (TypeError, ValueError, OverflowError):
+                        refresh_due = True
+            read_due = (new_link or failures > 0 or not stored_updated
+                        or refresh_due)
+            fetched = (None if updates is None else updates.get(pid))
+            changed = not fetched or fetched != stored_updated
+            if not read_due and not changed:
+                self._ensure_project_copies(pid, repo_ids)
+                success_pids.add(pid)
+                continue
+            items = self._fetch_project_items(pid, title)
+            if items is None:
+                reason = self._graphql_last_error(owner) or "incomplete read"
+                self._record_project_failure(repo_ids[0], pid, reason)
+                _log.warning("Projects %s/%s: no se pudieron leer las tarjetas "
+                             "de %s (%s); se conserva el tablero",
+                             owner, cycle.get("repo_names", {}).get(
+                                 repo_ids[0], ""), pid, reason)
+                continue
+            for rid in repo_ids:
+                self._store.upsert_project_items(
+                    rid, items, prune=True, project_ids=[pid])
+            self._record_project_success(repo_ids[0], pid,
+                                         updated_at=fetched)
+            success_pids.add(pid)
+
+        for repo_id, pids in (cycle.get("repo_projects") or {}).items():
+            if not cycle.get("repo_list_ok", {}).get(repo_id):
+                continue
+            if not pids or not pids.issubset(success_pids):
+                continue
             removed = self._store.prune_unassigned_project_items(repo_id)
             if removed:
-                _log.info("Projects %s/%s: %d tarjetas viejas sin proyecto "
-                          "podadas", owner, repo, removed)
+                _log.info("Projects %s: %d tarjetas viejas sin proyecto "
+                          "podadas", cycle.get("repo_names", {}).get(
+                              repo_id, str(repo_id)), removed)
 
     @staticmethod
     def _determine_pr_state(issue_data: dict) -> str:

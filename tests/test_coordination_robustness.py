@@ -474,7 +474,7 @@ class TestMigration10:
         conn.close()
         assert "github_issue_hierarchy_sync" in tables
         assert "status" in cols
-        assert versions == list(range(1, 14))
+        assert versions == list(range(1, 15))
         assert old == (2, "synced")
 
 
@@ -854,6 +854,6 @@ class TestMigration11:
         conn.close()
         assert {"gone_reason", "gone_at"} <= event_cols
         assert "reason" in hierarchy_cols
-        assert versions == list(range(1, 14))
+        assert versions == list(range(1, 15))
         assert old_event == (2, "gone", None, None)
         assert old_hierarchy == ("2026-10-02T00:00:00", None)

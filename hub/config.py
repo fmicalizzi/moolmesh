@@ -117,6 +117,10 @@ class HubConfig:
     github_tokens: dict[str, str] = field(default_factory=dict)
     # E20 change 6: opt-in commits of clone-less (remote) repos via the API.
     github_remote_commits: bool = False
+    # Projects v2 poll cadence (seconds) and safety full card refresh
+    # (minutes; 0 disables the periodic full read and relies on updatedAt).
+    github_project_interval_seconds: int = 60
+    github_project_full_refresh_minutes: int = 30
     # Patrones regex de códigos externos que se extraen de issues/PRs (E19,
     # cambio 2). Configurable en [github] reference_patterns; nada hardcodeado.
     reference_patterns: list[str] = field(default_factory=list)
@@ -455,6 +459,12 @@ def _serialize_toml(config: HubConfig) -> str:
             lines.append(f'reference_patterns = [{pats}]')
     if config.github_remote_commits:
         lines.append("remote_commits = true")
+    if config.github_project_interval_seconds != 60:
+        lines.append("project_interval_seconds = "
+                     f"{config.github_project_interval_seconds}")
+    if config.github_project_full_refresh_minutes != 30:
+        lines.append("project_full_refresh_minutes = "
+                     f"{config.github_project_full_refresh_minutes}")
     if config.github_tokens:
         lines.append("")
         lines.append("[github.tokens]")
@@ -827,6 +837,16 @@ def load_config() -> HubConfig:
         remote_commits = github.get("remote_commits", False)
         if isinstance(remote_commits, bool):
             config.github_remote_commits = remote_commits
+        raw_interval = github.get("project_interval_seconds")
+        if (not isinstance(raw_interval, bool)
+                and isinstance(raw_interval, (int, float))
+                and int(raw_interval) > 0):
+            config.github_project_interval_seconds = int(raw_interval)
+        raw_refresh = github.get("project_full_refresh_minutes")
+        if (not isinstance(raw_refresh, bool)
+                and isinstance(raw_refresh, (int, float))
+                and int(raw_refresh) >= 0):
+            config.github_project_full_refresh_minutes = int(raw_refresh)
 
     # Parse [llm] section (canónica) con fallback a [ollama]
     if "llm" in data:

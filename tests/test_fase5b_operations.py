@@ -246,5 +246,5 @@ class TestMigration13:
         conn.close()
         assert {"read_failures", "last_read_error", "last_failure_at",
                 "last_read_ok_at"} <= cols
-        assert versions == list(range(1, 14))
+        assert versions == list(range(1, 15))
         assert row == ("P1", "Board", 0, "")
