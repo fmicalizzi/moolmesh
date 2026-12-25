@@ -114,11 +114,13 @@ are written by `save_config` only when they differ from their defaults.
   baseline forces a full read. `ProjectV2.updatedAt` was verified read-only
   against GitHub for the 22 boards of the local database copy: the 16 boards
   with known `status_changed` history all had `updatedAt` at or after their
-  last `status_changed` (11 later, 5 one second before — 1 s timestamp
-  rounding; none older), so moving a card between columns (a `Status` field
-  edit) advances `updatedAt`; the other 6 boards also had fresh `updatedAt`
-  values. Edits of other fields are not present in that history; the 30-minute
-  safety full read covers any of them that did not advance `updatedAt`.
+  last `status_changed` within the 2 s timestamp granularity (10 later, 1 one
+  second later, 4 one second before and 1 two seconds before — none older),
+  and the latest two events matched the live issue timeline `createdAt`, so
+  moving a card between columns (a `Status` field edit) advances `updatedAt`;
+  the other 6 boards also had fresh `updatedAt` values. Edits of other fields
+  are not present in that history; the 30-minute safety full read covers any
+  of them that did not advance `updatedAt`.
 - **Periodic safety full read.** Independently of `updatedAt`, every board is
   read in full every `[github] project_full_refresh_minutes` (default 30
   minutes; tracked by `last_read_ok_at`; `0` disables it), so a signal that
@@ -148,10 +150,11 @@ are written by `save_config` only when they differ from their defaults.
   **2** (`nodeCount: 10,600`), status history **1**.
   **Cost after** in the same 50-repo / 22-board scenario at the default 60 s
   cycle (~60 cycles/hour): repo lists 50 × 6 = 300/h; owner lists 5 × 6 =
-  30/h; `updatedAt` check 1 × 60 = 60/h; periodic full read 2/h × 48 unique
-  card pages × 2 = 192/h (or 220/h with W2's 55-page figure) → **~582–610
-  points/hour**, under 800 with headroom for changed boards (the first cycle
-  after the upgrade/deploy reads every board once: 48 pages ≈ 96 points).
+  30/h; `updatedAt` check 1 × 60 = 60/h; periodic full read 2/h × 49 card
+  page calls (48 unique card pages plus an empty board, 2 points each) = 196/h
+  (or 220/h with W2's 55-page figure) → **~586–610 points/hour**, under 800
+  with headroom for changed boards (the first cycle after the upgrade/deploy
+  reads every board once: 49 calls ≈ 98 points).
   A changed board adds only its own pages when its `updatedAt` moves; with
   `project_interval_seconds = 900` (a 15-minute cadence) the same scenario
   costs ~**444 points/hour** (200 repo lists + 20 owner lists + 4 `updatedAt` + 220

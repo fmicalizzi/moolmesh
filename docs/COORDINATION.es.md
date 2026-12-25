@@ -115,12 +115,14 @@ nunca pausa) es el piso de cuota REST de §8. Las cinco claves son opcionales y
   uno sin línea base fuerzan lectura completa. `ProjectV2.updatedAt` se
   verificó de solo lectura contra GitHub para los 22 tableros de la copia local
   de la base: los 16 tableros con historial `status_changed` conocido
-  tenían `updatedAt` igual o posterior a su último `status_changed` (11
-  posteriores, 5 un segundo antes — redondeo de 1 s; ninguno anterior), así que
-  mover una tarjeta de columna (editar el campo `Status`) avanza `updatedAt`;
-  los otros 6 tableros también tenían `updatedAt` reciente. Las ediciones de
-  otros campos no están en ese historial; la lectura completa de seguridad
-  cada 30 minutos cubre cualquiera que no haya avanzado `updatedAt`.
+  tenían `updatedAt` igual o hasta 2 s antes que su último `status_changed`
+  (10 posteriores, 1 un segundo después, 4 un segundo antes y 1 dos segundos
+  antes — ninguno más atrás), y los dos eventos más recientes coincidieron con
+  el `createdAt` del timeline vivo, así que mover una tarjeta de columna
+  (editar el campo `Status`) avanza `updatedAt`; los otros 6 tableros también
+  tenían `updatedAt` reciente. Las ediciones de otros campos no están en ese
+  historial; la lectura completa de seguridad cada 30 minutos cubre cualquiera
+  que no haya avanzado `updatedAt`.
 - **Lectura completa periódica de seguridad.** Independiente de `updatedAt`,
   cada tablero se lee completo cada `[github] project_full_refresh_minutes`
   (30 minutos por defecto; se mide con `last_read_ok_at`; `0` la desactiva), así
@@ -152,10 +154,11 @@ nunca pausa) es el piso de cuota REST de §8. Las cinco claves son opcionales y
   **Costo después** en el mismo escenario de 50 repos / 22 tableros con el
   ciclo por defecto de 60 s (~60 ciclos/hora): listas por repo 50 × 6 =
   300/h; listas por dueño 5 × 6 = 30/h; chequeo de `updatedAt` 1 × 60 = 60/h;
-  lectura completa periódica 2/h × 48 páginas únicas de tarjetas × 2 = 192/h
-  (o 220/h con las 55 páginas de W2) → **~582–610 puntos/hora**, debajo de 800
-  con margen para tableros cambiados (el primer ciclo tras actualizar/desplegar
-  lee cada tablero una vez: 48 páginas ≈ 96 puntos). Un tablero cambiado suma
+  lectura completa periódica 2/h × 49 llamadas de página (48 páginas únicas de
+  tarjetas más un tablero vacío, 2 puntos cada una) = 196/h (o 220/h con las 55
+  páginas de W2) → **~586–610 puntos/hora**, debajo de 800 con margen para
+  tableros cambiados (el primer ciclo tras actualizar/desplegar lee cada
+  tablero una vez: 49 llamadas ≈ 98 puntos). Un tablero cambiado suma
   sólo sus propias páginas cuando se mueve su `updatedAt`; con
   `project_interval_seconds = 900` (cadencia de 15 minutos) el mismo escenario
   cuesta ~**444 puntos/hora** (200 listas por repo + 20 listas por dueño + 4
