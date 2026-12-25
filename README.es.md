@@ -219,6 +219,18 @@ llena desde `events.db`, tras un respaldo de `workspace.db`; cambiar
 `[user] timezone` los recalcula igual. Una sesión cuyos eventos ya no están en
 `events.db` se fecha por su último evento, como antes.
 
+**Producción sólo con GitHub (cambio 9).** Los repos seguidos que tienen datos
+cacheados de GitHub (issues o PRs, mergeados o no) aparecen en
+`get_portfolio_production` (MCP y `/api/workspace/portfolio/production`) aunque
+no tengan sesiones locales de agentes: el esfuerzo es `0`, el outcome
+(`merged_prs`, `closed_issues`, `open_issues` y los conteos de la ventana) es el
+valor real cacheado y la fila trae `sessions_measurable: false` con
+`sessions_basis: "no_local_sessions"` — nunca un cero silencioso. También
+funciona en contenedores `github_only`, donde `workspace.db` no tiene sesiones o
+no existe. Las filas de proyectos que sí tienen sesiones locales no cambian (sin
+claves nuevas). Con `[team] per_contributor = true` esas filas traen el mismo
+desglose `contributors` / `contributors_bots`.
+
 Las vistas del rollup (`get_portfolio`, `get_portfolio_grouped` y su nivel de
 clientes, `mool workspace portfolio`, las filas de `/portfolio`) traen las
 mismas cifras junto a los toques, de forma aditiva: `sessions_worked` (sesiones
@@ -573,7 +585,7 @@ El dashboard suma una vista **`/portfolio`** que se lee al cargar sobre `workspa
   "git_remote:github.com/globex/widget-services" = "acme"
   ```
 
-- `[workspace] exclude_owners = ["initech"]`, `exclude_repos = ["globex/secret-plans"]` — repos confidenciales que **nunca se leen**: ni `git fetch`/`git log`, ni llamadas a la API de GitHub (issues, PRs, milestones, projects, chequeo de identidad); `repo add` (ruta, `--board`, `--remote`, `--owner`) los rechaza (`--owner` sobre un dueño excluido se rechaza antes de listar nada), `repo sync`/`backfill-pr-stats` los saltean, y desaparecen del portfolio, de las herramientas MCP (`get_portfolio`, `get_portfolio_grouped`, `get_portfolio_production`, `get_board_issues`, `get_snapshot`) y de `/api/repos`. La comparación ignora mayúsculas; `exclude_repos` acepta `owner/repo`, `github.com/owner/repo` o una URL de GitHub. Un repo registrado **antes** de excluirlo conserva sus datos guardados — el daemon sólo lo saltea (se loguea una vez por repo). Para borrarlos: `mool repo remove <ruta | owner/repo>` (entrada de config y sus filas de `github.db`). Registrar un clon local por ruta igual lee una vez su URL de `origin` para saber el dueño, y ahí se detiene.
+- `[workspace] exclude_owners = ["initech"]`, `exclude_repos = ["globex/secret-plans"]` — repos confidenciales que **nunca se leen**: ni `git fetch`/`git log`, ni llamadas a la API de GitHub (issues, PRs, milestones, projects, chequeo de identidad); `repo add` (ruta, `--board`, `--remote`, `--owner`) los rechaza (`--owner` sobre un dueño excluido se rechaza antes de listar nada), `repo sync`/`backfill-pr-stats` los saltean, y desaparecen del portfolio, de las herramientas MCP (`get_portfolio`, `get_portfolio_grouped`, `get_portfolio_production`, `get_board_issues`, `get_snapshot`, `get_github_projects`, `get_github_references`, `get_github_issue_events`, `get_activity`) y de `/api/repos`. La comparación ignora mayúsculas; `exclude_repos` acepta `owner/repo`, `github.com/owner/repo` o una URL de GitHub. Un repo registrado **antes** de excluirlo conserva sus datos guardados — el daemon sólo lo saltea (se loguea una vez por repo). Para borrarlos: `mool repo remove <ruta | owner/repo>` (entrada de config y sus filas de `github.db`). Registrar un clon local por ruta igual lee una vez su URL de `origin` para saber el dueño, y ahí se detiene.
 
 **Desglose por persona, opt-in (#83)** — el outcome del portfolio no distingue personas por defecto. Un coordinador de equipo puede encender un desglose por login de GitHub, leído sólo de lo que `github.db` ya tiene cacheado (ninguna llamada nueva a GitHub):
 
@@ -770,11 +782,15 @@ Todas las herramientas son de sólo lectura.
 | `get_workspace_activity` | Actividad por día de un workspace (sesión / filesystem / git) |
 | `get_portfolio` | Rollup del portafolio de toda la máquina (con `sessions_worked` / `days_worked`) |
 | `get_portfolio_grouped` | El portafolio agrupado por cliente → proyecto → materiales, con `freshness` |
-| `get_portfolio_production` | Tira de producción por proyecto: días trabajados, outcome (histórico y en la ventana), desglose por persona opcional, `freshness` |
+| `get_portfolio_production` | Tira de producción por proyecto: días trabajados, outcome (histórico y en la ventana), desglose por persona opcional, `freshness`; los repos seguidos de GitHub sin sesiones locales aparecen con `sessions_measurable: false` (cambio 9) |
 | `get_delivery_candidates` | Trabajo probablemente entregado, como candidatos con confianza |
 | **GitHub** | |
 | `get_board_issues` | Issues de un repo por label, assignee y antigüedad, con conteos de abiertas/cerradas por día local |
 | `get_snapshot` | El snapshot versionado de `mool snapshot export` ([`docs/schema/snapshot.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/snapshot.v1.md)) |
+| `get_github_projects` | Tableros Projects v2 y los campos tipados de cada tarjeta (`github_projects`, `github_project_item_fields`), filtrables por repo/tablero y paginados |
+| `get_github_references` | Referencias extraídas (`github_references`) con filtros por repo fuente y destino y paginación |
+| `get_github_issue_events` | Historial de estados (`github_issue_events`) por repo, issue y rango de días locales, paginado (`occurred_at` en UTC) |
+| `get_activity` | El documento `activity.v1`, la misma salida que `mool activity export` con los mismos filtros (`since`, `until`, `repo`, `allow_incomplete`) |
 | **Tmux** | |
 | `get_tmux_overview` | Última foto del observador de tmux desde `tmux.db` (luces, categorías, frases y resúmenes por host/sesión/ventana/pane, confianza del agente mapeado; `only_attention` deja rojo/ámbar); nunca recolecta tmux, llama a un LLM ni incluye texto de pantalla |
 

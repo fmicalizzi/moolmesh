@@ -275,7 +275,9 @@ class TestToolLayer:
         assert dict_tools - {"get_server_info"} == wrapped
         assert wrapped == {"get_project_activity", "get_session_detail",
                            "get_portfolio_grouped", "get_portfolio_production",
-                           "get_board_issues", "get_snapshot"}
+                           "get_board_issues", "get_snapshot",
+                           "get_github_projects", "get_github_references",
+                           "get_github_issue_events", "get_activity"}
 
     def test_wrapping_keeps_name_signature_and_docstring_for_fastmcp(self, loaded):
         fn = loaded.tools["get_portfolio_production"]
@@ -290,6 +292,11 @@ class TestToolLayer:
         ("get_portfolio_production", "_get_portfolio_production", (), {"projects": []}),
         ("get_snapshot", "_get_snapshot", ("acme/x", "2026-11-01", "2026-11-01"),
          {"snapshot": {}}),
+        ("get_github_projects", "_get_github_projects", (), {"projects": []}),
+        ("get_github_references", "_get_github_references", (), {"references": []}),
+        ("get_github_issue_events", "_get_github_issue_events", (), {"events": []}),
+        ("get_activity", "_get_activity", ("2026-11-01", "2026-11-01"),
+         {"repos": []}),
     ])
     def test_flag_appears_only_when_the_server_is_stale(
             self, loaded, monkeypatch, tool, target, args, payload):

@@ -244,13 +244,45 @@ repetidos. Los repos clonados (`kind` `code`, o cualquier repo con clon local)
 nunca se piden por API, así que sus commits no se duplican; el poll corre en el
 loop de milestones (cada 60 s) detrás del flag.
 
+## 6. Herramientas MCP locales de sólo lectura y producción sólo con GitHub (cambio 9 de E20)
+
+Los datos nuevos de coordinación se exponen con **herramientas MCP locales por
+stdio y de sólo lectura** (sin transporte de red; eso es un cambio aparte) en
+`hub/mcp_server.py`:
+
+| Herramienta | Lee | Filtros / forma |
+|---|---|---|
+| `get_github_projects` | `github_projects`, `github_project_items`, `github_project_item_fields` | `repo`, `project_id`, `owner`, `number`; tarjetas con `fields` tipados (`single_select`, `iteration`, `date`, `number`, `text`); tarjetas paginadas (`limit` 1–500, `offset`) con `total`, `total_projects`, `returned`, `has_more`, `next_offset` |
+| `get_github_references` | `github_references` | `repo` fuente, destino `target_repo` / `target_number` / `target_code`, más `ref_type`, `source_number`, `source_field`; paginada igual |
+| `get_github_issue_events` | `github_issue_events` | `repo`, `issue_number`, rango de días locales `since`/`until` (YYYY-MM-DD en la zona `[user] timezone`), `event_type`; más antiguos primero, `occurred_at` en UTC `…Z`; paginado |
+| `get_activity` | el documento `activity.v1` | los mismos filtros que `mool activity export` (`since`, `until`, lista `repo`, `allow_incomplete`), con la misma salida |
+
+Las cuatro devuelven un dict y traen `stale_server` / `freshness` como las
+herramientas MCP de GitHub existentes. Con `hide_project_names`, los labels
+visibles de repo/org/tablero (y los destinos de cierre en `activity.v1`) se
+enmascaran con `masked_label`; no se agrega desglose por persona
+(`[team] per_contributor` sigue rigiendo `get_portfolio_production`). Una
+`github.db` faltante o sin migrar, un repo desconocido o excluido, fechas
+inválidas y un período no cubierto devuelven un resultado vacío con `reason` (y
+`note` en `activity.v1`) en lugar de lanzar una excepción. Los repos excluidos
+nunca se muestran.
+
+La **vista de producción** (`get_portfolio_production` MCP y
+`/api/workspace/portfolio/production`) ahora incluye cada repo seguido con
+issues/PRs cacheados de GitHub, aunque no tenga sesiones locales de agentes
+(incluidos los contenedores `github_only`, donde `workspace.db` no tiene
+sesiones o no existe). Esas filas traen `sessions: 0`, el outcome real histórico
+y de la ventana, y la marca explícita `sessions_measurable: false` /
+`sessions_basis: "no_local_sessions"`. Las filas de proyectos con sesiones
+locales conservan exactamente su forma anterior.
+
 ## Compatibilidad
 
 - `mool snapshot export` / `snapshot.v1` no cambia: misma versión de esquema
   (`1.0`), mismos campos, mismos bytes para los mismos datos. Las tablas nuevas
   y las columnas de las migraciones 10 y 11 no se leen allí y ninguna columna
   existente cambia.
-- Los endpoints del dashboard y las herramientas MCP conservan sus formas.
+- Los endpoints del dashboard y las herramientas MCP conservan sus formas; las herramientas MCP nuevas y los campos `sessions_measurable`/`sessions_basis` en las filas de producción sólo con GitHub son aditivos.
 - `mool-ops` no se ve afectado (sólo consume los exports de snapshot y
   effort).
 - Las tablas nuevas caen en cascada al quitar un repo (`mool repo remove`),

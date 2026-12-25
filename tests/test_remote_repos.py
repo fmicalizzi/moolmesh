@@ -519,11 +519,20 @@ class TestPortfolio:
         assert row["sessions"] == 0 and row["days"] == {}
         assert row["last_day"] == "2026-11-02"
 
-    def test_no_activity_in_window_no_row(self, tmp_path):
+    def test_outside_window_github_data_still_appears_with_real_outcome(
+            self, tmp_path):
+        """Change 9: a followed repo with GitHub data is never omitted for
+        lacking local sessions — its all-time outcome is real, the window
+        counts are 0 and `sessions_measurable: false` marks the zero."""
         data = self._run(tmp_path, [
             _issue(1, is_pr=1, state="closed", created="2026-08-01T10:00:00",
                    merged="2026-08-02T10:00:00")])
-        assert data["projects"] == []
+        rows = {p["project_key"]: p for p in data["projects"]}
+        assert set(rows) == {"git_remote:github.com/acme/widgets"}
+        row = rows["git_remote:github.com/acme/widgets"]
+        assert (row["merged_prs"], row["merged_prs_window"]) == (1, 0)
+        assert row["sessions"] == 0 and row["sessions_measurable"] is False
+        assert row["sessions_basis"] == "no_local_sessions"
 
     def test_keyed_project_key(self):
         from hub.cache.workspace_store import _keyed_repo_project_key

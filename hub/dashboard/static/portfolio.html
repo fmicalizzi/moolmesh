@@ -671,11 +671,15 @@ function renderProduction(data, daysN){
     <span title="Entrega GitHub — PR mergeados / issues cerrados / abiertos. All-time donde el historial está completo; donde no, 'desde &lt;fecha del primer commit ingerido&gt;' (repo sync --all completa)">entrega</span>
     <span title="Sesiones por día en la ventana; color = proveedor dominante, intensidad = volumen">producción · ${daysN}d</span>
   </div>`;
+  const noLocal = projects.filter(p => p.sessions_measurable === false).length;
+  const sessCell = p => p.sessions_measurable === false
+    ? `<span class="pc-num" title="Sin sesiones locales de agentes: fila sólo con datos de GitHub (esfuerzo 0, base ${esc(p.sessions_basis || 'no_local_sessions')})"><b>${esc(p.sessions)}*</b></span>`
+    : `<span class="pc-num"><b>${esc(p.sessions)}</b></span>`;
   const rows = projects.map(p =>
     `<div class="prod-row">
       ${stateDot(p.state)}
       <span class="pc-name" title="${esc(p.project_label || '—')}${esc(teamTitle(p))}">${esc(cleanName(p.project_label))}</span>
-      <span class="pc-num"><b>${esc(p.sessions)}</b></span>
+      ${sessCell(p)}
       <span class="pc-num">${esc(p.active_days)}</span>
       ${outcomeCell(p, data.deliverables_measurable)}
       ${renderStrip(daysList, p.days||{}, maxCount)}
@@ -687,6 +691,9 @@ function renderProduction(data, daysN){
   let leg = provs.map(pv => `<span><i class="${provClass(pv)}"></i>${esc(provLabel(pv))}</span>`).join('');
   if (!data.deliverables_measurable){
     leg += `<span title="El watcher de filesystem es opt-in">Entregables sin medir — <code>mool workspace root add &lt;ruta&gt;</code></span>`;
+  }
+  if (noLocal){
+    leg += `<span title="Repos seguidos con datos de GitHub pero sin sesiones locales de agentes: esfuerzo 0, outcome real (sessions_measurable: false)">* sin sesiones locales (sólo GitHub)</span>`;
   }
   leg += `<span class="prod-scale">− <i style="opacity:.35"></i><i style="opacity:.7"></i><i style="opacity:1"></i> + sesiones/día</span>`;
   legendEl.innerHTML = leg;

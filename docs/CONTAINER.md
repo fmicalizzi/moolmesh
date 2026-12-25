@@ -99,7 +99,11 @@ MOOLMESH_GITHUB_ONLY=1 mool daemon start
 config key. In this mode the watcher list in `/health` is empty and the status
 is still `healthy`; the GitHub harvesters, dashboard and MCP tools keep
 working. Without the flag, `/health` is also `healthy` when the agent folders
-are absent because every watcher completes its cycle with zero files.
+are absent because every watcher completes its cycle with zero files. In this
+mode `get_portfolio_production` still shows every followed repo with cached
+GitHub data, marked `sessions_measurable: false` / `sessions_basis:
+"no_local_sessions"` (change 9), and the local read-only MCP tools serve the
+coordination tables and `activity.v1`.
 
 ## Secrets by file
 

@@ -101,7 +101,11 @@ de config. En este modo la lista de watchers de `/health` queda vacía y el
 estado sigue siendo `healthy`; los harvesters de GitHub, el dashboard y las
 herramientas MCP siguen funcionando. Sin el flag, `/health` también es
 `healthy` cuando faltan las carpetas de agentes porque cada watcher completa su
-ciclo con cero archivos.
+ciclo con cero archivos. En este modo `get_portfolio_production` igual muestra
+cada repo seguido con datos de GitHub cacheados, marcado
+`sessions_measurable: false` / `sessions_basis: "no_local_sessions"` (cambio
+9), y las herramientas MCP locales de sólo lectura sirven las tablas de
+coordinación y `activity.v1`.
 
 ## Secretos por archivo
 
