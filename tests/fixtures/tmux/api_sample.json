@@ -1,6 +1,7 @@
 {
  "version": 1,
  "generated_at": 1800000000.0,
+ "schema_url": "/api/tmux/schema",
  "counts": {
   "rojo": 2,
   "ambar": 1,

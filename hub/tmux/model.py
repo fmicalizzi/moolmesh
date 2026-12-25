@@ -80,6 +80,9 @@ CAT_OTHER = "otro"
 CATEGORIES = (CAT_AGENT, CAT_SYSTEM_MONITOR, CAT_FLOW_MONITOR, CAT_SERVER,
               CAT_SHELL_RUNNING, CAT_SHELL_IDLE, CAT_EDITOR, CAT_SSH, CAT_OTHER)
 
+# Relative path of the /api/tmux JSON Schema; also served as schema_url.
+API_SCHEMA_URL = "/api/tmux/schema"
+
 
 @dataclass
 class PaneRaw:
@@ -234,6 +237,7 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
     (``<host>:<session>:<window_name>``). Shape::
 
         {"version": 1, "generated_at": epoch,
+         "schema_url": "/api/tmux/schema",
          "counts": {"rojo": n, "ambar": n, "verde": n, "gris": n,
                     "te_necesita": n, "para_revisar": n,
                     "trabajando": n, "quietos": n},
@@ -417,5 +421,6 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
         out_hosts.append({"host": hs.host, "local": hs.local, "status": hs.status,
                           "error": hs.error, "scanned_at": hs.scanned_at,
                           "sessions": sessions_out})
-    return {"version": 1, "generated_at": now, "counts": counts,
+    return {"version": 1, "generated_at": now,
+            "schema_url": API_SCHEMA_URL, "counts": counts,
             "llm": llm_status, "hosts": out_hosts}

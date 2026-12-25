@@ -569,7 +569,7 @@ The view shows machine → session → window → pane, with:
 
 ```bash
 mool tmux status [--json]              # one line per pane, or the /api/tmux JSON document
-mool tmux serve [--host H] [--port P]  # tmux-only server: /tmux, /api/tmux, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute, /api/tmux/order
+mool tmux serve [--host H] [--port P]  # tmux-only server: /tmux, /api/tmux, /api/tmux/schema, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute, /api/tmux/order
 mool tmux demo [--stop]                # disposable fake mool-demo session; --stop kills it
 ```
 
@@ -821,7 +821,7 @@ Commands:
                          rollup, classify, portfolio, delivery, root add|list|remove
   tmux status [--json]   One line per pane, or the /api/tmux JSON document with --json
   tmux serve [--host H] [--port P]
-                         Standalone tmux-only server: /tmux, /api/tmux, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute, /api/tmux/order
+                         Standalone tmux-only server: /tmux, /api/tmux, /api/tmux/schema, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute, /api/tmux/order
   tmux demo [--stop]     Create or remove a disposable fake tmux session
   mcp setup [TARGET]     Configure MCP server (claude-code|claude-desktop|cursor|codex|qwen|opencode|antigravity|json)
   query events           Recent events as JSON

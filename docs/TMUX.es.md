@@ -887,7 +887,7 @@ Las filas de pane son enfocables (`tabindex="0"`, anillo de foco visible); `n`, 
 
 `GET /api/tmux` devuelve el documento JSON de la versión 1:
 
-- Raíz: `version`, `generated_at` (segundos epoch), `counts`, `llm` (`servers`, `queue`, `requests_per_min`) y `hosts`. Cada entrada de `llm.servers` tiene `name`, `ok`, `inflight`, `last_error` y `cloud` (`true` cuando el servidor no es local, sección 9).
+- Raíz: `version`, `generated_at` (segundos epoch), `schema_url`, `counts`, `llm` (`servers`, `queue`, `requests_per_min`) y `hosts`; con filtros trae además `filter` (ver "API para agentes"). Cada entrada de `llm.servers` tiene `name`, `ok`, `inflight`, `last_error` y `cloud` (`true` cuando el servidor no es local, sección 9).
 - `counts`: `rojo`, `ambar`, `verde`, `gris` (compatibilidad) y `te_necesita`, `para_revisar`, `trabajando`, `quietos` (Modelo B).
 - Cada host: `host`, `local`, `status`, `error`, `scanned_at`, `sessions`; cada sesión: `name`, `custom_order`, `windows` (las ventanas ya vienen en el orden a mostrar: el orden propio guardado si `custom_order` es verdadero, y las nuevas al final por índice de tmux).
 - Cada ventana: `index`, `name`, `id`, `label`, `mute_key`, `muted`, `light`, `activity`, `needs`, `review`, `dots`, `summary`, `summary_age_s`, `last_activity` y `panes`.
@@ -905,6 +905,42 @@ Detalles de los campos:
 - `agent.confidence` es `exacto` (Claude por su registro) o `probable` (otros proveedores por carpeta y actividad; sección 7); `agent.last_event_ago_s` son los segundos desde el último evento conocido de esa sesión, o nulo si no se conoce. `agent.url` se arma con `dashboard_url` y `/?session=<session_id>`.
 - Cada pane trae `tmux_id` (`ventana.pane`, el número real de tmux), `top` y `left` (su posición en la ventana, sólo como dato de posición). Las ventanas van por índice y los panes por su índice de tmux (`pane_index`, 0, 1, 2…), no por su posición en pantalla.
 - La API no incluye texto de pantalla. `/api/tmux/pane?key=<host>/<pane_id>` devuelve `{"key": ..., "lines": [...]}` con las últimas **40** líneas limpias y redactadas de la captura en memoria (la caja de entrada se sirve vacía, solo `❯`/`┃`, sin texto ni marcador); si el pane es privado devuelve `{"key": ..., "private": true}` sin líneas; si no existe, `{"key": ..., "error": "pane desconocido"}`. El servidor autónomo responde siempre 200 con JSON; el de dashboard sigue sus propias rutas.
+- `schema_url` es la ruta relativa del JSON Schema del documento (`/api/tmux/schema`; ver "API para agentes"); es el único campo agregado al documento de la versión 1.
+
+### API para agentes
+
+El documento está pensado para que lo lean agentes además de la página. Los filtros lo acotan sin cambiar su forma:
+
+- `?light=rojo|ambar|verde|gris` deja los panes de ese `light`.
+- `?attention=1` (también `true`; `0`/`false` = sin filtro) deja los panes con luz `rojo` o `ambar` — la misma semántica que `only_attention=true` de la herramienta MCP `get_tmux_overview`.
+- `?host=<nombre>` deja una máquina (un `host` exacto del documento).
+
+Los filtros se combinan con **AND**. Las ventanas, sesiones y hosts que quedan vacíos se podan del árbol; `counts` conserva los totales **globales** (sin filtrar), y `filter` hace el eco normalizado de lo pedido como `{light?, attention?, host?}`. `filter` aparece sólo cuando se mandó al menos un parámetro; sin parámetros (o con `?` vacío) el documento es igual al de siempre salvo `generated_at`.
+
+`GET /api/tmux/schema` devuelve el JSON Schema (draft 2020-12, `$id` `/api/tmux/schema`) del documento, con una descripción corta para cada campo (raíz, host, sesión, ventana, pane, `agent` y `counts`) y los enums; el documento apunta a él con `"schema_url": "/api/tmux/schema"`. Lo sirven los dos routers (el servidor autónomo de `mool tmux serve` y el daemon con `[tmux] enabled = true`; si no, 404). `version` sigue en 1 porque todos los cambios son aditivos.
+
+Enums (los valores se sirven en español y no se renombran):
+
+| Campo | Valores | Nivel |
+|---|---|---|
+| `state` | `ESPERA`, `ACTIVO`, `QUIETO`, `ERROR`, `MUERTO`, `TRABADO` | pane |
+| `attention` | `te_necesita`, `para_revisar`, `nada` | pane |
+| `light` | `rojo`, `ambar`, `verde`, `gris` | pane y ventana |
+| `category` | `agente`, `monitor_sistema`, `monitor_flujo`, `servidor`, `shell_ejecutando`, `shell_inactiva`, `editor`, `ssh`, `otro` | pane |
+| `activity` | `trabajando`, `quieto`, `muerto` | pane |
+| `activity` / `light` | `verde`, `ambar`, `gris` | ventana |
+| `host.status` | `ok`, `sin conexión`, `sin sesiones`, `sin tmux` | host |
+| `agent.confidence` | `exacto`, `probable` | pane (`agent`) |
+
+**Vocabulario de ventana vs pane:** la `activity` de un pane es su eje de actividad (`trabajando|quieto|muerto`), mientras que la `activity` de una ventana (y su alias `light`) es un **color resumen** (`verde` si algún pane trabaja, `ambar` si alguno está para revisar, `gris` si no), nunca la palabra de actividad del pane. `dots` son los `light` de los panes en orden de índice. Unificar este vocabulario (por ejemplo que `activity` signifique lo mismo en los dos niveles) sería un `version: 2` opt-in (por ejemplo `?v=2`); **no está implementado** — `version` sigue en 1.
+
+Errores: un valor inválido, un parámetro desconocido, el mismo parámetro repetido con valores distintos o un host inexistente responden **400** con JSON (`Content-Type: application/json; charset=utf-8`):
+
+```json
+{"error": "invalid value for light: 'azul'", "param": "light", "accepted": ["rojo", "ambar", "verde", "gris"]}
+```
+
+`param` nombra el parámetro que falla, `error` dice qué está mal y `accepted` lista los valores válidos (para `host`, los hosts del documento; para un parámetro desconocido, los nombres de parámetros aceptados). Los dos routers se comportan igual y un query string nunca responde 404.
 
 ### La API `/api/tmux/activity`
 
@@ -966,7 +1002,8 @@ Levanta un servidor HTTP sólo de tmux (sin los demás watchers del daemon), por
 
 - `GET /` → redirección 302 a `/tmux`.
 - `GET /tmux` → la página estática `tmux.html`.
-- `GET /api/tmux` → el documento JSON.
+- `GET /api/tmux` → el documento JSON; acepta `?light=...`, `?attention=1` y `?host=...` (AND; ver "API para agentes"), con un JSON 400 si los parámetros son inválidos.
+- `GET /api/tmux/schema` → el JSON Schema (draft 2020-12) del documento.
 - `GET /api/tmux/activity?since=...&before=...&limit=...&attention=1&hide_cats=...&hide_hosts=...&only_host=...&hide_labels=...&only_label=...&kinds=...` → el documento de actividad (`since`, `before`, `limit` y los filtros son opcionales; valores inválidos se ignoran o usan el default).
 - `GET /api/tmux/pane?key=...` → la cola redactada (o el aviso de privacidad / pane desconocido).
 - `GET /health` → `{"status": "healthy", "mode": "tmux-only", "version": <versión instalada>}`.
@@ -1009,7 +1046,7 @@ Abrir el popover de un pane ámbar cuenta como visto (sección 5), así que `age
 - Sea cual sea `[tmux] privacy` (`shared`, `own` u `off`), vuelve a aplicar siempre la `denylist_file` compartida a la foto guardada: los panes cuya ruta coincide salen privados (sin frase, proyecto y ubicación vacíos) y sus ventanas pierden el resumen guardado. El resto de MoolMesh conserva su propio manejo de privacidad.
 - Si el proceso MCP está desactualizado respecto de la versión instalada, la respuesta agrega la clave `stale_server`.
 
-Fuente: `hub/dashboard/static/tmux.html` (`labelColor`, `LABEL_PALETTE`, `renderWindow`, `renderDialog`, `openPane`, `renderLiveFilters`, `updateTitleAndFavicon`, `renderSideEntry`, `activityFilterQuery`, `activityQueryString`, `reloadActivity`, `activityBucket`, `renderFeedList`, `renderNowList`, `lastAttentionInfo`, `attentionEmptyMessage`, `loadMoreActivity`, `pollActivity`, `typingChip`), `hub/dashboard/server.py` (`DashboardServer._make_handler`, rutas `/tmux`, `/api/tmux`, `/api/tmux/activity`, `/api/tmux/pane`, `POST /api/tmux/seen`, `POST /api/tmux/mute`, `POST /api/tmux/order`), `hub/tmux/http.py` (`serve`, `_handler_for`, `check_write_request`, `handle_write`, `read_request_body`, `activity_payload`, `parse_since`, `parse_before`, `parse_limit`, `attention`, `hide_cats`, `hide_labels`, `only_label`, `kinds`, `WRITE_PATHS`, `MAX_WRITE_BODY`), `hub/tmux/activity.py` (`activity_document`, `_window_name`, `_feed_text`, `_entry_label`, `_normalize_feed_row`, `_mask_entry_text`, `is_attention_entry`, `last_of`, `NOW_ACTIVE_S`, `NOW_MAX`, `DEFAULT_FEED_HOURS`, `DEFAULT_LIMIT`, `MAX_LIMIT`, `LABEL_WORDS`, `TYPING_TEXT`), `hub/tmux/screen.py` (`typed_text`, `normalize`), `hub/tmux/collector.py` (`_input_hash`, `descendant_proc_args`), `hub/tmux/agents.py` (`user_messages_since`, `last_agent_turns`), `hub/tmux/question.py` (`classify`, `registry_rules`, `STRONG`, `WEAK`), `hub/tmux/patterns.py` (`load_patterns`, `Patterns.find_agent`, `clear_cache`), `hub/tmux/attention.py` (`AttentionTracker.update`, `AttentionTracker._wants_review`, `AttentionTracker.restore_reviews`, `AttentionTracker.pending_reviews`, `last_typing_at`, `input_sent_at`, `ORIGIN_YOURS`, `ORIGIN_AUTOMATIC`, `ROLE_AUTO`, `ROLE_SUPERVISED`, `ROLE_SILENT`), `hub/tmux/service.py` (`TmuxService.document`, `TmuxService.pane_tail`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`, `TmuxService.resolve_window_key`, `TmuxService._refresh_questions`, `TmuxService._update_attention_locked`, `TmuxService._record_phrase_event`, `TmuxService._collect_typing_events_locked`, `TmuxService._collect_indication_events_locked`, `TmuxService._warn_cloud_servers`, `PHRASE_FEED_MIN_INTERVAL`, `TYPING_FEED_TEXT`, `INDICATION_COLLAPSE_WINDOW`, `INDICATION_TYPING_WINDOW`, `INDICATION_FALLBACK_SWEEPS`, `INDICATION_MATCH_WINDOW`, `INDICATION_TEXT_MAX`, `EVENT_TIMES_TTL`), `hub/tmux/model.py` (`api_document`, `served_window_key`, `mask_visible_names`, `PaneRaw.role`), `hub/tmux/store.py` (`tmux_feed`, `tmux_review`, `save_reviews`, `load_reviews`, `add_feed_event`, `save_indication_event`, `load_feed`), `hub/tmux/demo.py` (`DEMO_SESSION`, `create_demo`, `stop_demo`, `demo_instructions`), `hub/tmux/llm.py` (`LLMServer`, `resolve_key`, `server_is_local`), `hub/cli.py` (`cmd_tmux_status`, `cmd_tmux_serve`, `cmd_tmux_demo`), `hub/mcp_server.py` (`_get_tmux_overview`, `get_tmux_overview`), `hub/config.py` (`tmux_feed_hours`, `tmux_review_expires_minutes`, `_tmux_llm_servers`).
+Fuente: `hub/dashboard/static/tmux.html` (`labelColor`, `LABEL_PALETTE`, `renderWindow`, `renderDialog`, `openPane`, `renderLiveFilters`, `updateTitleAndFavicon`, `renderSideEntry`, `activityFilterQuery`, `activityQueryString`, `reloadActivity`, `activityBucket`, `renderFeedList`, `renderNowList`, `lastAttentionInfo`, `attentionEmptyMessage`, `loadMoreActivity`, `pollActivity`, `typingChip`), `hub/dashboard/server.py` (`DashboardServer._make_handler`, rutas `/tmux`, `/api/tmux`, `/api/tmux/activity`, `/api/tmux/pane`, `POST /api/tmux/seen`, `POST /api/tmux/mute`, `POST /api/tmux/order`), `hub/tmux/http.py` (`serve`, `_handler_for`, `check_write_request`, `handle_write`, `read_request_body`, `activity_payload`, `parse_since`, `parse_before`, `parse_limit`, `attention`, `hide_cats`, `hide_labels`, `only_label`, `kinds`, `WRITE_PATHS`, `MAX_WRITE_BODY`), `hub/tmux/activity.py` (`activity_document`, `_window_name`, `_feed_text`, `_entry_label`, `_normalize_feed_row`, `_mask_entry_text`, `is_attention_entry`, `last_of`, `NOW_ACTIVE_S`, `NOW_MAX`, `DEFAULT_FEED_HOURS`, `DEFAULT_LIMIT`, `MAX_LIMIT`, `LABEL_WORDS`, `TYPING_TEXT`), `hub/tmux/screen.py` (`typed_text`, `normalize`), `hub/tmux/collector.py` (`_input_hash`, `descendant_proc_args`), `hub/tmux/agents.py` (`user_messages_since`, `last_agent_turns`), `hub/tmux/question.py` (`classify`, `registry_rules`, `STRONG`, `WEAK`), `hub/tmux/patterns.py` (`load_patterns`, `Patterns.find_agent`, `clear_cache`), `hub/tmux/attention.py` (`AttentionTracker.update`, `AttentionTracker._wants_review`, `AttentionTracker.restore_reviews`, `AttentionTracker.pending_reviews`, `last_typing_at`, `input_sent_at`, `ORIGIN_YOURS`, `ORIGIN_AUTOMATIC`, `ROLE_AUTO`, `ROLE_SUPERVISED`, `ROLE_SILENT`), `hub/tmux/service.py` (`TmuxService.document`, `TmuxService.pane_tail`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`, `TmuxService.resolve_window_key`, `TmuxService._refresh_questions`, `TmuxService._update_attention_locked`, `TmuxService._record_phrase_event`, `TmuxService._collect_typing_events_locked`, `TmuxService._collect_indication_events_locked`, `TmuxService._warn_cloud_servers`, `PHRASE_FEED_MIN_INTERVAL`, `TYPING_FEED_TEXT`, `INDICATION_COLLAPSE_WINDOW`, `INDICATION_TYPING_WINDOW`, `INDICATION_FALLBACK_SWEEPS`, `INDICATION_MATCH_WINDOW`, `INDICATION_TEXT_MAX`, `EVENT_TIMES_TTL`), `hub/tmux/model.py` (`api_document`, `served_window_key`, `mask_visible_names`, `PaneRaw.role`), `hub/tmux/schema.py` (`api_schema`), `hub/tmux/store.py` (`tmux_feed`, `tmux_review`, `save_reviews`, `load_reviews`, `add_feed_event`, `save_indication_event`, `load_feed`), `hub/tmux/demo.py` (`DEMO_SESSION`, `create_demo`, `stop_demo`, `demo_instructions`), `hub/tmux/llm.py` (`LLMServer`, `resolve_key`, `server_is_local`), `hub/cli.py` (`cmd_tmux_status`, `cmd_tmux_serve`, `cmd_tmux_demo`), `hub/mcp_server.py` (`_get_tmux_overview`, `get_tmux_overview`), `hub/config.py` (`tmux_feed_hours`, `tmux_review_expires_minutes`, `_tmux_llm_servers`).
 
 ## 12. Configuraciones de ejemplo
 
