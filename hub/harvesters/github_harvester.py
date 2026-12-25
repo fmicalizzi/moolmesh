@@ -660,6 +660,36 @@ def store_comment_references(store: GitStore, repo_id: int, owner: str,
     return stored
 
 
+def _repo_access_status(client: GitHubClient, owner: str, repo: str) -> int | None:
+    """Status of ``GET /repos/{owner}/{repo}``; None when it cannot be checked.
+
+    A stand-in client without ``get_repo`` returns None so callers keep the
+    legacy behaviour. Used before marking elements ``gone``: an inaccessible
+    repo (403/404) is an access problem, never a deleted element.
+    """
+    get_repo = getattr(client, "get_repo", None)
+    if not callable(get_repo):
+        return None
+    try:
+        result = get_repo(owner, repo)
+    except Exception:
+        _log.warning("Repo access %s/%s: error inesperado", owner, repo,
+                     exc_info=True)
+        return 0
+    if isinstance(result, tuple) and len(result) >= 2:
+        try:
+            return int(result[0] or 0)
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
+def repo_access_status(client: GitHubClient, owner: str,
+                       repo: str) -> int | None:
+    """Public alias used by the backfill before reading a repo."""
+    return _repo_access_status(client, owner, repo)
+
+
 def fetch_issue_hierarchy(store: GitStore, client: GitHubClient, repo_id: int,
                           owner: str, repo: str,
                           numbers: list[int],
@@ -669,11 +699,15 @@ def fetch_issue_hierarchy(store: GitStore, client: GitHubClient, repo_id: int,
 
     Returns ``(stored, failed_batches)``. Replaces each issue's ``api``
     references so rerunning is idempotent. With ``synced_updated_at``, each
-    successfully stored element gets its per-element hierarchy marker.
+    successfully stored element gets its per-element hierarchy marker; an
+    issue GitHub does not return at all (deleted or converted to a PR) is
+    marked processed with reason ``not_found`` so it leaves the pending list
+    instead of consuming the poll cap every time.
     """
     stored = 0
     failed = 0
     batch = getattr(client, "ISSUE_HIERARCHY_BATCH", 25)
+    absent_updated: dict[int, str] | None = None
     for i in range(0, len(numbers), batch):
         chunk = [int(n) for n in numbers[i:i + batch]]
         try:
@@ -688,6 +722,22 @@ def fetch_issue_hierarchy(store: GitStore, client: GitHubClient, repo_id: int,
         for n in chunk:
             info = res.get(n)
             if not isinstance(info, dict):
+                updated = (synced_updated_at.get(n)
+                           if synced_updated_at is not None else None)
+                if updated is None:
+                    if absent_updated is None:
+                        try:
+                            absent_updated = store.get_issue_updated_map(
+                                repo_id)
+                        except (AttributeError, TypeError):
+                            absent_updated = {}
+                    updated = absent_updated.get(n)
+                if updated is not None:
+                    store.mark_issue_hierarchy_synced(
+                        repo_id, n, updated, reason="not_found")
+                    _log.info("Issue hierarchy %s/%s#%s: GitHub no devolvió la"
+                              " issue (borrada o convertida); marcada como"
+                              " procesada (not_found)", owner, repo, n)
                 continue
             refs: list[dict] = []
             parent = info.get("parent")
@@ -793,18 +843,26 @@ def parse_timeline_events(raw_events: list[dict]) -> list[dict]:
 
 def fetch_issue_events(store: GitStore, client: GitHubClient, repo_id: int,
                        owner: str, repo: str, numbers: list[int],
-                       max_pages: int | None = None) -> tuple[int, int]:
+                       max_pages: int | None = None, *,
+                       repo_accessible: bool | None = None) -> tuple[int, int]:
     """Read and store the timeline of ``numbers`` (backfill or poll).
 
     Returns ``(synced_elements, failed_elements)``; events are idempotent
     (``INSERT OR IGNORE`` on a stable event id). A successful read marks the
-    element as synced even when it has zero events. A 404/410 marks it as
-    ``gone`` (also counted as resolved; no longer requested and logged once);
+    element as synced even when it has zero events. Before a 404/410 marks an
+    element as ``gone`` the repo is checked (``GET /repos/{owner}/{repo}``):
+    a 403/404 there is an access problem, so nothing is marked gone, the
+    remaining elements stay pending and one clear warning is logged for the
+    repo. A readable repo marks the element gone with reason ``not_found``;
     403/429 are transient and stay pending for a later retry.
     """
     synced = 0
     failed = 0
-    for number in numbers:
+    repo_state = ("accessible" if repo_accessible is True else
+                  "blocked" if repo_accessible is False else "unknown")
+    blocked_status = None
+    warned = False
+    for idx, number in enumerate(numbers):
         try:
             result = client.list_issue_timeline(owner, repo, int(number),
                                                 max_pages=max_pages)
@@ -818,9 +876,35 @@ def fetch_issue_events(store: GitStore, client: GitHubClient, repo_id: int,
             continue
         status, raw_events = result
         if status in (404, 410):
+            if repo_state == "unknown":
+                code = _repo_access_status(client, owner, repo)
+                if code is None or code in (200, 304):
+                    repo_state = "accessible"
+                elif code in (403, 404):
+                    repo_state = "blocked"
+                    blocked_status = code
+                else:
+                    repo_state = "unconfirmed"
+                    blocked_status = code
+            if repo_state == "blocked":
+                if not warned:
+                    _log.warning(
+                        "Repo %s/%s: HTTP %s — no access to the repo; no "
+                        "element is marked gone and %d stay pending",
+                        owner, repo, blocked_status, len(numbers) - idx)
+                    warned = True
+                break
+            if repo_state == "unconfirmed":
+                if not warned:
+                    _log.warning(
+                        "Repo %s/%s: could not confirm access (HTTP %s); "
+                        "elements stay pending", owner, repo, blocked_status)
+                    warned = True
+                failed += 1
+                continue
             try:
                 newly_gone = store.mark_issue_events_gone(
-                    repo_id, int(number))
+                    repo_id, int(number), reason="not_found")
             except sqlite3.Error:
                 _log.warning("Issue timeline %s/%s#%s: no se pudo marcar gone",
                              owner, repo, number, exc_info=True)
@@ -828,7 +912,7 @@ def fetch_issue_events(store: GitStore, client: GitHubClient, repo_id: int,
                 continue
             if newly_gone:
                 _log.warning("Issue timeline %s/%s#%s: HTTP %s, elemento "
-                             "marcado como gone; se deja de pedir",
+                             "marcado como gone (not_found); se deja de pedir",
                              owner, repo, number, status)
             synced += 1
             continue

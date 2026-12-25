@@ -4,13 +4,17 @@ Contract version: **1.0** (`COORDINATION_CONTRACT_VERSION` in
 `hub/cache/git_store.py`). It covers the data MoolMesh keeps in `github.db`
 for the coordination layer: complete Projects v2 boards, references extracted
 from issue/PR text and GitHub status history. The schema changes are
-**github.db migrations 9 and 10**, both additive. Migration 9 adds one nullable
-column (`project_id` on `github_project_items`) and five new tables; migration
-10 adds the per-element hierarchy marker table (`github_issue_hierarchy_sync`)
-and a `status` column on `github_issue_event_sync` (existing rows keep
-`synced`). No existing column is dropped or renamed, no existing row is
-rewritten, and the readers that existed before them (dashboard, MCP,
-`mool snapshot export`) keep their exact shape and bytes.
+**github.db migrations 9, 10 and 11**, all additive. Migration 9 adds one
+nullable column (`project_id` on `github_project_items`) and five new tables;
+migration 10 adds the per-element hierarchy marker table
+(`github_issue_hierarchy_sync`) and a `status` column on
+`github_issue_event_sync` (existing rows keep `synced`); migration 11 adds
+`gone_reason` and `gone_at` to `github_issue_event_sync` (why and when an
+element was marked gone) and `reason` to `github_issue_hierarchy_sync` (empty
+when the read succeeded, `not_found` when GitHub did not return the issue). No
+existing column is dropped or renamed, no existing row is rewritten, and the
+readers that existed before them (dashboard, MCP, `mool snapshot export`) keep
+their exact shape and bytes.
 
 Everything is **read-only observation**: MoolMesh calls GitHub only with GET
 and GraphQL queries, never writes to GitHub.
@@ -136,8 +140,15 @@ written only after the issue was processed successfully; a burst over the cap
 polls, even when the issues poll gets a `304`. `GitStore.list_issues_missing_hierarchy`
 lists the pending issues (newest first). The full sync (`mool repo sync --all`)
 extracts references for every fetched issue and comment and fetches the
-hierarchy of every issue, marking them too. `GitStore.get_references(repo_id,
-source_number=None)` reads the references back.
+hierarchy of every issue, marking them too. An issue GitHub does not return at
+all in `get_issue_hierarchy` (deleted or converted to a PR) is marked
+processed with reason `not_found` at its current `updated_at`, so it leaves
+the pending list instead of consuming the 50-per-poll cap on every poll; a
+failed batch (`None`) is still not marked. `github_issue_hierarchy_sync` stores
+`repo_id`, `item_number`, `synced_updated_at`, `fetched_at` and `reason`;
+`GitStore.get_issue_hierarchy_sync(repo_id, number)` reads it back.
+`GitStore.get_references(repo_id, source_number=None)` reads the references
+back.
 
 ## 3. Status history from GitHub timeline events
 
@@ -148,7 +159,7 @@ page). Normalized events are stored in:
 | Table | Columns | Notes |
 |---|---|---|
 | `github_issue_events` | `repo_id`, `item_number`, `event_id`, `event_type`, `field`, `old_value`, `new_value`, `actor`, `occurred_at`, `fetched_at`; PK `(repo_id, item_number, event_id)` | `item_number` is the issue or PR number. `event_type` is `closed`, `reopened` or `status_changed`. `field` is the Project field name (usually `Status`) for status changes. `actor` is the GitHub login. |
-| `github_issue_event_sync` | `repo_id`, `item_number`, `event_count`, `fetched_at`, `status`; PK `(repo_id, item_number)` | Marks that an element's timeline was read, even when it had zero events, so the backfill is resumable. `status` is `synced` (migration 10 defaults existing rows to it) or `gone` for elements GitHub answers with 404/410 (deleted/inaccessible): those are not requested again and log once. |
+| `github_issue_event_sync` | `repo_id`, `item_number`, `event_count`, `fetched_at`, `status`, `gone_reason`, `gone_at`; PK `(repo_id, item_number)` | Marks that an element's timeline was read, even when it had zero events, so the backfill is resumable. `status` is `synced` (migration 10 defaults existing rows to it) or `gone` for elements GitHub answers with 404/410 **once the repo was confirmed readable**: `gone_reason = not_found`, `gone_at` is the time of marking, and they are not requested again and log once. A repo answering 403/404 to `GET /repos/{owner}/{repo}` is an access problem: nothing is marked `gone`, everything stays pending and one clear warning is logged per repo and run. `gone_reason = access` or no reason (rows marked before migration 11) is retried when the repo answers again: `GitStore.reset_issue_events_gone` makes them pending and `list_issue_events_gone(repo_id, retryable_only=True)` lists them. |
 
 Event mapping:
 
@@ -174,12 +185,17 @@ mool repo backfill-issue-events [PATH | --all-registered] [--limit N]
 ```
 
 It is resumable (only elements with no sync marker are asked, newest first;
-default `--limit 100`) and exits non-zero when any element fails; a failed
-element stays in the pending list for the next run. A 404/410 marks the
-element `gone`: it is not asked again and does not fail the run; 403/429 are
-treated as transient (not marked) and stay pending for a later retry.
-`GitStore.get_issue_events` reads the history and
-`list_issues_missing_events` lists the pending ones.
+default `--limit 100`) and exits non-zero when any element or repo access check
+fails. Before marking elements `gone` it checks the repo once per run
+(`GET /repos/{owner}/{repo}`): a 403/404 leaves everything pending, is reported
+once for that repo and does not make the run fail (exit 0 when nothing else
+failed); any other failed repo check (e.g. 500) is reported as a failed repo
+and exits 1. A 404/410 on an element of a readable repo marks it `gone` with
+reason `not_found`: it is not asked again and does not fail the run; 403/429
+are treated as transient (not marked) and stay pending for a later retry. When
+the repo answers again, retryable `gone` rows (`access`, or a legacy row
+without a reason) are reset and read again. `GitStore.get_issue_events` reads
+the history and `list_issues_missing_events` lists the pending ones.
 
 ## 4. GitHub tokens per owner (E20 change 4)
 
@@ -230,8 +246,7 @@ runs in the milestone loop (every 60 s) behind the flag.
 
 - `mool snapshot export` / `snapshot.v1` is unchanged: same schema version
   (`1.0`), same fields, same bytes for the same data. The new tables and the
-  migration 10 `status` column are not read by it, and no existing column
-  changes.
+  migration 10/11 columns are not read by it, and no existing column changes.
 - Dashboard endpoints and MCP tools keep their existing shapes.
 - `mool-ops` is unaffected (it only consumes the snapshot and effort exports).
 - The new tables cascade on `repos` removal (`mool repo remove`), like the

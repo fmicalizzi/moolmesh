@@ -2257,7 +2257,11 @@ def main() -> None:
                     "with actor, date and previous/new value. Paginated and "
                     "resumable: each run asks only for elements whose "
                     "timeline has never been read, newest first. Idempotent: "
-                    "reading twice never duplicates.")
+                    "reading twice never duplicates. Before marking 404/410 "
+                    "elements gone it checks the repo: an inaccessible repo "
+                    "(HTTP 403/404) leaves everything pending, is reported "
+                    "once and does not fail the run (exit 0); an element or "
+                    "access-check failure exits 1.")
     repo_ev.add_argument("path", nargs="?", default=".",
                          help="Path to git repo (default: current directory)")
     repo_ev.add_argument("--all-registered", dest="all_registered",
@@ -3682,13 +3686,17 @@ def cmd_repo_backfill_issue_events(args: argparse.Namespace) -> None:
 
     Bounded by ``--limit`` (elements per run, across repos) and resumable:
     only elements without a timeline sync marker are asked. Idempotent: the
-    store ignores events already present. Exits non-zero when any element
-    failed.
+    store ignores events already present. Before marking elements ``gone`` it
+    checks the repo: an inaccessible repo (403/404) leaves everything pending,
+    is reported once and does not fail the run. Exits non-zero when an element
+    or a repo access check fails.
     """
     from pathlib import Path
     from hub.config import load_config
     from hub.cache.git_store import GitStore
-    from hub.harvesters.github_harvester import fetch_issue_events
+    from hub.harvesters.github_harvester import (
+        fetch_issue_events, repo_access_status,
+    )
 
     config = load_config()
     if args.all_registered:
@@ -3727,12 +3735,40 @@ def cmd_repo_backfill_issue_events(args: argparse.Namespace) -> None:
         if repo_id is None:
             failed_repos.append(f"{name}: not in GitStore")
             continue
+        access = None
+        retryable = store.list_issue_events_gone(repo_id, retryable_only=True)
         missing = store.list_issues_missing_events(repo_id)
+        if missing or retryable:
+            access = repo_access_status(client, r.owner, r.repo)
+            if access in (403, 404):
+                pending = len(missing) + len(retryable)
+                line = f"  {name}  {yellow(f'repo not accessible (HTTP {access})')}"
+                if pending:
+                    line += dim(f" ({pending} pending)")
+                print(line)
+                _log_cli("Repo %s: HTTP %s — no access to the repo; nothing "
+                         "is marked gone, %d element(s) stay pending",
+                         name, access, pending)
+                remaining += pending
+                continue
+            if access is not None and access not in (200, 304):
+                failed_repos.append(
+                    f"{name}: repo access check failed (HTTP {access})")
+                print(f"  {name}  {red(f'repo check failed (HTTP {access})')}")
+                _log_cli("Repo %s: access check failed (HTTP %s); elements "
+                         "stay pending", name, access)
+                remaining += len(missing) + len(retryable)
+                continue
+            if retryable and (access is None or access in (200, 304)):
+                store.reset_issue_events_gone(repo_id)
+                missing = store.list_issues_missing_events(repo_id)
         todo = missing[:budget]
         synced = failed = 0
         if todo:
             synced, failed = fetch_issue_events(
-                store, client, repo_id, r.owner, r.repo, todo, max_pages=None)
+                store, client, repo_id, r.owner, r.repo, todo,
+                max_pages=None,
+                repo_accessible=True if access in (200, 304) else None)
         budget -= len(todo)
         total_synced += synced
         left = len(store.list_issues_missing_events(repo_id))

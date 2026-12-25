@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 from pathlib import Path
 from datetime import timezone
 from unittest.mock import patch
@@ -10,7 +11,9 @@ from unittest.mock import patch
 import pytest
 
 from hub.activity import ActivityError, build_activity, dumps
-from hub.cache.git_store import GitStore
+from hub.cache.git_store import (
+    GitStore, _PR_STATS_SCHEMA, _SCHEMA, _to_local_naive,
+)
 from hub.config import HubConfig, RepoConfig
 
 
@@ -263,6 +266,88 @@ class TestRefusals:
         assert r["freshness"]["complete"] is False
         assert r["freshness"]["last_github_sync_at"]
         assert any("does not cover" in n for n in r["notes"])
+
+
+class TestLegacyDatabase:
+    """A v1.39 github.db (migrations 1-8) has no coordination schema."""
+
+    def _legacy_db(self, tmp_path):
+        db = tmp_path / ".moolmesh" / "github.db"
+        db.parent.mkdir()
+        conn = sqlite3.connect(db)
+        conn.executescript(_SCHEMA)
+        conn.executescript(_PR_STATS_SCHEMA)
+        conn.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY,"
+                     " name TEXT NOT NULL, applied_at TEXT NOT NULL)")
+        for v in range(1, 9):
+            conn.execute("INSERT INTO schema_migrations VALUES (?, ?, ?)",
+                         (v, f"m{v}", "2026-10-01"))
+        conn.execute(
+            "INSERT INTO repos (path, remote_url, owner, repo_name, added_at,"
+            " last_github_sync_at, kind, github_id) VALUES"
+            " ('/Users/u/work/acme/widget', 'github.com/acme/widget', 'acme',"
+            " 'widget', '2026-10-01T10:00:00', '2026-12-31T00:00:00+00:00',"
+            " 'code', 1001)")
+        conn.execute(
+            "INSERT INTO github_issues (repo_id, number, title, state, author,"
+            " assignees, labels, created_at, updated_at, is_pull_request)"
+            " VALUES (1, 5, 'Old issue', 'open', 'alice', '[]', '[]', ?, ?, 0)",
+            (_to_local_naive("2026-11-02T12:00:00Z"),
+             _to_local_naive("2026-11-02T13:00:00Z")))
+        conn.execute(
+            "INSERT INTO github_project_items (repo_id, item_id, project_title,"
+            " content_type, content_number, title, status, updated_at)"
+            " VALUES (1, 'legacy-1', 'Old Board', 'Issue', 5, 'Old issue',"
+            " 'Todo', ?)", (_to_local_naive("2026-11-02T13:00:00Z"),))
+        conn.commit()
+        conn.close()
+        return db
+
+    def test_exports_without_migrating_and_keeps_coordination_empty(
+            self, tmp_path):
+        db = self._legacy_db(tmp_path)
+        doc = _build(db)
+        assert doc["schema"] == "activity.v1"
+        repo = doc["repos"][0]
+        assert repo["repo"] == {"id": 1001, "label": "acme/widget",
+                                "kind": "code"}
+        assert [e["number"] for e in repo["elements"]] == [5]
+        assert repo["board"] == [{
+            "item_id": "legacy-1", "project_id": "", "project": "Old Board",
+            "content_type": "Issue", "content_number": 5,
+            "title": "Old issue", "status": "Todo", "fields": [],
+        }]
+        assert repo["references"] == []
+        assert repo["events"] == []
+        assert repo["notes"] == []
+        # Read-only: the export did not migrate or touch the old database.
+        conn = sqlite3.connect(db)
+        cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(github_project_items)")}
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        versions = [r[0] for r in conn.execute(
+            "SELECT version FROM schema_migrations ORDER BY version")]
+        conn.close()
+        assert "project_id" not in cols
+        assert not {"github_references", "github_issue_events",
+                    "github_project_item_fields"} & tables
+        assert versions == list(range(1, 9))
+
+    def test_cli_exports_legacy_db_exit_zero(self, tmp_path, capsys):
+        from hub import cli
+        db = self._legacy_db(tmp_path)
+        args = argparse.Namespace(
+            since="2026-11-02", until="2026-11-03", repo=[], output=None,
+            allow_incomplete=False, format="json")
+        with patch("pathlib.Path.home", lambda: db.parent.parent), \
+                patch("hub.config.load_config",
+                      lambda: HubConfig(timezone="UTC")):
+            code = cli.cmd_activity_export(args)
+        assert code == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["repos"][0]["board"][0]["project_id"] == ""
+        assert out["repos"][0]["events"] == []
 
 
 class TestCli:

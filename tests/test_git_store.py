@@ -438,7 +438,7 @@ class TestMigrations:
         store2.close()
 
         assert first_versions == second_versions
-        assert len(second_versions) == 10  # 10 migrations registered (#59, #76, #80, #93, #94, E19)
+        assert len(second_versions) == 11  # 11 migrations registered (#59, #76, #80, #93, #94, E19, gone context)
 
     def test_migration_1_converts_local(self, tmp_path):
         """Commit con -06:00 se convierte a UTC en migration 1 (mig 3 luego lo pasa a local naive)."""

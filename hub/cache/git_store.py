@@ -381,6 +381,36 @@ def _mig_10_coordination_sync(conn: sqlite3.Connection) -> int:
     return changed
 
 
+def _mig_11_gone_context(conn: sqlite3.Connection) -> int:
+    """Migration 11: gone reason/date and hierarchy processing reason.
+
+    Additive and idempotent: ``gone_reason`` and ``gone_at`` on
+    ``github_issue_event_sync`` (why and when an element was marked gone) and
+    ``reason`` on ``github_issue_hierarchy_sync`` (empty when read, e.g.
+    ``not_found`` when GitHub did not return the issue). No existing column or
+    row is rewritten.
+    """
+    changed = 0
+    event_cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_issue_event_sync)")}
+    if "gone_reason" not in event_cols:
+        conn.execute(
+            "ALTER TABLE github_issue_event_sync ADD COLUMN gone_reason TEXT")
+        changed += 1
+    if "gone_at" not in event_cols:
+        conn.execute(
+            "ALTER TABLE github_issue_event_sync ADD COLUMN gone_at TEXT")
+        changed += 1
+    hierarchy_cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_issue_hierarchy_sync)")}
+    if "reason" not in hierarchy_cols:
+        conn.execute(
+            "ALTER TABLE github_issue_hierarchy_sync ADD COLUMN reason TEXT")
+        changed += 1
+    conn.commit()
+    return changed
+
+
 # Register migrations
 _MIGRATIONS = [
     (1, "normalize_timestamps", _mig_1_normalize_timestamps),
@@ -393,6 +423,7 @@ _MIGRATIONS = [
     (8, "repo_github_id", _mig_8_repo_github_id),
     (9, "coordination", _mig_9_coordination),
     (10, "coordination_sync", _mig_10_coordination_sync),
+    (11, "gone_context", _mig_11_gone_context),
 ]
 
 
@@ -1386,49 +1417,99 @@ class GitStore:
             conn = self._get_conn()
             conn.execute(
                 """INSERT OR REPLACE INTO github_issue_event_sync
-                   (repo_id, item_number, event_count, fetched_at, status)
-                   VALUES (?, ?, ?, ?, 'synced')""",
+                   (repo_id, item_number, event_count, fetched_at, status,
+                    gone_reason, gone_at)
+                   VALUES (?, ?, ?, ?, 'synced', NULL, NULL)""",
                 (repo_id, int(item_number), int(event_count), now),
             )
             conn.commit()
 
-    def mark_issue_events_gone(self, repo_id: int, item_number: int) -> bool:
-        """Mark a deleted/inaccessible element as ``gone`` (terminal).
+    def mark_issue_events_gone(self, repo_id: int, item_number: int,
+                               reason: str = "not_found") -> bool:
+        """Mark an element as ``gone`` with its reason and date (migration 11).
 
-        Returns True only when the element changes to ``gone``, so callers
-        can log the transition once.
+        ``not_found`` means the repo was readable and GitHub answered 404/410
+        for this element; ``access`` (or a legacy row without a reason) is
+        retried once the repo answers again. Returns True only when the
+        element changes to that gone state, so callers log the transition once.
         """
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
             conn = self._get_conn()
             row = conn.execute(
-                "SELECT status FROM github_issue_event_sync"
+                "SELECT status, gone_reason FROM github_issue_event_sync"
                 " WHERE repo_id = ? AND item_number = ?",
                 (repo_id, int(item_number))).fetchone()
-            if row is not None and row[0] == "gone":
+            if row is not None and row[0] == "gone" and row[1] == reason:
                 return False
             conn.execute(
                 """INSERT INTO github_issue_event_sync
-                   (repo_id, item_number, event_count, fetched_at, status)
-                   VALUES (?, ?, 0, ?, 'gone')
+                   (repo_id, item_number, event_count, fetched_at, status,
+                    gone_reason, gone_at)
+                   VALUES (?, ?, 0, ?, 'gone', ?, ?)
                    ON CONFLICT(repo_id, item_number) DO UPDATE SET
                      event_count = 0,
                      fetched_at = excluded.fetched_at,
-                     status = 'gone'""",
-                (repo_id, int(item_number), now),
+                     status = 'gone',
+                     gone_reason = excluded.gone_reason,
+                     gone_at = excluded.gone_at""",
+                (repo_id, int(item_number), now, reason, now),
             )
             conn.commit()
             return True
 
+    def get_issue_event_sync(self, repo_id: int,
+                             item_number: int) -> dict | None:
+        """Timeline sync marker of one element (status, reason and date)."""
+        with self._lock:
+            row = self._get_conn().execute(
+                "SELECT status, event_count, fetched_at, gone_reason, gone_at"
+                " FROM github_issue_event_sync"
+                " WHERE repo_id = ? AND item_number = ?",
+                (repo_id, int(item_number))).fetchone()
+        if row is None:
+            return None
+        return {"status": row[0], "event_count": row[1], "fetched_at": row[2],
+                "gone_reason": row[3], "gone_at": row[4]}
+
     def get_issue_event_sync_status(self, repo_id: int,
                                     item_number: int) -> str | None:
         """``synced``, ``gone`` or None when the element has no marker."""
+        row = self.get_issue_event_sync(repo_id, item_number)
+        return row["status"] if row else None
+
+    def list_issue_events_gone(self, repo_id: int,
+                               retryable_only: bool = False) -> list[int]:
+        """Element numbers marked ``gone``; optionally only retryable ones.
+
+        Retryable are elements whose reason is ``access`` or absent (marked
+        before migration 11, when a repo-level 404/403 was mistaken for
+        deleted elements). ``not_found`` elements stay gone.
+        """
+        sql = ("SELECT item_number FROM github_issue_event_sync"
+               " WHERE repo_id = ? AND status = 'gone'")
+        if retryable_only:
+            sql += " AND (gone_reason IS NULL OR gone_reason = 'access')"
+        sql += " ORDER BY item_number"
         with self._lock:
-            row = self._get_conn().execute(
-                "SELECT status FROM github_issue_event_sync"
-                " WHERE repo_id = ? AND item_number = ?",
-                (repo_id, int(item_number))).fetchone()
-        return row[0] if row else None
+            rows = self._get_conn().execute(sql, (repo_id,)).fetchall()
+        return [int(r[0]) for r in rows]
+
+    def reset_issue_events_gone(self, repo_id: int) -> int:
+        """Make retryable ``gone`` elements pending again (repo answered).
+
+        Deletes only the sync markers of retryable gone rows so
+        ``list_issues_missing_events`` returns them; ``not_found`` rows stay.
+        """
+        with self._lock:
+            conn = self._get_conn()
+            cur = conn.execute(
+                "DELETE FROM github_issue_event_sync"
+                " WHERE repo_id = ? AND status = 'gone'"
+                " AND (gone_reason IS NULL OR gone_reason = 'access')",
+                (repo_id,))
+            conn.commit()
+            return max(cur.rowcount, 0)
 
     def get_issue_events(self, repo_id: int,
                          item_number: int | None = None) -> list[dict]:
@@ -1469,18 +1550,39 @@ class GitStore:
     # --- Issue hierarchy sync marker (E19 W3) ---
 
     def mark_issue_hierarchy_synced(self, repo_id: int, item_number: int,
-                                    synced_updated_at: str) -> None:
-        """Record the issue ``updated_at`` whose hierarchy was read."""
+                                    synced_updated_at: str,
+                                    reason: str = "") -> None:
+        """Record the issue ``updated_at`` whose hierarchy was processed.
+
+        ``reason`` is empty when GitHub returned the issue and e.g.
+        ``not_found`` when it did not (deleted or converted to a PR), so the
+        issue leaves the pending list instead of consuming the poll cap.
+        """
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
             conn = self._get_conn()
             conn.execute(
                 """INSERT OR REPLACE INTO github_issue_hierarchy_sync
-                   (repo_id, item_number, synced_updated_at, fetched_at)
-                   VALUES (?, ?, ?, ?)""",
-                (repo_id, int(item_number), synced_updated_at or "", now),
+                   (repo_id, item_number, synced_updated_at, fetched_at, reason)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (repo_id, int(item_number), synced_updated_at or "", now,
+                 reason or ""),
             )
             conn.commit()
+
+    def get_issue_hierarchy_sync(self, repo_id: int,
+                                 item_number: int) -> dict | None:
+        """Hierarchy marker of one issue (synced ``updated_at`` and reason)."""
+        with self._lock:
+            row = self._get_conn().execute(
+                "SELECT synced_updated_at, fetched_at, reason"
+                " FROM github_issue_hierarchy_sync"
+                " WHERE repo_id = ? AND item_number = ?",
+                (repo_id, int(item_number))).fetchone()
+        if row is None:
+            return None
+        return {"synced_updated_at": row[0], "fetched_at": row[1],
+                "reason": row[2]}
 
     def list_issues_missing_hierarchy(
         self, repo_id: int, limit: int | None = None,

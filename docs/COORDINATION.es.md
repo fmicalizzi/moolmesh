@@ -4,11 +4,14 @@ Versión del contrato: **1.0** (`COORDINATION_CONTRACT_VERSION` en
 `hub/cache/git_store.py`). Cubre los datos que MoolMesh guarda en `github.db`
 para la capa de coordinación: tableros Projects v2 completos, referencias
 extraídas del texto de issues/PRs e historial de estados de GitHub. Los cambios
-de esquema son las **migraciones 9 y 10 de github.db**, ambas aditivas. La 9
+de esquema son las **migraciones 9, 10 y 11 de github.db**, todas aditivas. La 9
 agrega una columna nueva nullable (`project_id` en `github_project_items`) y
 cinco tablas nuevas; la 10 agrega la tabla de marca de jerarquía por elemento
 (`github_issue_hierarchy_sync`) y una columna `status` en
-`github_issue_event_sync` (las filas existentes quedan en `synced`). No se
+`github_issue_event_sync` (las filas existentes quedan en `synced`); la 11
+agrega `gone_reason` y `gone_at` en `github_issue_event_sync` (por qué y cuándo
+se marcó `gone` un elemento) y `reason` en `github_issue_hierarchy_sync` (vacío
+si la lectura salió bien, `not_found` si GitHub no devolvió la issue). No se
 borra ni renombra ninguna columna existente, no se reescribe ninguna fila, y
 los lectores previos (dashboard, MCP, `mool snapshot export`) conservan su
 forma exacta y sus bytes.
@@ -137,8 +140,14 @@ siguientes, incluso cuando el poll de issues recibe `304`.
 `GitStore.list_issues_missing_hierarchy` lista las pendientes (las más nuevas
 primero). El sync completo (`mool repo sync --all`) extrae referencias de todas
 las issues y comentarios que trae y pide la jerarquía de todas las issues,
-marcándolas también. `GitStore.get_references(repo_id, source_number=None)` las
-lee de vuelta.
+marcándolas también. Una issue que GitHub no devuelve en absoluto en
+`get_issue_hierarchy` (borrada o convertida en PR) se marca procesada con
+motivo `not_found` en su `updated_at` actual, así sale de la lista de
+pendientes en vez de consumir el tope de 50 por poll en cada poll; un lote
+fallido (`None`) sigue sin marcar. `github_issue_hierarchy_sync` guarda
+`repo_id`, `item_number`, `synced_updated_at`, `fetched_at` y `reason`;
+`GitStore.get_issue_hierarchy_sync(repo_id, number)` lo lee de vuelta.
+`GitStore.get_references(repo_id, source_number=None)` las lee de vuelta.
 
 ## 3. Historial de estados desde el timeline de GitHub
 
@@ -149,7 +158,7 @@ eventos normalizados se guardan en:
 | Tabla | Columnas | Notas |
 |---|---|---|
 | `github_issue_events` | `repo_id`, `item_number`, `event_id`, `event_type`, `field`, `old_value`, `new_value`, `actor`, `occurred_at`, `fetched_at`; PK `(repo_id, item_number, event_id)` | `item_number` es el número de issue o PR. `event_type` es `closed`, `reopened` o `status_changed`. `field` es el nombre del campo del Project (normalmente `Status`) para los cambios de estado. `actor` es el login de GitHub. |
-| `github_issue_event_sync` | `repo_id`, `item_number`, `event_count`, `fetched_at`, `status`; PK `(repo_id, item_number)` | Marca que el timeline de un elemento fue leído, aunque no haya tenido eventos, para que el backfill se pueda reanudar. `status` es `synced` (la migración 10 deja así las filas existentes) o `gone` para elementos que GitHub responde 404/410 (borrados o sin acceso): no se vuelven a pedir y se loguean una vez. |
+| `github_issue_event_sync` | `repo_id`, `item_number`, `event_count`, `fetched_at`, `status`, `gone_reason`, `gone_at`; PK `(repo_id, item_number)` | Marca que el timeline de un elemento fue leído, aunque no haya tenido eventos, para que el backfill se pueda reanudar. `status` es `synced` (la migración 10 deja así las filas existentes) o `gone` para elementos que GitHub responde 404/410 **tras confirmar que el repo se puede leer**: `gone_reason = not_found`, `gone_at` es el momento de la marca, y no se vuelven a pedir y se loguean una vez. Un repo que responde 403/404 a `GET /repos/{owner}/{repo}` es un problema de acceso: no se marca nada como `gone`, todo queda pendiente y se registra un aviso claro por repo y corrida. `gone_reason = access` o sin motivo (filas marcadas antes de la migración 11) se reintenta cuando el repo vuelve a responder: `GitStore.reset_issue_events_gone` los deja pendientes y `list_issue_events_gone(repo_id, retryable_only=True)` los lista. |
 
 Mapeo de eventos:
 
@@ -175,12 +184,18 @@ mool repo backfill-issue-events [PATH | --all-registered] [--limit N]
 ```
 
 Es reanudable (sólo pide elementos sin marca de sync, primero los más nuevos;
-`--limit` por defecto 100) y sale con código distinto de cero si algún elemento
-falla; un elemento fallido queda pendiente para la próxima corrida. Un 404/410
-marca el elemento como `gone`: no se pide más y no hace fallar la corrida;
-403/429 se tratan como transitorios (sin marca) y quedan pendientes para
-reintentar después. `GitStore.get_issue_events` lee la historia y
-`list_issues_missing_events` lista los pendientes.
+`--limit` por defecto 100) y sale con código distinto de cero si falla algún
+elemento o un chequeo de acceso al repo. Antes de marcar elementos como `gone`
+chequea el repo una vez por corrida (`GET /repos/{owner}/{repo}`): un 403/404
+deja todo pendiente, se reporta una vez para ese repo y no hace fallar la
+corrida (exit 0 si no falló nada más); cualquier otro fallo del chequeo del
+repo (p. ej. 500) se reporta como repo fallido y sale 1. Un 404/410 de un
+elemento de un repo legible lo marca `gone` con motivo `not_found`: no se pide
+más y no hace fallar la corrida; 403/429 se tratan como transitorios (sin
+marca) y quedan pendientes para reintentar después. Cuando el repo vuelve a
+responder, las filas `gone` reintentables (`access` o una fila vieja sin
+motivo) se resetean y se vuelven a leer. `GitStore.get_issue_events` lee la
+historia y `list_issues_missing_events` lista los pendientes.
 
 ## 4. Un token de GitHub por dueño (cambio 4 de E20)
 
@@ -233,7 +248,7 @@ loop de milestones (cada 60 s) detrás del flag.
 
 - `mool snapshot export` / `snapshot.v1` no cambia: misma versión de esquema
   (`1.0`), mismos campos, mismos bytes para los mismos datos. Las tablas nuevas
-  y la columna `status` de la migración 10 no se leen allí y ninguna columna
+  y las columnas de las migraciones 10 y 11 no se leen allí y ninguna columna
   existente cambia.
 - Los endpoints del dashboard y las herramientas MCP conservan sus formas.
 - `mool-ops` no se ve afectado (sólo consume los exports de snapshot y

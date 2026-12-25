@@ -24,8 +24,11 @@ mool activity export --since AAAA-MM-DD --until AAAA-MM-DD \
 ```
 
 Sólo lectura: `github.db` se abre `mode=ro`; no hay llamadas a la API de
-GitHub ni migración. Los repos de `exclude_owners` / `exclude_repos` responden
-igual que uno no registrado.
+GitHub ni migración. Sobre un `github.db` anterior a las migraciones de
+coordinación el export funciona igual sin migrarlo: las tarjetas viejas del
+tablero salen con `project_id: ""` y `fields: []`, y `references` y `events`
+vienen vacíos. Los repos de `exclude_owners` / `exclude_repos` responden igual
+que uno no registrado.
 
 ## Ejemplo (ficticio)
 

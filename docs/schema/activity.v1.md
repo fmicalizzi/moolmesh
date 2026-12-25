@@ -23,8 +23,10 @@ mool activity export --since YYYY-MM-DD --until YYYY-MM-DD \
 ```
 
 Read-only: `github.db` is opened `mode=ro`; there is no GitHub API call and no
-migration. `exclude_owners` / `exclude_repos` repos answer exactly like
-unregistered ones.
+migration. On a `github.db` from before the coordination migrations the export
+still works without migrating it: legacy board cards come out with
+`project_id: ""` and `fields: []`, and `references` and `events` are empty.
+`exclude_owners` / `exclude_repos` repos answer exactly like unregistered ones.
 
 ## Example (fictional)
 

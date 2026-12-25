@@ -218,6 +218,9 @@ def _load_repo(conn: sqlite3.Connection, row: sqlite3.Row,
 
     board: list[dict[str, Any]] = []
     if "github_project_items" in tables and numbers:
+        card_cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(github_project_items)")}
+        has_project_id = "project_id" in card_cols
         field_map: dict[str, list[dict[str, Any]]] = {}
         if "github_project_item_fields" in tables:
             for f in conn.execute(
@@ -240,11 +243,14 @@ def _load_repo(conn: sqlite3.Connection, row: sqlite3.Row,
                         field["detail"] = {}
                 field_map.setdefault(str(f["item_id"]), []).append(field)
         wanted = set(numbers)
+        project_expr = "project_id" if has_project_id else "'' AS project_id"
+        order = ("COALESCE(project_id, ''), item_id" if has_project_id
+                 else "item_id")
         for card in conn.execute(
-                """SELECT item_id, project_id, project_title, content_type,
-                          content_number, title, status
-                   FROM github_project_items WHERE repo_id = ?
-                   ORDER BY COALESCE(project_id, ''), item_id""", (repo_id,)):
+                f"""SELECT item_id, {project_expr}, project_title, content_type,
+                           content_number, title, status
+                    FROM github_project_items WHERE repo_id = ?
+                    ORDER BY {order}""", (repo_id,)):
             cnum = card["content_number"]
             if cnum is None or int(cnum) not in wanted:
                 continue
