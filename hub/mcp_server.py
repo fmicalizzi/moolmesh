@@ -504,7 +504,7 @@ def _get_sessions(
     conn = _connect(db_path)
     where_parts = ["1=1"]
     params: list = []
-    if hours:
+    if hours is not None:
         where_parts.append("julianday(s.last_event_at) >= julianday(?)")
         params.append(
             _localtime.hours_cutoff(hours).strftime("%Y-%m-%d %H:%M:%S.%f"))

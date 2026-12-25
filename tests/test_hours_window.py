@@ -102,6 +102,26 @@ def test_event_store_get_sessions_hours_window_uses_real_instants(tmp_path, fmt)
     assert [s["id"] for s in sessions] == ["s-recent"]
 
 
+def test_zero_hours_is_an_empty_window_everywhere(tmp_path):
+    from hub.mcp_server import _get_active_sessions, _get_sessions
+
+    hours, old, recent = _cutoff_case()
+    db = tmp_path / "events.db"
+    store = EventStore(db)
+    for sid, ts in (("s-old", old), ("s-recent", recent)):
+        store.store({
+            "provider": "claude", "project": "acme/widget", "event_type": "user",
+            "timestamp": ts.strftime("%Y-%m-%dT%H:%M:%SZ"), "summary": sid,
+            "session_id": sid,
+        })
+        store.upsert_session({"id": sid, "provider": "claude", "project": "acme/widget"},
+                             ts.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    assert _get_active_sessions(str(db), hours=0) == []
+    assert _get_sessions(str(db), hours=0) == []
+    assert store.get_sessions(hours=0) == []
+    store.close()
+
+
 def test_hours_cutoff_helper_parses_all_stored_formats():
     from hub import localtime
 
