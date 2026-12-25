@@ -2259,7 +2259,8 @@ def main() -> None:
                     "previous/new value and provenance. Paginated and "
                     "resumable: each run asks elements without a timeline "
                     "marker or with a synced marker whose GraphQL status "
-                    "read is still pending, newest first. Idempotent: reading "
+                    "read is still pending, with Projects movement first and "
+                    "then newest first. Idempotent: reading "
                     "twice never duplicates. Before marking 404/410 elements "
                     "gone it checks the repo: an inaccessible repo (HTTP "
                     "403/404) leaves everything pending, is reported once and "
@@ -3750,10 +3751,12 @@ def cmd_repo_backfill_issue_events(args: argparse.Namespace) -> None:
     if client is None:
         sys.exit(1)
 
+    import time
     store = GitStore()
     budget = args.limit
     total_synced = 0
     remaining = 0
+    fetched_any = False
     failed_repos: list[str] = []
     for r in repos:
         name = f"{r.owner}/{r.repo}"
@@ -3793,11 +3796,14 @@ def cmd_repo_backfill_issue_events(args: argparse.Namespace) -> None:
         todo = missing[:budget]
         synced = failed = 0
         if todo:
+            if pause > 0 and fetched_any:
+                time.sleep(pause)
             synced, failed = fetch_issue_events(
                 store, client, repo_id, r.owner, r.repo, todo,
                 max_pages=None,
                 repo_accessible=True if access in (200, 304) else None,
                 pause=pause)
+            fetched_any = True
         budget -= len(todo)
         total_synced += synced
         left = len(store.list_issues_missing_events(repo_id))

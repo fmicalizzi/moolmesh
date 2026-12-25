@@ -84,11 +84,16 @@ written only when non-empty; a config without it does not change on save.
   identity instead of being attributed to the board's repo.
 - **GraphQL quota and failed board reads.** Projects polling is the largest
   consumer of GitHub's 5,000-point/hour GraphQL budget: with many registered
-  repos, one `projectsV2` repo query per repo per cycle plus one `items` query
-  (2 points) per board per minute exceeded the budget near the end of every
-  hour. Repo-linked project lists are now cached per repo for 10 minutes
+  repos, one `projectsV2` repo query per repo per cycle plus the card reads
+  (2 points per page of up to 100 cards; a board with more than 100 cards
+  paginates and a project linked to several repos is read once per linked
+  repo) every minute exceeded the budget near the end of every hour.
+  Repo-linked project lists are now cached per repo for 10 minutes
   (`REPO_PROJECTS_TTL`; a failed list is retried on the next cycle) while the
-  cards of every board are still read every 60 s. `GitHubClient.graphql`
+  cards of every board are still read every 60 s — the cache removes the
+  per-repo list query while card pages remain the main cost, and if the budget
+  is still exceeded the guard waits for the reset and reports it.
+  `GitHubClient.graphql`
   detects GraphQL `RATE_LIMIT` errors and a `remaining: 0` header per token,
   remembers the reset time (`graphql_blocked_seconds`, `graphql_remaining`,
   `graphql_last_error`, no token ever logged), returns `None` without making

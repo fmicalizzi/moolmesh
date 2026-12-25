@@ -86,12 +86,17 @@ escribe sólo si tiene contenido; un config sin ella no cambia al guardarse.
   conservan su identidad en vez de atribuirse al repo del tablero.
 - **Cuota GraphQL y lecturas fallidas del tablero.** El poll de Projects es el
   mayor consumidor del presupuesto GraphQL de 5.000 puntos/hora: con muchos
-  repos registrados, una consulta `projectsV2` por repo por ciclo más una
-  consulta `items` (2 puntos) por tablero por minuto agotaba el presupuesto
-  cerca del final de cada hora. La lista de proyectos vinculados a cada repo se
-  cachea ahora 10 minutos por repo (`REPO_PROJECTS_TTL`; una lista fallida se
-  reintenta en el ciclo siguiente) mientras las tarjetas de cada tablero se
-  siguen leyendo cada 60 s. `GitHubClient.graphql` detecta errores GraphQL
+  repos registrados, una consulta `projectsV2` por repo por ciclo más las
+  lecturas de tarjetas (2 puntos por página de hasta 100 tarjetas; un tablero
+  con más de 100 pagina y un proyecto vinculado a varios repos se lee una vez
+  por repo vinculado) cada minuto agotaba el presupuesto cerca del final de
+  cada hora. La lista de proyectos vinculados a cada repo se cachea ahora 10
+  minutos por repo (`REPO_PROJECTS_TTL`; una lista fallida se reintenta en el
+  ciclo siguiente) mientras las tarjetas de cada tablero se siguen leyendo
+  cada 60 s — el caché elimina la consulta de lista por repo mientras las
+  páginas de tarjetas siguen siendo el costo principal, y si el presupuesto
+  se supera igual, la guarda espera el reinicio y lo informa.
+  `GitHubClient.graphql` detecta errores GraphQL
   `RATE_LIMIT` y la cabecera `remaining: 0` por token, recuerda la hora de
   reinicio (`graphql_blocked_seconds`, `graphql_remaining`,
   `graphql_last_error`, nunca se loguea el token), devuelve `None` sin hacer

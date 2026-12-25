@@ -683,8 +683,9 @@ class GitHubHarvester:
         linked_ids = {str(p.get("id")) for p in projects
                       if isinstance(p, dict) and p.get("id")}
         owner_projects = self._get_owner_projects(owner)
+        owner_list_ok = isinstance(owner_projects, list)
         extra: list[dict] = []
-        if isinstance(owner_projects, list):
+        if owner_list_ok:
             for project in owner_projects:
                 if not isinstance(project, dict):
                     continue
@@ -696,10 +697,10 @@ class GitHubHarvester:
                     continue  # another linked repo is the project's home
                 extra.append(project)
         combined = projects + extra
-        if not repo_list_ok:
-            # Without the repo list we cannot discover linked projects; mark
-            # the stored ones that were not read as failed instead of losing
-            # the failure silently.
+        if not repo_list_ok or not owner_list_ok:
+            # Without a complete list (repo-linked or owner-level) we cannot
+            # discover every board of this repo; mark the stored ones that
+            # were not read as failed instead of losing the failure silently.
             combined_ids = {str(p.get("id")) for p in combined
                             if isinstance(p, dict) and p.get("id")}
             reason = self._graphql_last_error(owner) or (

@@ -158,6 +158,26 @@ class TestBoardFailuresHarvester:
         assert failed[0]["failures"] == 1
         assert "rate limit" in failed[0]["last_error"].lower()
 
+    def test_owner_list_failure_marks_stored_board_failed(self, store):
+        store.upsert_projects(1, [{"id": "P1", "title": "Board",
+                                   "number": 4}])
+        client = _BoardClient()
+        client.get_repo_projects_v2 = lambda owner, repo: []
+        client.get_owner_projects_v2 = lambda owner: None
+        client.last_error = "HTTP 500"
+        h = GitHubHarvester(store, client)
+        h._poll_projects(1, "acme", "widget")
+        failed = store.list_failed_projects(1)
+        assert failed and failed[0]["project_id"] == "P1"
+        assert failed[0]["failures"] == 1
+        assert "500" in failed[0]["last_error"]
+        # owner list recovers: the board is read and the failure clears
+        client.get_owner_projects_v2 = lambda owner: [
+            {"id": "P1", "title": "Board", "number": 4}]
+        h2 = GitHubHarvester(store, client)
+        h2._poll_projects(1, "acme", "widget")
+        assert store.list_failed_projects(1) == []
+
     def test_repo_linked_projects_discovered_once_per_ttl(self, store):
         client = _BoardClient()
         h = GitHubHarvester(store, client)

@@ -391,6 +391,32 @@ class TestBackfillCommand:
         assert len(client.calls) == 2
         assert store.list_issues_missing_events(1) == []
 
+    def test_pause_between_elements_across_repos(self, store, capsys):
+        rid2 = store.register_repo(_repo_cfg(
+            "/Users/u/work/acme/gadget", repo="gadget"))
+        self._seed(store, [1])
+        store.upsert_issues(rid2, [{
+            "number": 2, "title": "Issue 2", "state": "closed",
+            "created_at": "2026-10-01T00:00:00Z",
+            "updated_at": "2026-10-02T00:00:00Z"}])
+        client = _TimelineClient({1: (200, []), 2: (200, [])})
+        from hub import cli
+        cfg = type("C", (), {"repos": [
+            _repo_cfg(),
+            _repo_cfg("/Users/u/work/acme/gadget", repo="gadget")],
+            "reference_patterns": []})()
+        args = argparse.Namespace(
+            path="/Users/u/work/acme/widget", all_registered=True,
+            limit=10, pause=0.5, all_items=False)
+        with patch("hub.config.load_config", return_value=cfg), \
+                patch.object(cli, "_github_client_for", return_value=client), \
+                patch.object(GitStore, "DEFAULT_DB_PATH", store.db_path), \
+                patch("time.sleep") as sleep:
+            cli.cmd_repo_backfill_issue_events(args)
+        assert sorted(client.calls) == [1, 2]
+        # one element per repo: the only pause is at the repo boundary
+        assert [c.args[0] for c in sleep.call_args_list] == [0.5]
+
     def test_failure_exits_nonzero_and_keeps_missing(self, store, capsys):
         self._seed(store, [1, 2])
         client = _TimelineClient({1: (200, []), 2: (500, None)})
