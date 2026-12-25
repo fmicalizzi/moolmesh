@@ -769,6 +769,12 @@ class DashboardServer:
                             self.send_error(404)
                         else:
                             self._serve_json(server_ref.tmux_service.document())
+                    case "/api/tmux/schema":
+                        if server_ref.tmux_service is None:
+                            self.send_error(404)
+                        else:
+                            from hub.tmux.schema import api_schema
+                            self._serve_json(api_schema())
                     case _ if self.path.startswith("/api/tmux/activity"):
                         if server_ref.tmux_service is None:
                             self.send_error(404)

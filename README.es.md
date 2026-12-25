@@ -581,7 +581,7 @@ La vista muestra máquina → sesión → ventana → pane, con:
 
 ```bash
 mool tmux status [--json]              # una línea por pane, o el documento JSON de /api/tmux
-mool tmux serve [--host H] [--port P]  # servidor sólo-tmux: /tmux, /api/tmux, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute, /api/tmux/order
+mool tmux serve [--host H] [--port P]  # servidor sólo-tmux: /tmux, /api/tmux, /api/tmux/schema, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute, /api/tmux/order
 mool tmux demo [--stop]                # sesión falsa y desechable mool-demo; --stop la borra
 ```
 
@@ -833,7 +833,7 @@ Comandos:
                          rollup, classify, portfolio, delivery, root add|list|remove
   tmux status [--json]   Una línea por pane, o el documento JSON de /api/tmux con --json
   tmux serve [--host H] [--port P]
-                         Servidor sólo-tmux: /tmux, /api/tmux, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute, /api/tmux/order
+                         Servidor sólo-tmux: /tmux, /api/tmux, /api/tmux/schema, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute, /api/tmux/order
   tmux demo [--stop]     Crear o borrar una sesión tmux falsa y desechable
   mcp setup [TARGET]     Configurar servidor MCP (claude-code|claude-desktop|cursor|codex|qwen|opencode|antigravity|json)
   query events           Eventos recientes como JSON

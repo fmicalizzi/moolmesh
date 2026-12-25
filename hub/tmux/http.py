@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 from hub.http_guard import reject_bad_host
 from hub.log import get
 from hub.tmux.activity import activity_document
+from hub.tmux.schema import api_schema
 from hub.tmux.service import TmuxService
 
 log = get("tmux.http")
@@ -250,6 +251,9 @@ def _handler_for(service: TmuxService, bind_host: str = "",
                 return
             if path == "/api/tmux":
                 self._serve_json(service.document())
+                return
+            if path == "/api/tmux/schema":
+                self._serve_json(api_schema())
                 return
             if path == "/api/tmux/activity":
                 self._serve_json(activity_payload(
