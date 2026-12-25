@@ -3,7 +3,8 @@
 `mool activity export` writes a deterministic JSON document with the
 coordination data cached in `github.db`: issues and pull requests active in a
 range of local days, their Projects v2 board fields, the references extracted
-from their text and the API, and their timeline status history. It is the
+from their text and the API, and their status history (REST timeline,
+GraphQL Project status history and board option-field diffs). It is the
 per-item companion to [`snapshot.v1`](snapshot.v1.md):
 
 - `snapshot.v1` stays the contract for period **counts** and merged-PR stats
@@ -13,27 +14,41 @@ per-item companion to [`snapshot.v1`](snapshot.v1.md):
 - `mool-ops.activity` (in the external mool-ops repo) is a different file with
   per-local-day counts; this schema does not replace or contradict it.
 
-Contract version: `schema_version` `"1.0"` (`schema: "activity.v1"`,
+Contract version: `schema_version` `"1.1"` (`schema: "activity.v1"`,
 `kind: "moolmesh.activity"`). A new optional field bumps the minor; a removal
-or rename the major.
+or rename the major. `1.1` is additive on top of `1.0`: board cards gain
+`content_repo` and are unique document-wide by `(project_id, item_id)` (all
+cards of the exported boards, no `content_number` filter; `content_number` is
+`null` for a DraftIssue); events gain `project_id`, `project` and `source`;
+and `--reference-sources` filters reference origins. Existing keys, shapes and
+semantics of `elements` and references are unchanged.
 
 ```
 mool activity export --since YYYY-MM-DD --until YYYY-MM-DD \
-    [--repo OWNER/NAME ...] [--output FILE] [--allow-incomplete]
+    [--repo OWNER/NAME ...] [--reference-sources SOURCES] \
+    [--output FILE] [--allow-incomplete]
 ```
+
+`--reference-sources` is an optional comma-separated list of reference
+origins (`title`, `body`, `comment`, `api`); absent means all of them (the
+`1.0` behaviour). An unknown origin is a bad argument (exit 2).
 
 Read-only: `github.db` is opened `mode=ro`; there is no GitHub API call and no
 migration. On a `github.db` from before the coordination migrations the export
 still works without migrating it: legacy board cards come out with
-`project_id: ""` and `fields: []`, and `references` and `events` are empty.
-`exclude_owners` / `exclude_repos` repos answer exactly like unregistered ones.
+`project_id: ""`, `content_repo: ""` and `fields: []`, and `references` and
+`events` are empty. On a database between migrations 11 and 12 (coordination
+tables without the latest additive columns) `content_repo` is `""` and legacy
+events come out with `project_id: ""`, `project: ""` and `source:
+"timeline"`. `exclude_owners` / `exclude_repos` repos answer exactly like
+unregistered ones.
 
 ## Example (fictional)
 
 ```json
 {
   "schema": "activity.v1",
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "kind": "moolmesh.activity",
   "timezone": "America/Costa_Rica",
   "period": {"start": "2026-11-02", "end": "2026-11-03", "days": 2},
@@ -73,6 +88,7 @@ still works without migrating it: legacy board cards come out with
           "project": "Acme Roadmap",
           "content_type": "PullRequest",
           "content_number": 10,
+          "content_repo": "acme-dev/portal",
           "title": "fix(cart): keep coupon after refresh",
           "status": "In review",
           "fields": [
@@ -92,9 +108,12 @@ still works without migrating it: legacy board cards come out with
          "target_number": 5, "target_code": ""}
       ],
       "events": [
-        {"item_number": 10, "event_id": "12345", "event_type": "status_changed",
-         "field": "Estado", "old_value": "In progress", "new_value": "In review",
-         "actor": "alice", "occurred_at": "2026-11-02T15:00:00Z"}
+        {"item_number": 10, "event_id": "PVTE_12345",
+         "event_type": "status_changed", "field": "Status",
+         "old_value": "In progress", "new_value": "In review",
+         "actor": "alice", "occurred_at": "2026-11-02T15:00:00Z",
+         "project_id": "PVT_board", "project": "Acme Roadmap",
+         "source": "graphql"}
       ],
       "notes": []
     }
@@ -107,7 +126,7 @@ still works without migrating it: legacy board cards come out with
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | string | Always `"activity.v1"`. |
-| `schema_version` | string | `"1.0"`; follows the contract-version rule above. |
+| `schema_version` | string | `"1.1"`; follows the contract-version rule above. |
 | `kind` | string | Always `"moolmesh.activity"` (distinct from `mool-ops.activity`). |
 | `timezone` | string | Zone that defines local days: `[user] timezone`, `"UTC"` or the named system zone, same rule as `snapshot.v1`. |
 | `period` | object | `start`, `end` (local days, inclusive), `days`. |
@@ -121,9 +140,9 @@ still works without migrating it: legacy board cards come out with
 | `org` | string | Client alias of the owner (`client_owner_aliases` / registry), else the owner, same rule as `snapshot.v1`'s `org`. |
 | `freshness` | object | `complete: true` when the repo's last successful GitHub sync happened after the end of `until`; otherwise `complete: false` plus `last_github_sync_at` (UTC or `null`) and a note. Without `--allow-incomplete` an incomplete repo is refused (exit 3). |
 | `elements` | array | Issues and PRs active in the period, sorted by `number`. |
-| `board` | array | Current Projects v2 cards of those elements (change 1), sorted by `(project_id, item_id)`. |
+| `board` | array | Current Projects v2 cards of the repo's boards (change 1), unique document-wide by `(project_id, item_id)`, sorted by `(project_id, item_id)`. |
 | `references` | array | References whose `source_number` is an element of this export (change 2), sorted by the tuple below. |
-| `events` | array | Timeline status history of the exported elements (change 3), oldest first by `(item_number, occurred_at, event_id)`. |
+| `events` | array | Status history of the exported elements (change 3), oldest first by `(item_number, occurred_at, event_id)`, with provenance in `source`. |
 | `notes` | array of strings | Automatic notes (e.g. an incomplete period allowed with `--allow-incomplete`). |
 
 ### Element selection
@@ -155,20 +174,31 @@ Elements are the full cached row, not only the change of the period.
 | `pr.additions`, `pr.deletions`, `pr.files_changed` | integer or `null` | Cached per-PR stats; `null` until fetched. |
 | `pr.closes` | array of strings | Sorted qualified `owner/repo#n` from GitHub's closing references (`github_pr_closing_refs`), the same form as `snapshot.v1`'s `by_pr[].closes`. |
 
-### `board[]` (change 1)
+### `board[]` (change 1, `1.1`)
 
-Only cards whose `content_number` is an exported element number are included.
-Fields are sorted by `name`; each field keeps its type:
+Every card stored in the boards of the exported repos is included: cards are
+**not** filtered by `content_number` against the elements of the repo the
+board belongs to, so cross-repo cards (content from another repo) and cards
+whose content is outside the period are present. Cards are **unique
+document-wide by `(project_id, item_id)`**: a project linked to several repos
+is stored under each and would repeat its cards, so the first repo in document
+order keeps the card and the others omit it; `content_repo` says where the
+content lives. Fields are sorted by `name`; each field keeps its type:
 
 | Field | Type | Meaning |
 |---|---|---|
 | `item_id`, `project_id`, `project` | string | Card id, Project v2 id and title. |
 | `content_type` | string | `Issue`, `PullRequest` or `DraftIssue` as stored. |
-| `content_number` | integer | Issue/PR number (joins to `elements[].number`). |
+| `content_number` | integer or `null` | Issue/PR number (joins to `elements[].number`); `null` for a DraftIssue card. |
+| `content_repo` | string | `owner/repo` of the card's issue/PR content (`""` for a draft or a legacy row cached before migration 12). |
 | `title`, `status` | string / string or null | Card title and its `Status` value (if any). |
 | `fields` | array | Each `{name, type}` plus optional `value`, `date`, `number`, `detail`: `type` is `single_select`, `iteration`, `date`, `number` or `text`; `date` holds the ISO date for `date` fields (also in `value`), `number` the numeric value for `number` fields, `detail` the iteration metadata (`iteration_id`, `start_date`, `duration`) when present. |
 
 ### `references[]` (change 2)
+
+`--reference-sources` keeps only references whose `source_field` is in the
+given comma-separated list (`title`, `body`, `comment`, `api`); without it all
+origins are exported.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -180,21 +210,53 @@ Fields are sorted by `name`; each field keeps its type:
 | `target_number` | integer | Target issue/PR number; `0` for external codes. |
 | `target_code` | string | Matched external code; empty otherwise. |
 
-### `events[]` (change 3)
+### `events[]` (change 3, `1.1`)
 
 | Field | Type | Meaning |
 |---|---|---|
 | `item_number` | integer | Element number. |
-| `event_id` | string | GitHub event id or deterministic `h:<sha1>`. |
+| `event_id` | string | GitHub/GraphQL event id, deterministic `h:<sha1>` for a synthetic timeline event or `diff:<sha1>` for a poll diff. |
 | `event_type` | string | `closed`, `reopened` or `status_changed`. |
-| `field` | string | Project field name for `status_changed` (usually `Status`); empty for closed/reopened. |
-| `old_value`, `new_value` | string or `null` | Previous/new value (`open`→`closed`, `closed`→`open`, or the Project status/column values GitHub reports). |
-| `actor` | string or `null` | GitHub login. |
+| `field` | string | Project field name for `status_changed` (usually `Status`, or any option field captured by a poll diff); empty for closed/reopened. |
+| `old_value`, `new_value` | string or `null` | Previous/new value (`open`→`closed`, `closed`→`open`, or the Project option values). |
+| `actor` | string or `null` | GitHub login; `null` on a poll diff (GitHub does not expose the actor there). |
 | `occurred_at` | string | UTC `YYYY-MM-DDTHH:MM:SSZ`. |
+| `project_id` | string | Projects v2 node id for `status_changed`; `""` for closed/reopened or unknown/legacy rows. |
+| `project` | string | Projects v2 title when known; `""` otherwise. |
+| `source` | string | Provenance: `timeline` (REST issue timeline), `graphql` (GraphQL `ProjectV2ItemStatusChangedEvent`) or `diff` (poll diff of board option fields). |
+
+#### Precision of each history path
+
+- **REST timeline (`source = "timeline"`)**: `closed`/`reopened` are exact
+  (GitHub event id, date, actor). GitHub only includes Project status/column
+  events (`project_v2_item_status_changed`, `moved_columns_in_project`) when
+  it records them; when present they are stored with their exact date, actor
+  and project id.
+- **GraphQL status history (`source = "graphql"`)**: reads
+  `ProjectV2ItemStatusChangedEvent` from the issue/PR `timelineItems` (field
+  `Status`, old/new status, exact `createdAt`, actor, project id/title;
+  paginated with `pageInfo`/`after`; a failed read is retried by the next
+  backfill and does not discard `closed`/`reopened`). It covers the `Status`
+  field only. While GitHub records these events they are the exact history;
+  GitHub stopped writing them to the timeline for most Status changes around
+  2026-09-24, so recent changes may not appear there.
+- **Poll diff (`source = "diff"`)**: every Projects v2 poll compares the stored
+  `single_select` and `iteration` fields of each card with the new read and
+  stores a `status_changed` event for each changed value (old value, new
+  value, project id, `actor = null`). The date is the **poll time**, i.e. an
+  upper bound on when the change happened; the first read of a card emits no
+  events. Only the project's home copy (lowest linked repo) emits them and
+  they are attributed to the card's `content_repo` when that repo is
+  registered. A matching event already stored (another repo copy, or a
+  timeline/GraphQL event within one hour) is not duplicated, and a later
+  GraphQL/timeline event replaces the matching poll diff. This is the path
+  that captures historical option-field changes GitHub no longer puts on the
+  timeline, at poll-time precision and without an actor.
 
 ## Determinism
 
-Two exports of the same `--since`/`--until`/`--repo` arguments over the same
+Two exports of the same `--since`/`--until`/`--repo`/`--reference-sources`
+arguments over the same
 `github.db` produce byte-identical text: every array has a fixed sort order,
 `json.dumps(..., sort_keys=True, indent=2, ensure_ascii=False)` plus a trailing
 newline, and there is no generation time. A repo with
@@ -208,7 +270,7 @@ and is therefore not reproducible by nature, like an incomplete
 |---|---|
 | `0` | OK (stdout or `--output` atomically). |
 | `1` | Repo not registered/excluded, no `github.db` or no repos to export. |
-| `2` | Bad arguments (`--since`/`--until` not dates, `since > until`, malformed repo). |
+| `2` | Bad arguments (`--since`/`--until` not dates, `since > until`, malformed repo, unknown reference source). |
 | `3` | The period is not covered by the last GitHub sync of a requested repo; pass `--allow-incomplete` to export it marked `freshness.complete = false`. |
 
 ## JSON Schema

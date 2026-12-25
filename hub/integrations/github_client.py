@@ -541,6 +541,79 @@ class GitHubClient:
             after = cursor
         return nodes_all
 
+    def get_owner_projects_v2(self, owner: str) -> list[dict] | None:
+        """All Projects v2 owned by an organization or user, paginated.
+
+        A project can live at ``github.com/orgs/<owner>/projects/<n>`` or
+        ``github.com/users/<owner>/projects/<n>`` without being linked to any
+        repository (``repository.projectsV2`` misses it). Both holders are
+        asked in the same query; GraphQL answers an error for the half that
+        does not exist (an org login on ``user`` or vice versa), so
+        ``allow_partial`` keeps the valid half. Returns ``None`` when a page
+        fails or pagination cannot continue, so callers keep the previous
+        boards; an owner with no such project returns ``[]``.
+        """
+        query = f"""
+        query($login: String!, $after: String) {{
+          organization(login: $login) {{
+            projectsV2(first: {self.PROJECTS_FIRST}, after: $after) {{
+              nodes {{ id title number }}
+              pageInfo {{ hasNextPage endCursor }}
+            }}
+          }}
+          user(login: $login) {{
+            projectsV2(first: {self.PROJECTS_FIRST}, after: $after) {{
+              nodes {{ id title number }}
+              pageInfo {{ hasNextPage endCursor }}
+            }}
+          }}
+        }}"""
+        nodes_all: list[dict] = []
+        after = None
+        seen: set[str] = set()
+        holder_kind: str | None = None
+        while True:
+            variables: dict[str, Any] = {"login": owner}
+            if after:
+                variables["after"] = after
+            data = self.graphql(query, variables, allow_partial=True,
+                                owner=owner)
+            if not isinstance(data, dict):
+                return None
+            holder = None
+            for kind in ("organization", "user"):
+                candidate = data.get(kind)
+                if not isinstance(candidate, dict):
+                    continue
+                conn = candidate.get("projectsV2")
+                if isinstance(conn, dict):
+                    holder = conn
+                    holder_kind = kind
+                    break
+            if holder is None:
+                # A later page lost its holder: incomplete read. On the first
+                # page neither owner type resolved (not an org/user or no
+                # access): no projects to report.
+                if holder_kind is not None:
+                    return None
+                return []
+            for node in holder.get("nodes") or []:
+                if not isinstance(node, dict) or not node.get("id"):
+                    continue
+                nodes_all.append(node)
+                self._project_owners[str(node["id"])] = owner
+            page_info = holder.get("pageInfo") or {}
+            if not page_info.get("hasNextPage"):
+                break
+            cursor = page_info.get("endCursor")
+            if not cursor or cursor in seen:
+                _log.warning("Projects owner %s (%s): hasNextPage sin cursor"
+                             " válido; lectura incompleta", owner, holder_kind)
+                return None
+            seen.add(cursor)
+            after = cursor
+        return nodes_all
+
     def get_project_by_owner_number(self, owner: str,
                                     number: int) -> dict | None:
         """Find a Project v2 by its owner (organization OR user) and number.
@@ -587,9 +660,11 @@ class GitHubClient:
                   }}
                   content {{
                     ... on Issue {{ title number state
+                      repository {{ nameWithOwner }}
                       assignees(first: 5) {{ nodes {{ login }} }}
                     }}
                     ... on PullRequest {{ title number state merged
+                      repository {{ nameWithOwner }}
                       assignees(first: 5) {{ nodes {{ login }} }}
                     }}
                     ... on DraftIssue {{ title id }}
@@ -726,11 +801,15 @@ class GitHubClient:
                 content_type = "Issue"
             else:
                 content_type = "DraftIssue"
+            repo_obj = (content.get("repository")
+                        if isinstance(content.get("repository"), dict) else {})
+            content_repo = str(repo_obj.get("nameWithOwner") or "")
 
             items.append({
                 "item_id": node["id"],
                 "content_type": content_type,
                 "content_number": content.get("number"),
+                "content_repo": content_repo,
                 "title": content.get("title", ""),
                 "state": content.get("state", ""),
                 "status": status,
@@ -882,6 +961,108 @@ class GitHubClient:
         if not isinstance(conn, dict):
             return None
         return conn
+
+    PROJECT_STATUS_TIMELINE_FIRST = 100
+
+    def get_issue_status_history(
+        self, owner: str, repo: str, number: int,
+        max_pages: int | None = 10,
+    ) -> list[dict] | None:
+        """Project Status changes from the issue/PR GraphQL timeline.
+
+        Reads ``ProjectV2ItemStatusChangedEvent`` on ``timelineItems`` of the
+        issue **or** pull request (one number belongs to one of them; a null
+        content field is not an error). Each event carries ``id``,
+        ``createdAt``, ``actor { login }``, ``previousStatus``, ``status``
+        and ``project { id title }``. Paginated with ``pageInfo``/``after``;
+        ``max_pages=None`` reads every page (backfill), the bounded default
+        is the poll. Returns ``None`` when a page fails or a cursor is missing
+        or repeated, so the caller can retry; an empty timeline returns [].
+        """
+        query = f"""
+        query($owner: String!, $repo: String!, $number: Int!,
+              $after: String) {{
+          repository(owner: $owner, name: $repo) {{
+            issue(number: $number) {{
+              timelineItems(first: {self.PROJECT_STATUS_TIMELINE_FIRST},
+                            after: $after,
+                            itemTypes: [PROJECT_V2_ITEM_STATUS_CHANGED_EVENT]) {{
+                nodes {{
+                  __typename
+                  ... on ProjectV2ItemStatusChangedEvent {{
+                    id createdAt previousStatus status
+                    actor {{ login }}
+                    project {{ id title }}
+                  }}
+                }}
+                pageInfo {{ hasNextPage endCursor }}
+              }}
+            }}
+            pullRequest(number: $number) {{
+              timelineItems(first: {self.PROJECT_STATUS_TIMELINE_FIRST},
+                            after: $after,
+                            itemTypes: [PROJECT_V2_ITEM_STATUS_CHANGED_EVENT]) {{
+                nodes {{
+                  __typename
+                  ... on ProjectV2ItemStatusChangedEvent {{
+                    id createdAt previousStatus status
+                    actor {{ login }}
+                    project {{ id title }}
+                  }}
+                }}
+                pageInfo {{ hasNextPage endCursor }}
+              }}
+            }}
+          }}
+        }}"""
+        events: list[dict] = []
+        after = None
+        seen: set[str] = set()
+        pages = 0
+        while True:
+            variables: dict[str, Any] = {
+                "owner": owner, "repo": repo, "number": int(number)}
+            if after:
+                variables["after"] = after
+            data = self.graphql(query, variables, allow_partial=True,
+                                owner=owner)
+            if not isinstance(data, dict):
+                return None
+            repository = data.get("repository")
+            if not isinstance(repository, dict):
+                return None
+            conn = None
+            for kind in ("issue", "pullRequest"):
+                holder = repository.get(kind)
+                if not isinstance(holder, dict):
+                    continue
+                candidate = holder.get("timelineItems")
+                if isinstance(candidate, dict):
+                    conn = candidate
+                    break
+            if conn is None:
+                # The number exists in neither connection (deleted or not a
+                # number GitHub returns): empty history, not a failed read.
+                return events
+            nodes = conn.get("nodes")
+            if nodes is not None and not isinstance(nodes, list):
+                return None
+            events.extend(n for n in (nodes or []) if isinstance(n, dict))
+            pages += 1
+            page_info = conn.get("pageInfo") or {}
+            if not page_info.get("hasNextPage"):
+                break
+            if max_pages is not None and pages >= max_pages:
+                break
+            cursor = page_info.get("endCursor")
+            if not cursor or cursor in seen:
+                _log.warning("Issue status history %s/%s#%s: hasNextPage sin"
+                             " cursor válido; lectura incompleta", owner,
+                             repo, number)
+                return None
+            seen.add(cursor)
+            after = cursor
+        return events
 
     def list_issue_timeline(
         self, owner: str, repo: str, number: int,

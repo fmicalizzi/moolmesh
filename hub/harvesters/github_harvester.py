@@ -47,6 +47,7 @@ class GitHubHarvester:
     MAX_HIERARCHY_PER_POLL: int = 50
     MAX_ISSUE_EVENTS_PER_POLL: int = 20
     ISSUE_COMMENTS_PER_PAGE: int = 100
+    OWNER_PROJECTS_TTL: float = 60.0
 
     def __init__(self, git_store: GitStore, github_client: GitHubClient,
                  sse_buffer: collections.deque | None = None):
@@ -75,6 +76,8 @@ class GitHubHarvester:
         # E20 change 6: ETag and default branch per clone-less repo.
         self._remote_commit_etags: dict[int, str] = {}
         self._remote_branches: dict[int, str] = {}
+        # Owner-level Projects v2 discovery, cached per poll cycle.
+        self._owner_projects_cache: dict[str, tuple[float, list | None]] = {}
 
     def start(self) -> None:
         self._running = True
@@ -495,24 +498,60 @@ class GitHubHarvester:
 
         self._store.upsert_milestones(repo_id, milestones)
 
+    def _get_owner_projects(self, owner: str) -> list[dict] | None:
+        """Projects v2 owned by ``owner`` (org or user), cached per poll."""
+        getter = getattr(self._client, "get_owner_projects_v2", None)
+        if not callable(getter):
+            return None
+        key = owner.lower()
+        now = time.monotonic()
+        cached = self._owner_projects_cache.get(key)
+        if cached is not None and now - cached[0] < self.OWNER_PROJECTS_TTL:
+            return cached[1]
+        try:
+            projects = getter(owner)
+        except Exception:
+            _log.warning("Projects dueño %s: error inesperado", owner,
+                         exc_info=True)
+            projects = None
+        self._owner_projects_cache[key] = (now, projects)
+        return projects
+
     def _poll_projects(self, repo_id: int, owner: str, repo: str) -> None:
-        """Fetch Projects v2 via GraphQL."""
-        projects = self._client.get_repo_projects_v2(owner, repo)
-        if projects is None:
-            return  # incomplete/failed project list: keep everything
-        if not projects:
-            removed = self._store.prune_unassigned_project_items(repo_id)
-            if removed:
-                _log.info("Projects %s/%s: %d tarjetas viejas sin proyecto "
-                          "podadas", owner, repo, removed)
+        """Fetch Projects v2 linked to the repo and owned by its owner."""
+        repo_projects = self._client.get_repo_projects_v2(owner, repo)
+        repo_list_ok = isinstance(repo_projects, list)
+        projects: list[dict] = list(repo_projects) if repo_list_ok else []
+        linked_ids = {str(p.get("id")) for p in projects
+                      if isinstance(p, dict) and p.get("id")}
+        owner_projects = self._get_owner_projects(owner)
+        extra: list[dict] = []
+        if isinstance(owner_projects, list):
+            for project in owner_projects:
+                if not isinstance(project, dict):
+                    continue
+                pid = str(project.get("id") or "")
+                if not pid or pid in linked_ids:
+                    continue
+                home = self._store.get_project_home(pid)
+                if home is not None and home != repo_id:
+                    continue  # another linked repo is the project's home
+                extra.append(project)
+        combined = projects + extra
+        if not combined:
+            if repo_list_ok:
+                removed = self._store.prune_unassigned_project_items(repo_id)
+                if removed:
+                    _log.info("Projects %s/%s: %d tarjetas viejas sin proyecto "
+                              "podadas", owner, repo, removed)
             return
 
         self._store.upsert_projects(repo_id, [
             {**project, "owner": project.get("owner") or owner}
-            for project in projects
+            for project in combined
         ])
         all_projects_ok = True
-        for project in projects:
+        for project in combined:
             project_id = project["id"]
             project_title = project.get("title", "")
 
@@ -553,7 +592,7 @@ class GitHubHarvester:
             self._store.upsert_project_items(
                 repo_id, all_items, prune=True, project_ids=[project_id])
 
-        if all_projects_ok:
+        if all_projects_ok and repo_list_ok:
             removed = self._store.prune_unassigned_project_items(repo_id)
             if removed:
                 _log.info("Projects %s/%s: %d tarjetas viejas sin proyecto "
@@ -829,6 +868,12 @@ def parse_timeline_events(raw_events: list[dict]) -> list[dict]:
                 kind, occurred_at, actor or "", field or "",
                 old_value or "", new_value or ""))
             event_id = "h:" + hashlib.sha1(seed.encode("utf-8")).hexdigest()
+        project_id = ""
+        if event_type == "status_changed":
+            raw_project = event.get("project_id")
+            if raw_project is None and isinstance(event.get("project"), dict):
+                raw_project = event["project"].get("id")
+            project_id = str(raw_project or "")
         out.append({
             "event_id": event_id,
             "event_type": event_type,
@@ -837,8 +882,89 @@ def parse_timeline_events(raw_events: list[dict]) -> list[dict]:
             "new_value": new_value,
             "actor": actor,
             "occurred_at": occurred_at,
+            "project_id": project_id,
+            "source": "timeline",
         })
     return out
+
+
+def parse_status_history_events(raw_events: list[dict] | None) -> list[dict]:
+    """Normalize GraphQL ``ProjectV2ItemStatusChangedEvent`` nodes.
+
+    Each node carries the Node ``id``, ``createdAt``, ``actor { login }``,
+    ``previousStatus``/``status`` and ``project { id title }``. Stored as
+    ``status_changed`` events on the ``Status`` field with
+    ``source = 'graphql'`` (exact time and actor while GitHub records them).
+    """
+    out: list[dict] = []
+    for event in raw_events or []:
+        if not isinstance(event, dict):
+            continue
+        typename = str(event.get("__typename") or "")
+        if typename and typename != "ProjectV2ItemStatusChangedEvent":
+            continue
+        occurred_at = event.get("createdAt") or event.get("created_at") or ""
+        if not occurred_at:
+            continue
+        old_value = event.get("previousStatus")
+        new_value = event.get("status")
+        if old_value is None and new_value is None:
+            continue
+        actor_obj = event.get("actor")
+        actor = (actor_obj.get("login") if isinstance(actor_obj, dict)
+                 else event.get("actor") if isinstance(event.get("actor"), str)
+                 else None)
+        project_obj = event.get("project")
+        project_id = ""
+        if isinstance(project_obj, dict):
+            project_id = str(project_obj.get("id") or "")
+        elif event.get("project_id") is not None:
+            project_id = str(event.get("project_id"))
+        raw_id = event.get("id")
+        if raw_id is not None:
+            event_id = str(raw_id)
+        else:
+            seed = "|".join(("graphql", occurred_at, actor or "",
+                             str(old_value or ""), str(new_value or ""),
+                             project_id))
+            event_id = "g:" + hashlib.sha1(seed.encode("utf-8")).hexdigest()
+        out.append({
+            "event_id": event_id,
+            "event_type": "status_changed",
+            "field": "Status",
+            "old_value": old_value,
+            "new_value": new_value,
+            "actor": actor,
+            "occurred_at": occurred_at,
+            "project_id": project_id,
+            "source": "graphql",
+        })
+    return out
+
+
+def _merge_status_history(timeline_events: list[dict],
+                          status_events: list[dict] | None) -> list[dict]:
+    """Combine REST timeline events with GraphQL status history.
+
+    When the GraphQL read succeeded, its status events are authoritative and
+    a REST ``status_changed`` describing the same transition (same field,
+    values and second) is dropped. Closed/reopened and any non-status REST
+    event stay. On a failed GraphQL read (``None``) the REST events are kept.
+    """
+    if status_events is None:
+        return timeline_events
+
+    def signature(ev: dict) -> tuple:
+        return (ev.get("event_type") or "", ev.get("field") or "",
+                ev.get("old_value"), ev.get("new_value"),
+                _to_local_naive(ev.get("occurred_at") or ""))
+
+    status_sigs = {signature(ev) for ev in status_events}
+    merged = [ev for ev in timeline_events
+              if not (ev.get("event_type") == "status_changed"
+                      and signature(ev) in status_sigs)]
+    merged.extend(status_events)
+    return merged
 
 
 def fetch_issue_events(store: GitStore, client: GitHubClient, repo_id: int,
@@ -923,9 +1049,30 @@ def fetch_issue_events(store: GitStore, client: GitHubClient, repo_id: int,
             failed += 1
             continue
         events = parse_timeline_events(raw_events)
+        status_events: list[dict] | None = None
+        status_synced = True
+        status_getter = getattr(client, "get_issue_status_history", None)
+        if callable(status_getter):
+            try:
+                raw_status = status_getter(owner, repo, int(number),
+                                           max_pages=max_pages)
+            except Exception:
+                _log.warning("Issue status history %s/%s#%s: error inesperado",
+                             owner, repo, number, exc_info=True)
+                raw_status = None
+            if raw_status is None:
+                status_synced = False
+                _log.info("Issue status history %s/%s#%s: lectura fallida;"
+                          " queda pendiente para el próximo backfill",
+                          owner, repo, number)
+            else:
+                status_events = parse_status_history_events(raw_status)
+        events = _merge_status_history(events, status_events)
         try:
             store.upsert_issue_events(repo_id, int(number), events)
-            store.mark_issue_events_synced(repo_id, int(number), len(events))
+            store.mark_issue_events_synced(
+                repo_id, int(number), len(events),
+                status_synced=status_synced)
         except sqlite3.Error:
             _log.warning("Issue timeline %s/%s#%s: no se pudo guardar", owner,
                          repo, number, exc_info=True)

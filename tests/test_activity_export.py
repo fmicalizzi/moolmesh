@@ -130,7 +130,7 @@ class TestDocument:
     def test_header_and_repo_shape(self, seeded):
         doc = _build(seeded)
         assert doc["schema"] == "activity.v1"
-        assert doc["schema_version"] == "1.0"
+        assert doc["schema_version"] == "1.1"
         assert doc["kind"] == "moolmesh.activity"
         assert doc["timezone"] == "UTC"
         assert doc["period"] == {"start": "2026-11-02", "end": "2026-11-03",
@@ -166,11 +166,15 @@ class TestDocument:
         # #4 is outside the period and has no event in it.
         assert 4 not in by_num
 
-    def test_board_cards_filtered_and_typed(self, seeded):
+    def test_board_cards_unique_and_typed(self, seeded):
         r = _build(seeded)["repos"][0]
-        assert [c["item_id"] for c in r["board"]] == ["item-1", "item-10"]
+        # Every card of the repo's board is exported, even when its element
+        # is outside the period (cross-repo and inactive cards included).
+        assert [c["item_id"] for c in r["board"]] == [
+            "item-1", "item-10", "item-4"]
         card = r["board"][0]
         assert card["project_id"] == "P1" and card["content_number"] == 1
+        assert card["content_repo"] == ""
         assert card["status"] == "Done"
         fields = {f["name"]: f for f in card["fields"]}
         assert [f["name"] for f in card["fields"]] == sorted(fields)
@@ -315,7 +319,8 @@ class TestLegacyDatabase:
         assert repo["board"] == [{
             "item_id": "legacy-1", "project_id": "", "project": "Old Board",
             "content_type": "Issue", "content_number": 5,
-            "title": "Old issue", "status": "Todo", "fields": [],
+            "content_repo": "", "title": "Old issue", "status": "Todo",
+            "fields": [],
         }]
         assert repo["references"] == []
         assert repo["events"] == []
@@ -398,4 +403,5 @@ class TestCli:
         out = capsys.readouterr().out
         assert "--since" in out and "--until" in out
         assert "--repo" in out and "--allow-incomplete" in out
+        assert "--reference-sources" in out
         assert "activity.v1" in out

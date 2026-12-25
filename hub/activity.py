@@ -29,11 +29,45 @@ from typing import Any
 from hub import localtime
 
 SCHEMA = "activity.v1"
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
 KIND = "moolmesh.activity"
 
 EXIT_CODES = {"bad_args": 2, "not_registered": 1, "no_data": 1,
               "incomplete": 3}
+REFERENCE_SOURCES = ("title", "body", "comment", "api")
+
+
+def parse_reference_sources(value: Any) -> set[str] | None:
+    """Normalize ``--reference-sources`` (comma list or list) or raise.
+
+    ``None`` and an empty value mean every source (the default contract).
+    Each token must be one of ``title``, ``body``, ``comment`` or ``api``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        raw = value.split(",")
+    else:
+        try:
+            raw = []
+            for item in value:
+                if item is None:
+                    continue
+                raw.extend(str(item).split(","))
+        except TypeError:
+            raw = [str(value)]
+    chosen: set[str] = set()
+    for token in raw:
+        name = str(token).strip().lower()
+        if not name:
+            continue
+        if name not in REFERENCE_SOURCES:
+            raise ActivityError(
+                "bad_args",
+                "reference sources must be a comma-separated list of "
+                f"{', '.join(REFERENCE_SOURCES)} (got {name!r})")
+        chosen.add(name)
+    return chosen or None
 
 
 class ActivityError(Exception):
@@ -98,7 +132,8 @@ def _table_names(conn: sqlite3.Connection) -> set[str]:
 
 def _load_repo(conn: sqlite3.Connection, row: sqlite3.Row,
                tables: set[str], zone: Any, since: str, until: str,
-               allow_incomplete: bool, config: Any) -> dict[str, Any]:
+               allow_incomplete: bool, config: Any,
+               reference_sources: set[str] | None = None) -> dict[str, Any]:
     repo_id = int(row["id"])
     owner, name = str(row["owner"]), str(row["repo_name"])
     label = f"{owner}/{name}"
@@ -129,12 +164,26 @@ def _load_repo(conn: sqlite3.Connection, row: sqlite3.Row,
 
     event_rows: list[sqlite3.Row] = []
     if "github_issue_events" in tables:
+        event_cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(github_issue_events)")}
+        pid_expr = ("project_id" if "project_id" in event_cols else "''")
+        src_expr = ("source" if "source" in event_cols else "'timeline'")
         event_rows = conn.execute(
-            """SELECT item_number, event_id, event_type, field, old_value,
-                      new_value, actor, occurred_at
-               FROM github_issue_events WHERE repo_id = ?
-               ORDER BY item_number, occurred_at, event_id""",
+            f"""SELECT item_number, event_id, event_type, field, old_value,
+                       new_value, actor, occurred_at,
+                       {pid_expr} AS project_id, {src_expr} AS source
+                FROM github_issue_events WHERE repo_id = ?
+                ORDER BY item_number, occurred_at, event_id""",
             (repo_id,)).fetchall()
+    project_titles: dict[str, str] = {}
+    if "github_projects" in tables:
+        try:
+            for pr in conn.execute(
+                    """SELECT project_id, title FROM github_projects
+                       ORDER BY repo_id, project_id"""):
+                project_titles.setdefault(str(pr[0]), pr[1] or "")
+        except sqlite3.Error:
+            project_titles = {}
 
     def in_period(ts: Any) -> bool:
         day = localtime.local_day(ts, zone) if ts else None
@@ -217,10 +266,11 @@ def _load_repo(conn: sqlite3.Connection, row: sqlite3.Row,
         })
 
     board: list[dict[str, Any]] = []
-    if "github_project_items" in tables and numbers:
+    if "github_project_items" in tables:
         card_cols = {r[1] for r in conn.execute(
             "PRAGMA table_info(github_project_items)")}
         has_project_id = "project_id" in card_cols
+        has_content_repo = "content_repo" in card_cols
         field_map: dict[str, list[dict[str, Any]]] = {}
         if "github_project_item_fields" in tables:
             for f in conn.execute(
@@ -242,24 +292,32 @@ def _load_repo(conn: sqlite3.Connection, row: sqlite3.Row,
                     except (ValueError, TypeError):
                         field["detail"] = {}
                 field_map.setdefault(str(f["item_id"]), []).append(field)
-        wanted = set(numbers)
         project_expr = "project_id" if has_project_id else "'' AS project_id"
+        repo_expr = ("content_repo" if has_content_repo
+                     else "'' AS content_repo")
         order = ("COALESCE(project_id, ''), item_id" if has_project_id
                  else "item_id")
+        seen_cards: set[tuple[str, str]] = set()
         for card in conn.execute(
                 f"""SELECT item_id, {project_expr}, project_title, content_type,
-                           content_number, title, status
+                           content_number, title, status,
+                           {repo_expr}
                     FROM github_project_items WHERE repo_id = ?
                     ORDER BY {order}""", (repo_id,)):
             cnum = card["content_number"]
-            if cnum is None or int(cnum) not in wanted:
+            content_number = int(cnum) if cnum is not None else None
+            project_id = card["project_id"] or ""
+            card_key = (project_id, str(card["item_id"]))
+            if card_key in seen_cards:
                 continue
+            seen_cards.add(card_key)
             board.append({
                 "item_id": card["item_id"],
-                "project_id": card["project_id"] or "",
+                "project_id": project_id,
                 "project": card["project_title"] or "",
                 "content_type": card["content_type"] or "",
-                "content_number": int(cnum),
+                "content_number": content_number,
+                "content_repo": card["content_repo"] or "",
                 "title": card["title"] or "",
                 "status": card["status"],
                 "fields": field_map.get(str(card["item_id"]), []),
@@ -277,6 +335,10 @@ def _load_repo(conn: sqlite3.Connection, row: sqlite3.Row,
                 (repo_id,)):
             if int(ref["source_number"]) not in wanted_refs:
                 continue
+            if (reference_sources is not None
+                    and str(ref["source_field"] or "").lower()
+                    not in reference_sources):
+                continue
             references.append({
                 "source_number": int(ref["source_number"]),
                 "source_field": ref["source_field"],
@@ -292,6 +354,7 @@ def _load_repo(conn: sqlite3.Connection, row: sqlite3.Row,
     for ev in event_rows:
         if int(ev["item_number"]) not in wanted_events:
             continue
+        project_id = ev["project_id"] or ""
         events.append({
             "item_number": int(ev["item_number"]),
             "event_id": ev["event_id"],
@@ -301,6 +364,9 @@ def _load_repo(conn: sqlite3.Connection, row: sqlite3.Row,
             "new_value": ev["new_value"],
             "actor": ev["actor"],
             "occurred_at": _utc_z(ev["occurred_at"]),
+            "project_id": project_id,
+            "project": project_titles.get(project_id, "") if project_id else "",
+            "source": ev["source"] or "timeline",
         })
 
     return {
@@ -366,6 +432,7 @@ def build_activity(
     allow_incomplete: bool = False,
     tz: Any = localtime.CONFIGURED,
     config: Any = None,
+    reference_sources: Any = None,
 ) -> dict[str, Any]:
     """Build the ``activity.v1`` document for ``since..until`` local days.
 
@@ -374,6 +441,7 @@ def build_activity(
     """
     since = _parse_day(since, "since")
     until = _parse_day(until, "until")
+    source_filter = parse_reference_sources(reference_sources)
     if since > until:
         raise ActivityError("bad_args",
                             f"--since {since} is after --until {until}")
@@ -397,7 +465,7 @@ def build_activity(
             raise ActivityError("no_data", "no registered repositories to export")
         out_repos = [
             _load_repo(conn, row, tables, zone, since, until,
-                       allow_incomplete, config)
+                       allow_incomplete, config, source_filter)
             for row in rows
         ]
     except sqlite3.Error as exc:
@@ -406,6 +474,19 @@ def build_activity(
         conn.close()
     out_repos.sort(key=lambda r: (r["repo"]["id"] if r["repo"]["id"] is not None else -1,
                                   r["repo"]["label"].lower()))
+    # Cards are unique document-wide by (project_id, item_id): a project linked
+    # to several repos is stored under each and used to repeat its cards.
+    seen_cards: set[tuple[str, str]] = set()
+    for repo_doc in out_repos:
+        unique: list[dict[str, Any]] = []
+        for card in repo_doc.get("board", []):
+            key = (str(card.get("project_id") or ""),
+                   str(card.get("item_id") or ""))
+            if key in seen_cards:
+                continue
+            seen_cards.add(key)
+            unique.append(card)
+        repo_doc["board"] = unique
     return {
         "schema": SCHEMA,
         "schema_version": SCHEMA_VERSION,

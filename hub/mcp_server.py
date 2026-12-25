@@ -1287,6 +1287,7 @@ def _get_github_projects(
         ccols = {r[1] for r in conn.execute("PRAGMA table_info(github_project_items)")}
         has_pid = "project_id" in ccols
         pid_c = "project_id" if has_pid else "''"
+        crepo_c = "content_repo" if "content_repo" in ccols else "''"
         c_where = f"repo_id IN ({marks})"
         c_params: list[Any] = list(ids)
         if selector:
@@ -1302,7 +1303,8 @@ def _get_github_projects(
         order = "COALESCE(project_id, ''), item_id" if has_pid else "item_id"
         cards_rows = conn.execute(
             f"""SELECT repo_id, item_id, {pid_c} AS project_id, project_title,
-                       content_type, content_number, title, status
+                       content_type, content_number, title, status,
+                       {crepo_c} AS content_repo
                 FROM github_project_items WHERE {c_where}
                 ORDER BY repo_id, {order} LIMIT ? OFFSET ?""",
             [*c_params, limit, offset]).fetchall()
@@ -1331,6 +1333,7 @@ def _get_github_projects(
                 "item_id": r["item_id"],
                 "content_type": r["content_type"] or "",
                 "content_number": r["content_number"],
+                "content_repo": masked_label(r["content_repo"] or "", hide),
                 "title": r["title"] or "",
                 "status": r["status"],
                 "fields": fields.get(key, []),
@@ -1563,8 +1566,13 @@ def _get_github_issue_events(
         repo_label = {r["id"]: r["label"] for r in repos}
         ids = sorted(repo_label)
         marks = ",".join("?" for _ in ids)
+        ecols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(github_issue_events)")}
+        pid_expr = "project_id" if "project_id" in ecols else "''"
+        src_expr = "source" if "source" in ecols else "'timeline'"
         sql = ("SELECT repo_id, item_number, event_id, event_type, field,"
-               " old_value, new_value, actor, occurred_at"
+               " old_value, new_value, actor, occurred_at,"
+               f" {pid_expr} AS project_id, {src_expr} AS source"
                " FROM github_issue_events WHERE repo_id IN (" + marks + ")")
         params: list[Any] = list(ids)
         if issue_number is not None:
@@ -1596,6 +1604,8 @@ def _get_github_issue_events(
                 "new_value": r["new_value"],
                 "actor": r["actor"],
                 "occurred_at": _utc_z(r["occurred_at"]),
+                "project_id": r["project_id"] or "",
+                "source": r["source"] or "timeline",
                 "day": day,
             })
         total = len(events)
@@ -1628,6 +1638,11 @@ def _mask_activity_document(doc: dict[str, Any]) -> dict[str, Any]:
             repo["org"] = masked_label(repo["org"], True)
         for card in repo.get("board", []):
             card["project"] = masked_label(card.get("project") or "", True)
+            if card.get("content_repo"):
+                card["content_repo"] = masked_label(card["content_repo"], True)
+        for event in repo.get("events", []):
+            if event.get("project"):
+                event["project"] = masked_label(event["project"], True)
         for ref in repo.get("references", []):
             if ref.get("target_repo"):
                 ref["target_repo"] = masked_label(ref["target_repo"], True)
@@ -1689,11 +1704,13 @@ def _get_activity(
     tz: Any = None,
     config: Any = None,
     hide: bool | None = None,
+    reference_sources: list[str] | str | None = None,
 ) -> dict[str, Any]:
     """The ``activity.v1`` document — the same payload as ``mool activity export``.
 
     Same filters: ``since``/``until`` local days, repeated ``repos``
-    (owner/repo), ``allow_incomplete``. Read-only over ``github.db``; no API
+    (owner/repo), ``allow_incomplete`` and ``reference_sources`` (reference
+    origins to keep). Read-only over ``github.db``; no API
     call, no migration. On a missing/unmigrated DB, an unknown repo, a bad
     range or an uncovered period without ``allow_incomplete``, returns an empty
     ``activity.v1`` document (``repos: []``) with ``reason`` and ``note``
@@ -1715,7 +1732,8 @@ def _get_activity(
     try:
         doc = build_activity(
             github_db, since, until, repos=repo_list,
-            allow_incomplete=allow_incomplete, tz=tz_arg, config=config)
+            allow_incomplete=allow_incomplete, tz=tz_arg, config=config,
+            reference_sources=reference_sources)
     except ActivityError as exc:
         return _empty_activity_document(
             since, until, tz_arg, exc.reason, str(exc))
@@ -3418,6 +3436,7 @@ if _mcp is not None:
         until: str,
         repo: list[str] | None = None,
         allow_incomplete: bool = False,
+        reference_sources: list[str] | None = None,
     ) -> dict[str, Any]:
         """Exportación de actividad versionada `activity.v1` (E20).
 
@@ -3437,10 +3456,13 @@ if _mcp is not None:
             until: Último día local, YYYY-MM-DD (inclusive).
             repo: Lista de "owner/repo"; None = todos los registrados.
             allow_incomplete: Exportar igual un período no cubierto por el sync.
+            reference_sources: Orígenes de referencia a conservar (title,
+                body, comment, api); None = todos.
         """
         return _get_activity(
             GITHUB_DB, since, until, repos=repo,
-            allow_incomplete=allow_incomplete)
+            allow_incomplete=allow_incomplete,
+            reference_sources=reference_sources)
 
     @_mcp.tool()
     @_stale_aware

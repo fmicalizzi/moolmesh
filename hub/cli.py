@@ -2323,6 +2323,10 @@ def main() -> None:
                             action="store_true",
                             help="Export a range the last sync does not cover "
                                  "(marked freshness.complete = false)")
+    act_export.add_argument("--reference-sources", dest="reference_sources",
+                            metavar="SOURCES", default=None,
+                            help="Comma-separated reference origins to keep: "
+                                 "title, body, comment, api (default: all)")
 
     # device identity + effort export (#140)
     dev_parser = subparsers.add_parser(
@@ -2658,7 +2662,8 @@ def cmd_activity_export(args: argparse.Namespace) -> int:
     try:
         doc = build_activity(
             github_db, args.since, args.until, repos=args.repo or None,
-            allow_incomplete=getattr(args, "allow_incomplete", False))
+            allow_incomplete=getattr(args, "allow_incomplete", False),
+            reference_sources=getattr(args, "reference_sources", None))
     except ActivityError as exc:
         print(f"mool activity export: {exc}", file=sys.stderr)
         return exc.exit_code
