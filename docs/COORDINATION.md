@@ -1,0 +1,163 @@
+# GitHub coordination data — contract `coordination.v1`
+
+Contract version: **1.0** (`COORDINATION_CONTRACT_VERSION` in
+`hub/cache/git_store.py`). It covers the data MoolMesh keeps in `github.db`
+for the coordination layer: complete Projects v2 boards, references extracted
+from issue/PR text and GitHub status history. The schema change is **github.db
+migration 9**, additive: one nullable column (`project_id` on
+`github_project_items`) and five new tables; no existing column is dropped or
+renamed, no existing row is rewritten, and the readers that existed before it
+(dashboard, MCP, `mool snapshot export`) keep their exact shape and bytes.
+
+Everything is **read-only observation**: MoolMesh calls GitHub only with GET
+and GraphQL queries, never writes to GitHub.
+
+## Configuration
+
+```toml
+# ~/.moolmesh/config.toml
+[github]
+reference_patterns = ["TKT#\\d+", "ACME-\\d+"]
+```
+
+`[github] reference_patterns` is a list of Python regular expressions for
+external codes (tickets of another tracker, internal codes, …) that are
+extracted from issues and PRs. Nothing is hardcoded: with the key absent or
+empty, no `external` references are produced. Invalid regexes are ignored with
+a warning in the log (`reference_patterns: patrón inválido …`). The key is
+written only when non-empty; a config without it does not change on save.
+
+## 1. Complete Projects v2 boards
+
+### What is read
+
+- `projectsV2` is queried with `first: 100` and paginated until
+  `pageInfo.hasNextPage` is false (it was capped at 10 projects).
+- Each card's `fieldValues` is queried with `first: 100` and paginated per item
+  with `ProjectV2ItemFieldValue(first: 100, after:)` when `hasNextPage` is true.
+- Every field value is kept with its type: `single_select` (name, the
+  `Status` field is mirrored as the card's `status`), `iteration` (title,
+  iteration id, start date, duration), `date` (ISO date), `number` (number) and
+  `text` (text).
+- `GitHubClient.get_project_items(project_id, after)` still returns
+  `(items, end_cursor, has_next)`; each item keeps its old keys and adds
+  `fields: [{name, type, value, ...}]`.
+- `GitHubClient.get_project_by_owner_number(owner, number)` resolves a Project
+  v2 from its URL (`github.com/orgs/<owner>/projects/<number>` or
+  `github.com/users/<owner>/projects/<number>`), trying the organization and
+  the user field of the same GraphQL query; `allow_partial` lets the half that
+  is not the owner type resolve to null.
+
+### Tables
+
+| Table | Columns | Notes |
+|---|---|---|
+| `github_projects` | `repo_id`, `project_id`, `owner`, `number`, `title`, `synced_at`; PK `(repo_id, project_id)` | Projects linked to each repo. `GitStore.find_project_by_owner_number(owner, number)` searches by owner (organization or user, case-insensitive) and number; `list_projects(repo_id)` lists a repo's projects. |
+| `github_project_items` | old columns + **`project_id` TEXT NULL** | The existing board read (`get_project_board`, `/api/github/board`) is unchanged: same keys, same grouping by `status`. `project_id` is `NULL` on rows from before migration 9. |
+| `github_project_item_fields` | `repo_id`, `item_id`, `project_id`, `field_name`, `field_type`, `value`, `date_value`, `number_value`, `detail_json`; PK `(repo_id, item_id, field_name)` | One row per field of each card. `field_type` is `single_select`, `iteration`, `date`, `number` or `text`. Date fields fill `date_value` (ISO date) and `value`; number fields fill `number_value` and `value`; iteration details (`iteration_id`, `start_date`, `duration`) go in `detail_json`. Deleted with its card (`ON DELETE CASCADE`). |
+
+`GitStore.list_project_items(repo_id)` reads cards with all their fields for
+callers that want the full model.
+
+### Removed cards
+
+Each project poll calls `upsert_project_items(..., prune=True,
+project_ids=[project_id])`: cards that were on the board before and are absent
+from this read are deleted from `github_project_items` (and their field rows).
+The existing dashboard/MCP board therefore stops showing them. **History is
+not deleted**: `github_issue_events` (section 3) is an independent table.
+
+## 2. References extracted before truncating the body
+
+The `github_issues.body` column still stores the body truncated to 500
+characters (unchanged). References are extracted from the **full** title,
+body and comments **before** that truncation (and from the API for
+parent/sub-issue links) into `github_references`:
+
+| Column | Meaning |
+|---|---|
+| `repo_id` | Repo the source element belongs to. |
+| `source_number` | Issue or PR number the reference appears in (or whose hierarchy it is). |
+| `source_field` | `title`, `body`, `comment` or `api` (sub-issue/parent from GitHub, never from text). |
+| `source_id` | Comment id for `comment`; empty for the other fields. |
+| `ref_type` | `issue`, `cross_repo`, `url`, `closing`, `external`, `sub_issue` or `parent`. |
+| `target_repo` | Qualified `owner/repo`; relative references (`#12`) are qualified with the source repo, external codes leave it empty. |
+| `target_number` | Target issue/PR number; `0` for external codes. |
+| `target_code` | Matched external code (e.g. `ACME-42`); empty otherwise. |
+
+Extraction rules (`hub/integrations/references.py`):
+
+- `#123` → `issue` (relative to the repo it appears in);
+- `owner/repo#123` → `cross_repo`;
+- `https://github.com/owner/repo/issues/123` and `.../pull/123` → `url`;
+- closing keywords `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`,
+  `resolve`, `resolves`, `resolved` (case-insensitive, optional `:` and
+  optional `owner/repo`) followed by `#n` → `closing`; the plain `#n` inside
+  the same phrase is not stored twice;
+- each configured `[github] reference_patterns` match → `external`;
+- parent and sub-issues → `parent` / `sub_issue` with `source_field = api`,
+  from `GitHubClient.get_issue_hierarchy` in GraphQL batches of 25 (not from
+  text);
+- comments come from `GET /repos/{owner}/{repo}/issues/comments` (ETag on the
+  first page; issue and PR conversation comments).
+
+One source's references are replaced atomically on each read
+(`GitStore.replace_references`), so reading twice stores the same rows and an
+edited body/comment drops references it no longer contains. The primary key is
+`(repo_id, source_number, source_field, source_id, ref_type, target_repo,
+target_number, target_code)`.
+
+The poll extracts title/body/hierarchy references for new or updated items
+(hierarchy capped at 50 issues per poll) and polls comments with an ETag; the
+full sync (`mool repo sync --all`) extracts references for every fetched issue
+and comment. `GitStore.get_references(repo_id, source_number=None)` reads them
+back.
+
+## 3. Status history from GitHub timeline events
+
+`GET /repos/{owner}/{repo}/issues/{number}/timeline` is paginated
+(`per_page=100`; the poll is bounded to 10 pages, the backfill reads every
+page). Normalized events are stored in:
+
+| Table | Columns | Notes |
+|---|---|---|
+| `github_issue_events` | `repo_id`, `item_number`, `event_id`, `event_type`, `field`, `old_value`, `new_value`, `actor`, `occurred_at`, `fetched_at`; PK `(repo_id, item_number, event_id)` | `item_number` is the issue or PR number. `event_type` is `closed`, `reopened` or `status_changed`. `field` is the Project field name (usually `Status`) for status changes. `actor` is the GitHub login. |
+| `github_issue_event_sync` | `repo_id`, `item_number`, `event_count`, `fetched_at`; PK `(repo_id, item_number)` | Marks that an element's timeline was read, even when it had zero events, so the backfill is resumable. |
+
+Event mapping:
+
+| Timeline event | `event_type` | `old_value` → `new_value` |
+|---|---|---|
+| `closed` | `closed` | `open` → `closed` |
+| `reopened` | `reopened` | `closed` → `open` |
+| `project_v2_item_status_changed` | `status_changed` | previous status/column → new status/column (when GitHub sends them) |
+| `moved_columns_in_project` | `status_changed` | `previous_column_name` → `column_name` |
+
+Only those events are stored; other timeline events (labels, assignments, …)
+are ignored. `event_id` is GitHub's event `id` when present, otherwise a
+deterministic `h:<sha1>` of the event fields, and rows are inserted with
+`INSERT OR IGNORE`: reading the same timeline twice never duplicates a row.
+`occurred_at` follows the same local-naive ISO convention as the other
+`github.db` timestamps (`_to_local_naive`).
+
+The issues poll reads the timeline of new or updated elements (capped at 20
+per poll). Older cached elements are filled with:
+
+```bash
+mool repo backfill-issue-events [PATH | --all-registered] [--limit N]
+```
+
+It is resumable (only elements with no sync marker are asked, newest first;
+default `--limit 100`) and exits non-zero when any element fails; a failed
+element stays in the pending list for the next run. `GitStore.get_issue_events`
+reads the history and `list_issues_missing_events` lists the pending ones.
+
+## Compatibility
+
+- `mool snapshot export` / `snapshot.v1` is unchanged: same schema version
+  (`1.0`), same fields, same bytes for the same data. The new tables are not
+  read by it, and no existing column changes.
+- Dashboard endpoints and MCP tools keep their existing shapes.
+- `mool-ops` is unaffected (it only consumes the snapshot and effort exports).
+- The new tables cascade on `repos` removal (`mool repo remove`), like the
+  existing repo data.

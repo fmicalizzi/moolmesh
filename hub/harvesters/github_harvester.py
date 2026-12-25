@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import collections
+import hashlib
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -10,6 +12,7 @@ import time
 from hub.cache.git_store import GitStore, _to_local_naive
 from hub.config import exclusions_of
 from hub.integrations.github_client import GitHubClient
+from hub.integrations.references import extract_references
 from hub.log import get as get_logger
 
 _log = get_logger("GitHubHarvester")
@@ -39,6 +42,11 @@ class GitHubHarvester:
     # stored GitHub id yet is checked on the next milestones tick.
     IDENTITY_INTERVAL: float = 6 * 3600.0
     IDENTITY_RETRY: float = 600.0  # a repo still without id (failed call)
+    # E19 change 2: sub-issue/parent hierarchy and timeline history are
+    # fetched for new/updated items, at most this many per issues poll.
+    MAX_HIERARCHY_PER_POLL: int = 50
+    MAX_ISSUE_EVENTS_PER_POLL: int = 20
+    ISSUE_COMMENTS_PER_PAGE: int = 100
 
     def __init__(self, git_store: GitStore, github_client: GitHubClient,
                  sse_buffer: collections.deque | None = None):
@@ -235,37 +243,11 @@ class GitHubHarvester:
 
         # Cached PR updated_at before the upsert: what is new/updated (#80)
         prev_prs = self._store.get_pr_updated_map(repo_id)
+        raw_prev_issues = self._store.get_issue_updated_map(repo_id)
+        prev_issues = raw_prev_issues if isinstance(raw_prev_issues, dict) else {}
 
         # Separar issues y PRs, enriquecer PRs con review info
-        issues = []
-        for item in data:
-            is_pr = "pull_request" in item
-            issue_dict = {
-                "number": item["number"],
-                "title": item["title"],
-                "state": item["state"],
-                "author": item.get("user", {}).get("login", ""),
-                "assignees": json.dumps([a["login"] for a in item.get("assignees", [])]),
-                "labels": json.dumps([lbl["name"] for lbl in item.get("labels", [])]),
-                "milestone_number": item.get("milestone", {}).get("number") if item.get("milestone") else None,
-                "created_at": item["created_at"],
-                "updated_at": item["updated_at"],
-                "closed_at": item.get("closed_at"),
-                "body": (item.get("body") or "")[:500],  # Truncar para no inflar SQLite
-                "is_pull_request": 1 if is_pr else 0,
-            }
-
-            if is_pr:
-                # Determinar estado del PR
-                pr_data = item.get("pull_request", {})
-                issue_dict["pr_merged_at"] = pr_data.get("merged_at")
-                issue_dict["pr_state"] = self._determine_pr_state(item)
-                # head/base branches no vienen en /issues, se rellenan si disponibles
-                issue_dict["pr_base_branch"] = ""
-                issue_dict["pr_head_branch"] = ""
-                issue_dict["pr_review_decision"] = ""
-
-            issues.append(issue_dict)
+        issues = shape_issues(data)
 
         self._store.upsert_issues(repo_id, issues)
         try:
@@ -273,6 +255,31 @@ class GitHubHarvester:
         except Exception:
             # Best effort (#80): the issues/PRs are stored; stats can wait.
             _log.warning("PR stats %s/%s: error inesperado", owner, repo,
+                         exc_info=True)
+
+        # E19 change 2: references from the FULL title/body before truncation
+        patterns = self._reference_patterns()
+        try:
+            store_issue_references(self._store, repo_id, owner, repo, data,
+                                   patterns)
+        except Exception:
+            _log.warning("References %s/%s: error inesperado", owner, repo,
+                         exc_info=True)
+        try:
+            self._sync_issue_hierarchy(repo_id, owner, repo, data, prev_issues)
+        except Exception:
+            _log.warning("Issue hierarchy %s/%s: error inesperado", owner, repo,
+                         exc_info=True)
+        try:
+            self._sync_comments(repo_id, owner, repo, patterns)
+        except Exception:
+            _log.warning("Comments %s/%s: error inesperado", owner, repo,
+                         exc_info=True)
+        # E19 change 3: timeline events (closed/reopened/project status)
+        try:
+            self._sync_issue_events(repo_id, owner, repo, data, prev_issues)
+        except Exception:
+            _log.warning("Issue events %s/%s: error inesperado", owner, repo,
                          exc_info=True)
 
         # Push cambios significativos a SSE
@@ -283,6 +290,79 @@ class GitHubHarvester:
                 "repo": f"{owner}/{repo}",
                 "count": len(issues),
             })
+
+    def _reference_patterns(self) -> list[str]:
+        try:
+            cfg = self._get_cached_config()
+        except Exception:
+            return []
+        raw = getattr(cfg, "reference_patterns", None) or []
+        return [str(p) for p in raw if str(p).strip()]
+
+    def _sync_issue_hierarchy(self, repo_id: int, owner: str, repo: str,
+                              items: list[dict],
+                              prev_issues: dict[int, str]) -> None:
+        """Fetch parent/sub-issue links (API, not text) for changed issues."""
+        todo: list[int] = []
+        for item in items:
+            if "pull_request" in item:
+                continue  # GraphQL issue(number:) does not resolve PRs
+            n = item.get("number")
+            if n is None:
+                continue
+            upd = _to_local_naive(item.get("updated_at") or "")
+            if prev_issues.get(n) == upd:
+                continue
+            todo.append(int(n))
+        if not todo:
+            return
+        skipped = len(todo) - self.MAX_HIERARCHY_PER_POLL
+        todo = todo[: self.MAX_HIERARCHY_PER_POLL]
+        if skipped > 0:
+            _log.info("%s/%s: %d issues sin jerarquía en este ciclo (tope %d)",
+                      owner, repo, skipped, self.MAX_HIERARCHY_PER_POLL)
+        fetch_issue_hierarchy(self._store, self._client, repo_id, owner, repo,
+                              todo)
+
+    def _sync_comments(self, repo_id: int, owner: str, repo: str,
+                       patterns: list[str]) -> None:
+        """Poll issue/PR comments (ETag) and extract their references."""
+        etag_key = f"{owner}/{repo}/comments"
+        etag = self._etags.get(etag_key)
+        result = self._client.list_issue_comments(owner, repo, etag=etag)
+        if not (isinstance(result, tuple) and len(result) == 3):
+            return  # stand-in client without the method: skip
+        status, data, new_etag = result
+        if new_etag:
+            self._etags[etag_key] = new_etag
+        if status != 200 or not isinstance(data, list):
+            return
+        store_comment_references(self._store, repo_id, owner, repo, data,
+                                 patterns)
+
+    def _sync_issue_events(self, repo_id: int, owner: str, repo: str,
+                           items: list[dict],
+                           prev_issues: dict[int, str]) -> None:
+        """Read the timeline of new/updated items (bounded per poll)."""
+        todo: list[int] = []
+        for item in items:
+            n = item.get("number")
+            if n is None:
+                continue
+            upd = _to_local_naive(item.get("updated_at") or "")
+            if prev_issues.get(n) == upd:
+                continue
+            todo.append(int(n))
+        if not todo:
+            return
+        skipped = len(todo) - self.MAX_ISSUE_EVENTS_PER_POLL
+        todo = todo[: self.MAX_ISSUE_EVENTS_PER_POLL]
+        if skipped > 0:
+            _log.info("%s/%s: %d elementos sin timeline en este ciclo (tope %d);"
+                      " completalos con: mool repo backfill-issue-events",
+                      owner, repo, skipped, self.MAX_ISSUE_EVENTS_PER_POLL)
+        fetch_issue_events(self._store, self._client, repo_id, owner, repo,
+                           todo, max_pages=10)
 
     def _sync_pr_stats(self, repo_id: int, owner: str, repo: str,
                        items: list[dict], prev_prs: dict[int, str]) -> None:
@@ -351,25 +431,45 @@ class GitHubHarvester:
         if not projects:
             return
 
+        self._store.upsert_projects(repo_id, [
+            {**project, "owner": project.get("owner") or owner}
+            for project in projects
+        ])
         for project in projects:
             project_id = project["id"]
-            project_title = project["title"]
+            project_title = project.get("title", "")
 
-            # Fetch all items (paginated)
+            # Fetch all items (paginated) with every field value.
             all_items = []
             cursor = None
+            seen_cursors: set[str] = set()
+            fetch_ok = True
             while True:
                 items, next_cursor, has_next = self._client.get_project_items(
                     project_id, after=cursor
                 )
+                if items is None:
+                    fetch_ok = False
+                    break
                 for item in items:
                     item["project_title"] = project_title
+                    item["project_id"] = project_id
                 all_items.extend(items)
-                if not has_next:
+                if not has_next or not next_cursor or next_cursor in seen_cursors:
                     break
+                seen_cursors.add(next_cursor)
                 cursor = next_cursor
+            if not fetch_ok:
+                # A failed read keeps the previous board instead of pruning it.
+                _log.warning("Projects %s/%s: no se pudieron leer las tarjetas "
+                             "de %s; se conserva el tablero", owner, repo,
+                             project_id)
+                continue
 
-            self._store.upsert_project_items(repo_id, all_items)
+            # prune=True removes cards taken off this board (E19 change 1);
+            # timeline history lives in github_issue_events and is untouched.
+            self._store.upsert_project_items(
+                repo_id, all_items, prune=True, project_ids=[project_id])
 
     @staticmethod
     def _determine_pr_state(issue_data: dict) -> str:
@@ -388,6 +488,253 @@ class GitHubHarvester:
 
         # Sin info de reviews en /issues endpoint, default a "review"
         return "review"
+
+
+BODY_MAX_CHARS = 500
+_ISSUE_NUMBER_IN_URL = re.compile(r"/(?:issues|pulls)/(\d+)(?:$|[/?#])")
+
+
+def shape_issue(item: dict) -> dict:
+    """Shape one REST issue/PR item for the ``github_issues`` upsert.
+
+    The body is truncated to ``BODY_MAX_CHARS`` for the cache; references are
+    extracted from the full text BEFORE this truncation (E19 change 2).
+    """
+    is_pr = "pull_request" in item
+    issue_dict = {
+        "number": item["number"],
+        "title": item["title"],
+        "state": item["state"],
+        "author": (item.get("user") or {}).get("login", ""),
+        "assignees": json.dumps([a["login"] for a in item.get("assignees", [])]),
+        "labels": json.dumps([lbl["name"] for lbl in item.get("labels", [])]),
+        "milestone_number": (item.get("milestone") or {}).get("number"),
+        "created_at": item["created_at"],
+        "updated_at": item["updated_at"],
+        "closed_at": item.get("closed_at"),
+        "body": (item.get("body") or "")[:BODY_MAX_CHARS],
+        "is_pull_request": 1 if is_pr else 0,
+    }
+    if is_pr:
+        pr_data = item.get("pull_request") or {}
+        issue_dict["pr_merged_at"] = pr_data.get("merged_at")
+        issue_dict["pr_state"] = GitHubHarvester._determine_pr_state(item)
+        issue_dict["pr_base_branch"] = ""
+        issue_dict["pr_head_branch"] = ""
+        issue_dict["pr_review_decision"] = ""
+    return issue_dict
+
+
+def shape_issues(items: list[dict]) -> list[dict]:
+    return [shape_issue(item) for item in items]
+
+
+def store_issue_references(store: GitStore, repo_id: int, owner: str,
+                           repo: str, items: list[dict],
+                           patterns: list[str] | None = None) -> int:
+    """Extract title/body references from the FULL REST payload and store."""
+    patterns = patterns or []
+    stored = 0
+    for item in items:
+        number = item.get("number")
+        if number is None:
+            continue
+        for field in ("title", "body"):
+            text = item.get(field) or ""
+            refs = extract_references(text, owner=owner, repo=repo,
+                                      patterns=patterns)
+            stored += store.replace_references(
+                repo_id, int(number), field, "", refs)
+    return stored
+
+
+def store_comment_references(store: GitStore, repo_id: int, owner: str,
+                             repo: str, comments: list[dict],
+                             patterns: list[str] | None = None) -> int:
+    """Extract references from issue/PR comments (source_field ``comment``)."""
+    patterns = patterns or []
+    stored = 0
+    for comment in comments:
+        if not isinstance(comment, dict):
+            continue
+        url = comment.get("issue_url") or comment.get("html_url") or ""
+        m = _ISSUE_NUMBER_IN_URL.search(str(url))
+        if not m:
+            continue
+        number = int(m.group(1))
+        cid = comment.get("id")
+        source_id = (str(cid) if cid is not None
+                     else f"c:{comment.get('created_at', '')}:{comment.get('updated_at', '')}")
+        refs = extract_references(comment.get("body") or "", owner=owner,
+                                  repo=repo, patterns=patterns)
+        stored += store.replace_references(repo_id, number, "comment",
+                                           source_id, refs)
+    return stored
+
+
+def fetch_issue_hierarchy(store: GitStore, client: GitHubClient, repo_id: int,
+                          owner: str, repo: str,
+                          numbers: list[int]) -> tuple[int, int]:
+    """Fetch parent/sub-issues (GraphQL, batched) and store them as ``api`` refs.
+
+    Returns ``(stored, failed_batches)``. Replaces each issue's ``api``
+    references so rerunning is idempotent.
+    """
+    stored = 0
+    failed = 0
+    batch = getattr(client, "ISSUE_HIERARCHY_BATCH", 25)
+    for i in range(0, len(numbers), batch):
+        chunk = [int(n) for n in numbers[i:i + batch]]
+        try:
+            res = client.get_issue_hierarchy(owner, repo, chunk)
+        except Exception:
+            _log.warning("Issue hierarchy %s/%s: error inesperado", owner, repo,
+                         exc_info=True)
+            res = None
+        if not isinstance(res, dict):
+            failed += 1
+            continue
+        for n in chunk:
+            info = res.get(n)
+            if not isinstance(info, dict):
+                continue
+            refs: list[dict] = []
+            parent = info.get("parent")
+            if isinstance(parent, (tuple, list)) and len(parent) == 2:
+                refs.append({"ref_type": "parent", "target_repo": parent[0],
+                             "target_number": int(parent[1])})
+            for sub in info.get("sub_issues") or []:
+                if isinstance(sub, (tuple, list)) and len(sub) == 2:
+                    refs.append({"ref_type": "sub_issue",
+                                 "target_repo": sub[0],
+                                 "target_number": int(sub[1])})
+            store.replace_references(repo_id, n, "api", "", refs)
+            stored += 1
+    return stored, failed
+
+
+def _event_actor(event: dict) -> str | None:
+    actor = event.get("actor")
+    if isinstance(actor, dict):
+        return actor.get("login")
+    return actor if isinstance(actor, str) and actor else None
+
+
+def _event_value(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        for key in ("name", "title", "value"):
+            if value.get(key) is not None:
+                return str(value[key])
+        return None
+    return str(value)
+
+
+def parse_timeline_events(raw_events: list[dict]) -> list[dict]:
+    """Normalize GitHub timeline events to MoolMesh's status history.
+
+    Keeps closed, reopened and Project column/status changes (when the API
+    reports them) with previous/new value, actor and date. Each event gets a
+    deterministic ``event_id`` (GitHub's id when present) for idempotency.
+    """
+    out: list[dict] = []
+    for event in raw_events or []:
+        if not isinstance(event, dict):
+            continue
+        kind = str(event.get("event") or "").lower()
+        occurred_at = event.get("created_at") or event.get("submitted_at") or ""
+        if not occurred_at:
+            continue
+        event_type = field = None
+        old_value = new_value = None
+        if kind == "closed":
+            event_type, field = "closed", ""
+            old_value, new_value = "open", "closed"
+        elif kind == "reopened":
+            event_type, field = "reopened", ""
+            old_value, new_value = "closed", "open"
+        elif kind in ("project_v2_item_status_changed",
+                      "moved_columns_in_project"):
+            event_type = "status_changed"
+            field_obj = event.get("field")
+            if isinstance(field_obj, dict):
+                field = field_obj.get("name")
+            field = (field or event.get("field_name") or "Status")
+            if kind == "moved_columns_in_project":
+                new_value = _event_value(event.get("column_name"))
+                old_value = _event_value(event.get("previous_column_name"))
+            else:
+                new_value = _event_value(
+                    event.get("project_v2_item_status")
+                    or event.get("status") or event.get("column_name"))
+                old_value = _event_value(
+                    event.get("previous_status")
+                    or event.get("previous_status_name")
+                    or event.get("previous_column_name"))
+            if old_value is None and new_value is None:
+                continue
+        else:
+            continue
+        actor = _event_actor(event)
+        raw_id = event.get("id")
+        if raw_id is not None:
+            event_id = str(raw_id)
+        else:
+            seed = "|".join(str(x) for x in (
+                kind, occurred_at, actor or "", field or "",
+                old_value or "", new_value or ""))
+            event_id = "h:" + hashlib.sha1(seed.encode("utf-8")).hexdigest()
+        out.append({
+            "event_id": event_id,
+            "event_type": event_type,
+            "field": field or "",
+            "old_value": old_value,
+            "new_value": new_value,
+            "actor": actor,
+            "occurred_at": occurred_at,
+        })
+    return out
+
+
+def fetch_issue_events(store: GitStore, client: GitHubClient, repo_id: int,
+                       owner: str, repo: str, numbers: list[int],
+                       max_pages: int | None = None) -> tuple[int, int]:
+    """Read and store the timeline of ``numbers`` (backfill or poll).
+
+    Returns ``(synced_elements, failed_elements)``; events are idempotent
+    (``INSERT OR IGNORE`` on a stable event id). A successful read marks the
+    element as synced even when it has zero events.
+    """
+    synced = 0
+    failed = 0
+    for number in numbers:
+        try:
+            result = client.list_issue_timeline(owner, repo, int(number),
+                                                max_pages=max_pages)
+        except Exception:
+            _log.warning("Issue timeline %s/%s#%s: error inesperado", owner,
+                         repo, number, exc_info=True)
+            failed += 1
+            continue
+        if not (isinstance(result, tuple) and len(result) == 2):
+            failed += 1
+            continue
+        status, raw_events = result
+        if status != 200 or raw_events is None:
+            failed += 1
+            continue
+        events = parse_timeline_events(raw_events)
+        try:
+            store.upsert_issue_events(repo_id, int(number), events)
+            store.mark_issue_events_synced(repo_id, int(number), len(events))
+        except sqlite3.Error:
+            _log.warning("Issue timeline %s/%s#%s: no se pudo guardar", owner,
+                         repo, number, exc_info=True)
+            failed += 1
+            continue
+        synced += 1
+    return synced, failed
 
 
 def sync_repo_identity(store: GitStore, client: GitHubClient, repo_id: int,

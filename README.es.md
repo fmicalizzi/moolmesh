@@ -444,11 +444,14 @@ mool repo list                           # Mostrar repos registrados
 mool repo remove                         # Desregistrar el repo actual
 mool repo sync --all                     # Re-ingestar historial completo
 mool repo backfill-pr-stats --all-registered --limit 200   # +/-, archivos e issues cerradas de PRs viejas
+mool repo backfill-issue-events --all-registered --limit 100   # timeline: historial de cerrado/reapertura/estado de Project
 ```
 
 Todos los subcomandos de `repo` usan el directorio actual cuando no se especifica una ruta.
 
 **Stats por PR:** el poll de GitHub guarda también, para cada PR nueva o actualizada, sus líneas agregadas y borradas, los archivos cambiados y las issues que cierra (`closingIssuesReferences`, calificadas como `owner/repo#n` — una PR puede cerrar issues de otro repo). Una llamada GraphQL cubre hasta 25 PRs, con un tope de 50 PRs por poll; si la llamada falla, el sync sigue y la PR queda sin stats. Las PRs cacheadas antes del upgrade (o que pasaron el tope) se completan con `mool repo backfill-pr-stats [PATH | --all-registered] [--limit N]` — acotado y reanudable: solo pide las PRs que todavía no tienen stats. El pipeline de PRs del dashboard (`/api/github/prs`) incluye `additions`, `deletions`, `changed_files` y `closes`.
+
+**Datos de coordinación ([`docs/COORDINATION.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.es.md), contrato `coordination.v1`, migración 9 de github.db, aditiva):** cada tarjeta de Projects v2 guarda ahora todos sus campos con su tipo — single select, iteration, date, number y text — con las fechas aparte; `projectsV2` y `fieldValues` se paginan, las tarjetas quitadas de un tablero desaparecen en la lectura siguiente, y un proyecto se puede buscar por dueño (organización o usuario) y número. Las issues, PRs y comentarios se escanean buscando referencias **antes** de recortar el cuerpo a 500 caracteres: `#n`, `owner/repo#n`, URLs de issues/PR, palabras de cierre (`closes`, `fixes`, `resolves` y sus variantes), códigos externos configurables (`[github] reference_patterns = ["TKT#\\d+", "ACME-\\d+"]` — nada hardcodeado) y vínculos de padre/sub-issue desde la API; viven en `github_references` con su tipo y origen (título, cuerpo, comentario, api). Los eventos del timeline (cerrado, reabierto y cambios de estado/columna de Project) se guardan en `github_issue_events` con valor anterior/nuevo, actor y fecha, de forma idempotente; `mool repo backfill-issue-events [PATH | --all-registered] [--limit N]` completa issues y PRs viejas ya cacheadas, reanudable. El dashboard, el MCP y `mool snapshot export` conservan su forma y sus bytes exactos.
 
 **Export versionado de snapshots:** `mool snapshot export --repo OWNER/REPO --since AAAA-MM-DD --until AAAA-MM-DD [--format json] [--output ARCHIVO]` imprime el snapshot de un repo para un rango de días locales (`[user] timezone`): issues abiertas y cerradas en el período, totales al corte, PRs mergeadas con sus stats (+/-, archivos, `closes` como `owner/repo#n`) y un campo `freshness` — un contrato estable y documentado ([`docs/schema/snapshot.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/snapshot.v1.md), `schema_version` `1.0`) para herramientas que se apoyan en MoolMesh. Dos exports del mismo rango son idénticos byte a byte (sin hora de generación en el cuerpo); `--output` escribe de forma atómica. Un rango que el último sync de GitHub del repo no cubre (p. ej. uno que incluye hoy) se rechaza con exit 3 salvo `--allow-incomplete`, que lo marca `freshness.complete = false`. Los agentes obtienen el mismo payload con la herramienta MCP `get_snapshot(repo, since, until, allow_incomplete)`. Sólo lee `github.db` (ninguna llamada nueva a la API) y los repos excluidos responden como no registrados.
 
@@ -832,6 +835,7 @@ Comandos:
   repo remove [PATH]     Desregistrar un repositorio (por defecto: directorio actual; owner/repo si no hay clon)
   repo sync [PATH]       Re-ingestar historial de commits (--all, --all-registered)
   repo backfill-pr-stats Traer +/-, archivos e issues cerradas de PRs cacheadas
+  repo backfill-issue-events Traer el historial de estados del timeline de issues y PRs cacheadas
   snapshot export        Snapshot JSON versionado de un repo para un rango de días
   device init|show       Identidad de dispositivo opt-in para el export de esfuerzo
   effort export          Esfuerzo por dispositivo (repos listados, días locales) en JSON
@@ -964,7 +968,7 @@ Todo el estado se persiste en SQLite. Seguro ante crashes, semantica exactly-onc
 | Base de datos | Ruta | Contenido |
 |---------------|------|-----------|
 | `events.db` | `~/.moolmesh/events.db` | Eventos de sesiones de IA, offsets de archivos, búfer de replay SSE |
-| `github.db` | `~/.moolmesh/github.db` | Repos, commits, issues, PRs (y sus stats), milestones, resúmenes |
+| `github.db` | `~/.moolmesh/github.db` | Repos, commits, issues, PRs (y sus stats), campos de tableros, referencias, historial de estados de issues, milestones, resúmenes |
 | `workspace.db` | `~/.moolmesh/workspace.db` | Atribución a workspaces, toques de filesystem, rollup del portafolio, días trabajados |
 
 Las bases se crean automáticamente y migran al iniciar (migraciones versionadas;

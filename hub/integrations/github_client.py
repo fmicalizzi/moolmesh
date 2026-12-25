@@ -15,6 +15,47 @@ from hub.log import get as get_logger
 _log = get_logger("GitHubClient")
 
 
+def _parse_project_field_value(fv: dict) -> dict | None:
+    """One Projects v2 field value → ``{name, type, value, ...}``.
+
+    Covers single select, iteration, date, number and text. The
+    ``__typename`` fragment is preferred; the key-based fallback keeps older
+    recorded responses (without ``__typename``) working.
+    """
+    if not isinstance(fv, dict):
+        return None
+    field = fv.get("field") if isinstance(fv.get("field"), dict) else {}
+    name = field.get("name") or fv.get("field_name") or ""
+    typename = fv.get("__typename") or ""
+    is_iteration = typename.endswith("IterationValue") or (
+        not typename and ("iterationId" in fv or
+                          ("title" in fv and "startDate" in fv)))
+    is_date = typename.endswith("DateValue") or (
+        not typename and "date" in fv)
+    is_number = typename.endswith("NumberValue") or (
+        not typename and "number" in fv)
+    is_text = typename.endswith("TextValue") or (
+        not typename and "text" in fv)
+    is_single = typename.endswith("SingleSelectValue") or (
+        not typename and "name" in fv and not (is_iteration or is_date
+                                               or is_number or is_text))
+    if is_single:
+        return {"name": name, "type": "single_select", "value": fv.get("name")}
+    if is_iteration:
+        return {"name": name, "type": "iteration", "value": fv.get("title"),
+                "iteration_id": fv.get("iterationId"),
+                "start_date": fv.get("startDate"),
+                "duration": fv.get("duration")}
+    if is_date:
+        return {"name": name, "type": "date", "value": fv.get("date"),
+                "date": fv.get("date")}
+    if is_number:
+        return {"name": name, "type": "number", "value": fv.get("number")}
+    if is_text:
+        return {"name": name, "type": "text", "value": fv.get("text")}
+    return None
+
+
 class GitHubClient:
     """Zero-dependency GitHub API client using urllib.
 
@@ -349,89 +390,214 @@ class GitHubClient:
             }
         return out
 
-    def get_repo_projects_v2(self, owner: str, repo: str) -> list[dict]:
-        """Lista Projects v2 de un repo.
+    # --- Projects v2 ---
 
-        Query documentada en PHASE0_RESULTS.md sección 2.
+    PROJECTS_FIRST = 100
+    PROJECT_FIELDS_FIRST = 100
+    PROJECT_ITEM_FIELD_VALUES_FRAGMENT = """
+                    __typename
+                    ... on ProjectV2ItemFieldSingleSelectValue {
+                      name
+                      field { ... on ProjectV2SingleSelectField { name } }
+                    }
+                    ... on ProjectV2ItemFieldIterationValue {
+                      title iterationId startDate duration
+                      field { ... on ProjectV2IterationField { name } }
+                    }
+                    ... on ProjectV2ItemFieldDateValue {
+                      date
+                      field { ... on ProjectV2Field { name } }
+                    }
+                    ... on ProjectV2ItemFieldNumberValue {
+                      number
+                      field { ... on ProjectV2Field { name } }
+                    }
+                    ... on ProjectV2ItemFieldTextValue {
+                      text
+                      field { ... on ProjectV2Field { name } }
+                    }
+    """
+
+    def get_repo_projects_v2(self, owner: str, repo: str) -> list[dict]:
+        """All Projects v2 linked to a repo, paginated (100 per page).
+
+        ``projectsV2`` was capped at ``first: 10``; a repo with more projects
+        silently lost the rest. Each page asks for its own cursor.
+        """
+        nodes_all: list[dict] = []
+        after = None
+        seen: set[str] = set()
+        while True:
+            query = f"""
+            query($owner: String!, $repo: String!, $after: String) {{
+              repository(owner: $owner, name: $repo) {{
+                projectsV2(first: {self.PROJECTS_FIRST}, after: $after) {{
+                  nodes {{ id title number }}
+                  pageInfo {{ hasNextPage endCursor }}
+                }}
+              }}
+            }}"""
+            variables: dict[str, Any] = {"owner": owner, "repo": repo}
+            if after:
+                variables["after"] = after
+            data = self.graphql(query, variables)
+            if not data:
+                break
+            conn = (data.get("repository") or {}).get("projectsV2") or {}
+            for node in conn.get("nodes") or []:
+                if isinstance(node, dict):
+                    nodes_all.append(node)
+            page_info = conn.get("pageInfo") or {}
+            cursor = page_info.get("endCursor")
+            if not page_info.get("hasNextPage") or not cursor or cursor in seen:
+                break
+            seen.add(cursor)
+            after = cursor
+        return nodes_all
+
+    def get_project_by_owner_number(self, owner: str,
+                                    number: int) -> dict | None:
+        """Find a Project v2 by its owner (organization OR user) and number.
+
+        The project URL is ``github.com/orgs/<owner>/projects/<number>`` or
+        ``github.com/users/<owner>/projects/<number>``; project number is
+        per owner, not per repo. ``allow_partial`` keeps the working half when
+        the other GraphQL field (organization vs user) resolves to an error.
+        Returns ``{id, title, number}`` or ``None``.
         """
         query = """
-        query($owner: String!, $repo: String!) {
-          repository(owner: $owner, name: $repo) {
-            projectsV2(first: 10) {
-              nodes { id title number }
-            }
+        query($login: String!, $number: Int!) {
+          organization(login: $login) {
+            projectV2(number: $number) { id title number }
+          }
+          user(login: $login) {
+            projectV2(number: $number) { id title number }
           }
         }"""
-        data = self.graphql(query, {"owner": owner, "repo": repo})
-        if data:
-            return data.get("repository", {}).get("projectsV2", {}).get("nodes", [])
-        return []
+        data = self.graphql(query, {"login": owner, "number": int(number)},
+                            allow_partial=True)
+        if not data:
+            return None
+        for kind in ("organization", "user"):
+            holder = data.get(kind)
+            if isinstance(holder, dict):
+                project = holder.get("projectV2")
+                if isinstance(project, dict) and project.get("id"):
+                    return project
+        return None
+
+    def _project_items_query(self) -> str:
+        return f"""
+        query($projectId: ID!, $after: String) {{
+          node(id: $projectId) {{
+            ... on ProjectV2 {{
+              items(first: 100, after: $after) {{
+                nodes {{
+                  id
+                  fieldValues(first: {self.PROJECT_FIELDS_FIRST}) {{
+                    pageInfo {{ hasNextPage endCursor }}
+                    nodes {{{self.PROJECT_ITEM_FIELD_VALUES_FRAGMENT}}}
+                  }}
+                  content {{
+                    ... on Issue {{ title number state
+                      assignees(first: 5) {{ nodes {{ login }} }}
+                    }}
+                    ... on PullRequest {{ title number state merged
+                      assignees(first: 5) {{ nodes {{ login }} }}
+                    }}
+                    ... on DraftIssue {{ title id }}
+                  }}
+                }}
+                pageInfo {{ hasNextPage endCursor }}
+              }}
+            }}
+          }}
+        }}"""
+
+    def get_project_item_field_values(
+        self, item_id: str, after: str | None = None,
+    ) -> tuple[list[dict] | None, str | None, bool]:
+        """Next page of one item's ``fieldValues`` connection."""
+        query = f"""
+        query($itemId: ID!, $after: String) {{
+          node(id: $itemId) {{
+            ... on ProjectV2Item {{
+              fieldValues(first: {self.PROJECT_FIELDS_FIRST}, after: $after) {{
+                nodes {{{self.PROJECT_ITEM_FIELD_VALUES_FRAGMENT}}}
+                pageInfo {{ hasNextPage endCursor }}
+              }}
+            }}
+          }}
+        }}"""
+        variables: dict[str, Any] = {"itemId": item_id}
+        if after:
+            variables["after"] = after
+        data = self.graphql(query, variables)
+        if not data or not isinstance(data.get("node"), dict):
+            return None, None, False
+        conn = data["node"].get("fieldValues") or {}
+        page_info = conn.get("pageInfo") or {}
+        return list(conn.get("nodes") or []), page_info.get("endCursor"), bool(
+            page_info.get("hasNextPage"))
 
     def get_project_items(self, project_id: str,
-                          after: str | None = None) -> tuple[list[dict], str | None, bool]:
-        """Obtiene items de un Project v2 con status.
+                          after: str | None = None) -> tuple[list[dict] | None, str | None, bool]:
+        """Obtiene items de un Project v2 con todos sus campos y tipos.
 
-        Query documentada en PHASE0_RESULTS.md sección 2.
-        Returns (items, end_cursor, has_next_page).
+        Paginates both the items connection (caller passes ``after``) and each
+        item's ``fieldValues`` (``first: 100``; a card with more fields is
+        continued with :meth:`get_project_item_field_values`). Every field
+        value is parsed with its type — single select, iteration, date,
+        number and text — and kept in ``fields``; ``status`` stays the card's
+        ``Status`` field for existing readers. Returns
+        ``(items, end_cursor, has_next_page)``.
         """
-        query = """
-        query($projectId: ID!, $after: String) {
-          node(id: $projectId) {
-            ... on ProjectV2 {
-              items(first: 100, after: $after) {
-                nodes {
-                  id
-                  fieldValues(first: 10) {
-                    nodes {
-                      ... on ProjectV2ItemFieldSingleSelectValue {
-                        name
-                        field { ... on ProjectV2SingleSelectField { name } }
-                      }
-                    }
-                  }
-                  content {
-                    ... on Issue { title number state
-                      assignees(first: 5) { nodes { login } }
-                    }
-                    ... on PullRequest { title number state merged
-                      assignees(first: 5) { nodes { login } }
-                    }
-                    ... on DraftIssue { title id }
-                  }
-                }
-                pageInfo { hasNextPage endCursor }
-              }
-            }
-          }
-        }"""
-        variables = {"projectId": project_id}
+        variables: dict[str, Any] = {"projectId": project_id}
         if after:
             variables["after"] = after
 
-        data = self.graphql(query, variables)
+        data = self.graphql(self._project_items_query(), variables)
         if not data or "node" not in data:
-            return [], None, False
+            return None, None, False  # read failed: caller must not prune
 
-        items_data = data["node"].get("items", {})
-        nodes = items_data.get("nodes", [])
-        page_info = items_data.get("pageInfo", {})
+        items_data = data["node"].get("items") or {}
+        nodes = items_data.get("nodes") or []
+        page_info = items_data.get("pageInfo") or {}
 
-        # Parse items — extraer status del field "Status"
         items = []
         for node in nodes:
-            content = node.get("content", {})
+            content = node.get("content") or {}
             if not content:
                 continue
 
-            # Buscar campo "Status" en fieldValues
-            status = None
-            for fv in node.get("fieldValues", {}).get("nodes", []):
-                field_info = fv.get("field", {})
-                if field_info.get("name", "").lower() == "status":
-                    status = fv.get("name")
+            fv_conn = node.get("fieldValues") or {}
+            raw_fields = list(fv_conn.get("nodes") or [])
+            fv_page = fv_conn.get("pageInfo") or {}
+            seen_cursors: set[str] = set()
+            while fv_page.get("hasNextPage"):
+                cursor = fv_page.get("endCursor")
+                if not cursor or cursor in seen_cursors:
                     break
+                seen_cursors.add(cursor)
+                more, end, has_more = self.get_project_item_field_values(
+                    node.get("id", ""), after=cursor)
+                if more is None:
+                    return None, None, False  # partial fields: keep the old board
+                raw_fields.extend(more)
+                if not has_more or not end or end in seen_cursors:
+                    break
+                fv_page = {"endCursor": end, "hasNextPage": has_more}
 
-            # Determinar tipo de contenido
+            fields = []
+            status = None
+            for fv in raw_fields:
+                parsed = _parse_project_field_value(fv)
+                if not parsed:
+                    continue
+                fields.append(parsed)
+                if status is None and str(parsed.get("name", "")).lower() == "status":
+                    status = parsed.get("value")
+
             if "number" in content and "merged" in content:
                 content_type = "PullRequest"
             elif "number" in content:
@@ -446,10 +612,136 @@ class GitHubClient:
                 "title": content.get("title", ""),
                 "state": content.get("state", ""),
                 "status": status,
-                "assignees": [a["login"] for a in content.get("assignees", {}).get("nodes", [])],
+                "assignees": [a["login"] for a in (content.get("assignees") or {}).get("nodes", [])],
+                "fields": fields,
             })
 
         return items, page_info.get("endCursor"), page_info.get("hasNextPage", False)
+
+    # --- Issue comments, hierarchy and timeline ---
+
+    ISSUE_HIERARCHY_BATCH = 25
+    SUB_ISSUES_FIRST = 100
+    TIMELINE_PER_PAGE = 100
+
+    def list_issue_comments(
+        self, owner: str, repo: str, since: str | None = None,
+        per_page: int = 100, etag: str | None = None,
+        max_pages: int | None = 10,
+    ) -> tuple[int, list[dict] | None, str | None]:
+        """GET /repos/{owner}/{repo}/issues/comments, paginated (ETag on page 1).
+
+        Returns issue and PR conversation comments (GitHub mixes both).
+        """
+        path = f"/repos/{owner}/{repo}/issues/comments"
+        params = {"per_page": per_page, "sort": "updated", "direction": "desc"}
+        if since:
+            params["since"] = since
+        status, data, new_etag = self.rest_get(path, params, etag)
+        if status != 200 or not isinstance(data, list):
+            return status, data if isinstance(data, list) else None, new_etag
+        all_items = list(data)
+        page = 2
+        while len(data) == per_page and (max_pages is None or page <= max_pages):
+            page_params = dict(params)
+            page_params["page"] = page
+            page_status, data, _ = self.rest_get(path, page_params)
+            if page_status != 200 or not isinstance(data, list) or not data:
+                break
+            all_items.extend(data)
+            page += 1
+        return 200, all_items, new_etag
+
+    def get_issue_hierarchy(
+        self, owner: str, repo: str, numbers: list[int],
+    ) -> dict[int, dict] | None:
+        """Parent and sub-issues of up to 25 issues, in one GraphQL call.
+
+        Returns ``{number: {parent: (repo, n) | None,
+        sub_issues: [(repo, n)], sub_issues_total}}``; PR numbers are absent
+        (``allow_partial`` tolerates a number that is not an Issue). ``None``
+        when the call failed.
+        """
+        nums = [int(n) for n in numbers][: self.ISSUE_HIERARCHY_BATCH]
+        if not nums:
+            return {}
+        fields = "\n".join(
+            f"""p{n}: issue(number: {n}) {{
+              number
+              parent {{ number repository {{ nameWithOwner }} }}
+              subIssues(first: {self.SUB_ISSUES_FIRST}) {{
+                totalCount
+                nodes {{ number repository {{ nameWithOwner }} }}
+              }}
+            }}"""
+            for n in nums
+        )
+        query = ("query($owner: String!, $repo: String!) {"
+                 " repository(owner: $owner, name: $repo) {"
+                 f" {fields} }} }}")
+        data = self.graphql(query, {"owner": owner, "repo": repo},
+                            allow_partial=True)
+        if not data or not isinstance(data.get("repository"), dict):
+            return None
+        out: dict[int, dict] = {}
+        for n in nums:
+            issue = data["repository"].get(f"p{n}")
+            if not isinstance(issue, dict):
+                continue
+            parent = issue.get("parent")
+            parent_ref = None
+            if isinstance(parent, dict) and parent.get("number") is not None:
+                pname = (parent.get("repository") or {}).get("nameWithOwner")
+                if pname:
+                    parent_ref = (pname, int(parent["number"]))
+            subs: list[tuple[str, int]] = []
+            sub_conn = issue.get("subIssues") or {}
+            for node in sub_conn.get("nodes") or []:
+                if not isinstance(node, dict) or node.get("number") is None:
+                    continue
+                sname = (node.get("repository") or {}).get("nameWithOwner")
+                if sname:
+                    subs.append((sname, int(node["number"])))
+            out[n] = {
+                "parent": parent_ref,
+                "sub_issues": subs,
+                "sub_issues_total": int(sub_conn.get("totalCount") or len(subs)),
+            }
+        return out
+
+    def list_issue_timeline(
+        self, owner: str, repo: str, number: int,
+        max_pages: int | None = 10, per_page: int = 100,
+    ) -> tuple[int, list[dict] | None]:
+        """GET /repos/{owner}/{repo}/issues/{number}/timeline, paginated.
+
+        ``max_pages=None`` reads every page (backfill); the poll uses the
+        bounded default. Returns ``(status, events)``; on a failed page the
+        events are not returned (``None``) so the caller retries later.
+        """
+        path = f"/repos/{owner}/{repo}/issues/{int(number)}/timeline"
+        all_items: list[dict] = []
+        page = 1
+        while True:
+            url = (f"{self.BASE_URL}{path}?"
+                   + urllib.parse.urlencode({"per_page": per_page, "page": page}))
+            status, _headers, body = self._request(
+                "GET", url, headers={"Accept": "application/vnd.github+json"})
+            if status != 200:
+                return status if status else 0, None
+            try:
+                data = json.loads(body) if body else []
+            except json.JSONDecodeError:
+                return 0, None
+            if not isinstance(data, list):
+                return 0, None
+            all_items.extend(x for x in data if isinstance(x, dict))
+            if len(data) < per_page:
+                break
+            if max_pages is not None and page >= max_pages:
+                break
+            page += 1
+        return 200, all_items
 
     @property
     def rate_remaining(self) -> int:

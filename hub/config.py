@@ -111,6 +111,9 @@ class HubConfig:
     repos: list[RepoConfig] = field(default_factory=list)
     github_token: str = ""           # vacío = auto-detect
     github_handle: str = ""          # para "Tus Pendientes" en digest
+    # Patrones regex de códigos externos que se extraen de issues/PRs (E19,
+    # cambio 2). Configurable en [github] reference_patterns; nada hardcodeado.
+    reference_patterns: list[str] = field(default_factory=list)
     # Emails de commit del owner (issue #36, decisión 1A). Un commit es "propio"
     # si su email de autor está en esta lista (comparación sin mayúsculas);
     # vacía → no se marca nada (comportamiento previo). NUNCA se exponen los
@@ -434,6 +437,13 @@ def _serialize_toml(config: HubConfig) -> str:
     # Sección [github]
     lines.append("[github]")
     lines.append(f'token = "{_toml_escape(config.github_token)}"')
+    if config.reference_patterns:
+        pats = ", ".join(
+            f'"{_toml_escape(p)}"' for p in config.reference_patterns
+            if str(p).strip()
+        )
+        if pats:
+            lines.append(f'reference_patterns = [{pats}]')
     lines.append("")
 
     # Sección [llm] (reemplaza [ollama])
@@ -781,6 +791,12 @@ def load_config() -> HubConfig:
     if "github" in data:
         github = data["github"]
         config.github_token = github.get("token", "")
+        # E19 change 2: external-code regexes; strings only, blank dropped.
+        raw_patterns = github.get("reference_patterns", [])
+        if isinstance(raw_patterns, list):
+            config.reference_patterns = [
+                str(p).strip() for p in raw_patterns if str(p).strip()
+            ]
 
     # Parse [llm] section (canónica) con fallback a [ollama]
     if "llm" in data:

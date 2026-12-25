@@ -6,6 +6,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ---
 
+## [Unreleased]
+
+GitHub coordination data for the sentinel work: complete Projects v2 boards,
+references extracted before the body is truncated, and status history from the
+timeline. Additive only: github.db migration 9 adds one nullable column and
+five tables, no existing column or row changes, and `mool snapshot export`
+still produces the same bytes for the same data.
+
+### Added
+- **Full Projects v2 boards** — `projectsV2` and each card's `fieldValues` are paginated (100 per page instead of the old `first: 10`), and every field value is stored with its type: single select, iteration, date, number and text (`github_project_item_fields`, with dates also in `date_value`). Cards removed from a board are pruned on the next read without touching status history. Projects are stored in `github_projects` and can be found by owner (organization or user) and number (`GitHubClient.get_project_by_owner_number`, `GitStore.find_project_by_owner_number`). `github_project_items` gains a nullable `project_id`; the existing dashboard/MCP board shape is unchanged.
+- **References extracted before truncating the body** — `#n`, `owner/repo#n`, issue/PR URLs, closing keywords (`close`/`closes`/`closed`, `fix`/`fixes`/`fixed`, `resolve`/`resolves`/`resolved`), configurable external codes (`[github] reference_patterns = ["TKT#\\d+", "ACME-\\d+"]`) and parent/sub-issue links from the API (not text) are stored in `github_references` with type and source (title, body, comment, api). The cached `github_issues.body` remains truncated to 500 characters. Comments are polled with an ETag; `repo sync --all` backfills references for every issue and comment. Contract: [`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md) (`docs/COORDINATION.es.md`), version `coordination.v1` (1.0).
+- **Status history from GitHub timeline events** — closed, reopened and Project status/column changes are stored in `github_issue_events` (element, type, previous/new value, actor, date) and `github_issue_event_sync`; `INSERT OR IGNORE` on a stable event id makes re-reads idempotent. New command `mool repo backfill-issue-events [PATH | --all-registered] [--limit N]`: paginated, resumable, exits non-zero when an element fails.
+
+### Upgrade notes
+- `github.db` migration 9 runs automatically on the next start (`mool daemon restart`); it is additive and keeps existing rows. Cached issues and PRs get their timeline history with `mool repo backfill-issue-events --all-registered` (default limit 100 per run, rerun to continue). External codes are opt-in through `[github] reference_patterns` in `config.toml`; nothing is extracted without it.
+
+---
+
 ## [1.39.0] — 2026-12-25
 
 `/api/tmux` for agents: filters, clear `400` errors and a JSON Schema. Additive only: `version` stays `1`, no values renamed, no new dependencies and no migrations.

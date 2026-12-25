@@ -2243,6 +2243,24 @@ def main() -> None:
                           help="Max PRs to fetch in this run, across repos "
                                "(default: 200; rerun to continue)")
 
+    repo_ev = repo_sub.add_parser(
+        "backfill-issue-events",
+        help="Fetch timeline status history of cached issues and PRs",
+        description="Read the GitHub timeline of cached issues and PRs "
+                    "(closed, reopened and Project status/column changes) "
+                    "with actor, date and previous/new value. Paginated and "
+                    "resumable: each run asks only for elements whose "
+                    "timeline has never been read, newest first. Idempotent: "
+                    "reading twice never duplicates.")
+    repo_ev.add_argument("path", nargs="?", default=".",
+                         help="Path to git repo (default: current directory)")
+    repo_ev.add_argument("--all-registered", dest="all_registered",
+                         action="store_true",
+                         help="Every registered GitHub-enabled repo")
+    repo_ev.add_argument("--limit", type=int, default=100, metavar="N",
+                         help="Max elements to read in this run, across repos "
+                              "(default: 100; rerun to continue)")
+
     # snapshot (versioned export, #82)
     snap_parser = subparsers.add_parser(
         "snapshot", help="Versioned, deterministic snapshot export (JSON)")
@@ -3510,8 +3528,11 @@ def cmd_repo(args: argparse.Namespace) -> None:
             cmd_repo_sync(args)
         case "backfill-pr-stats":
             cmd_repo_backfill_pr_stats(args)
+        case "backfill-issue-events":
+            cmd_repo_backfill_issue_events(args)
         case _:
-            print("Usage: mool repo {add|list|remove|sync|backfill-pr-stats}")
+            print("Usage: mool repo {add|list|remove|sync|backfill-pr-stats|"
+                  "backfill-issue-events}")
 
 
 def cmd_repo_backfill_pr_stats(args: argparse.Namespace) -> None:
@@ -3586,6 +3607,86 @@ def cmd_repo_backfill_pr_stats(args: argparse.Namespace) -> None:
     print(green(f"\nPR stats: {total_stored} PRs stored."))
     if remaining or budget <= 0:
         print(dim("  Rerun to continue — only PRs still missing stats are fetched."))
+    if failed_repos:
+        for e in failed_repos:
+            print(red(f"    - {e}"))
+        sys.exit(1)
+
+
+def cmd_repo_backfill_issue_events(args: argparse.Namespace) -> None:
+    """Backfill timeline events for cached issues/PRs never read yet (E19).
+
+    Bounded by ``--limit`` (elements per run, across repos) and resumable:
+    only elements without a timeline sync marker are asked. Idempotent: the
+    store ignores events already present. Exits non-zero when any element
+    failed.
+    """
+    from pathlib import Path
+    from hub.config import load_config
+    from hub.cache.git_store import GitStore
+    from hub.harvesters.github_harvester import fetch_issue_events
+
+    config = load_config()
+    if args.all_registered:
+        repos = [r for r in config.repos if r.github_enabled
+                 and not exclusions_of(config).matches(r.owner, r.repo)]
+    else:
+        path = str(Path(args.path).resolve())
+        repos = [r for r in config.repos if r.path == path]
+        if not repos:
+            print(red(f"Not registered: {path}"))
+            print(dim("  Use: mool repo add /path/to/repo"))
+            sys.exit(1)
+        if not repos[0].github_enabled:
+            print(yellow("GitHub is disabled for this repo (--no-github)."))
+            return
+        if _repo_excluded(config, repos[0].owner, repos[0].repo):
+            sys.exit(1)
+    if not repos:
+        print(yellow("No GitHub-enabled repositories registered."))
+        return
+    if args.limit < 1:
+        print(red("--limit must be >= 1"))
+        sys.exit(2)
+    client = _github_client_for(config, False)
+    if client is None:
+        sys.exit(1)
+
+    store = GitStore()
+    budget = args.limit
+    total_synced = 0
+    remaining = 0
+    failed_repos: list[str] = []
+    for r in repos:
+        name = f"{r.owner}/{r.repo}"
+        repo_id = store.get_repo_id(r.path)
+        if repo_id is None:
+            failed_repos.append(f"{name}: not in GitStore")
+            continue
+        missing = store.list_issues_missing_events(repo_id)
+        todo = missing[:budget]
+        synced = failed = 0
+        if todo:
+            synced, failed = fetch_issue_events(
+                store, client, repo_id, r.owner, r.repo, todo, max_pages=None)
+        budget -= len(todo)
+        total_synced += synced
+        left = max(0, len(missing) - synced)
+        remaining += left
+        line = f"  {name}  {green(f'{synced} elements')}"
+        if left:
+            line += dim(f" ({left} pendientes)")
+        if failed:
+            failed_repos.append(f"{name}: {failed} element(s) failed")
+            line += f" {red(f'{failed} failed')}"
+        print(line)
+        if budget <= 0:
+            break
+    store.close()
+    print(green(f"\nIssue timeline: {total_synced} elements stored."))
+    if remaining or budget <= 0:
+        print(dim("  Rerun to continue — only elements without a timeline "
+                  "sync are fetched."))
     if failed_repos:
         for e in failed_repos:
             print(red(f"    - {e}"))
@@ -4115,36 +4216,45 @@ def _sync_github_issues(
                  repo_config.owner, repo_config.repo, status)
         return -1, status
     # Reuse the harvester's shaping so the row contract stays in one place.
-    from hub.harvesters.github_harvester import GitHubHarvester
-    issues = []
-    for item in data:
-        is_pr = "pull_request" in item
-        d = {
-            "number": item["number"],
-            "title": item["title"],
-            "state": item["state"],
-            "author": item.get("user", {}).get("login", ""),
-            "assignees": __import__("json").dumps(
-                [a["login"] for a in item.get("assignees", [])]),
-            "labels": __import__("json").dumps(
-                [lbl["name"] for lbl in item.get("labels", [])]),
-            "milestone_number": (item.get("milestone") or {}).get("number"),
-            "created_at": item["created_at"],
-            "updated_at": item["updated_at"],
-            "closed_at": item.get("closed_at"),
-            "body": (item.get("body") or "")[:500],
-            "is_pull_request": 1 if is_pr else 0,
-        }
-        if is_pr:
-            pr_data = item.get("pull_request", {})
-            d["pr_merged_at"] = pr_data.get("merged_at")
-            d["pr_state"] = GitHubHarvester._determine_pr_state(item)
-            d["pr_base_branch"] = ""
-            d["pr_head_branch"] = ""
-            d["pr_review_decision"] = ""
-        issues.append(d)
+    from hub.harvesters.github_harvester import (
+        fetch_issue_hierarchy, shape_issues, store_comment_references,
+        store_issue_references,
+    )
+    issues = shape_issues(data)
     store.upsert_issues(repo_id, issues)
     store.mark_github_sync(repo_id)
+    # E19 change 2: references from the full payload (before the 500-char
+    # body truncation), plus parent/sub-issues via the API. Best effort: the
+    # issues themselves are already stored.
+    try:
+        from hub.config import load_config
+        patterns = list(getattr(load_config(), "reference_patterns", []) or [])
+    except Exception:
+        patterns = []
+    try:
+        store_issue_references(store, repo_id, repo_config.owner,
+                               repo_config.repo, data, patterns)
+    except Exception:
+        _log_cli("References backfill failed for %s/%s",
+                 repo_config.owner, repo_config.repo, exc_info=True)
+    try:
+        issue_numbers = [int(item["number"]) for item in data
+                         if "pull_request" not in item]
+        fetch_issue_hierarchy(store, client, repo_id, repo_config.owner,
+                              repo_config.repo, issue_numbers)
+    except Exception:
+        _log_cli("Issue hierarchy backfill failed for %s/%s",
+                 repo_config.owner, repo_config.repo, exc_info=True)
+    try:
+        result = client.list_issue_comments(repo_config.owner,
+                                            repo_config.repo, max_pages=None)
+        if (isinstance(result, tuple) and len(result) == 3
+                and result[0] == 200 and isinstance(result[1], list)):
+            store_comment_references(store, repo_id, repo_config.owner,
+                                     repo_config.repo, result[1], patterns)
+    except Exception:
+        _log_cli("Comment references backfill failed for %s/%s",
+                 repo_config.owner, repo_config.repo, exc_info=True)
     return len(issues), 200
 
 
