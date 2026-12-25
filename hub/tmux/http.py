@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 from hub.http_guard import reject_bad_host
 from hub.log import get
 from hub.tmux.activity import activity_document
+from hub.tmux.filters import filter_document, parse_tmux_filter
 from hub.tmux.schema import api_schema
 from hub.tmux.service import TmuxService
 
@@ -166,6 +167,34 @@ def parse_limit(query: str, default: int = 100, maximum: int = 500) -> int:
     return min(value, maximum)
 
 
+def api_tmux_payload(service, query: str = "") -> tuple[int, dict]:
+    """Build the ``/api/tmux`` response for a query string: ``(status, body)``.
+
+    Without query parameters the service document is returned untouched. With
+    ``light``, ``attention`` or ``host`` the panes are filtered (AND), empty
+    windows/sessions/hosts are pruned, the global ``counts`` stay as they are
+    and the normalized ``filter`` echo is added. Invalid parameters return a
+    400 error body with ``error``, ``param`` and ``accepted``.
+    """
+    document = service.document()
+    known_hosts = [host.get("host")
+                   for host in document.get("hosts", []) or []
+                   if isinstance(host, dict)
+                   and isinstance(host.get("host"), str)]
+    criteria, error = parse_tmux_filter(query, known_hosts)
+    if error is not None:
+        return 400, error
+    if criteria is None:
+        return 200, document
+    filtered = filter_document(
+        document,
+        light=criteria.get("light"),
+        attention=bool(criteria.get("attention")),
+        host=criteria.get("host"),
+        prune_hosts=True, recount=False)
+    return 200, {**filtered, "filter": criteria}
+
+
 def activity_payload(service, query: str = "", now: float | None = None) -> dict:
     """Build the activity document from a service's store (read-only)."""
     moment = time.time() if now is None else float(now)
@@ -250,7 +279,9 @@ def _handler_for(service: TmuxService, bind_host: str = "",
                 self._serve_file(_STATIC_DIR / "tmux.html")
                 return
             if path == "/api/tmux":
-                self._serve_json(service.document())
+                status, data = api_tmux_payload(
+                    service, urlparse(self.path).query)
+                self._serve_json(data, status)
                 return
             if path == "/api/tmux/schema":
                 self._serve_json(api_schema())
@@ -307,9 +338,9 @@ def _handler_for(service: TmuxService, bind_host: str = "",
             self.end_headers()
             self.wfile.write(data)
 
-        def _serve_json(self, data) -> None:
+        def _serve_json(self, data, status: int = 200) -> None:
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
