@@ -593,6 +593,7 @@ def daemonize(
     *,
     foreground: bool = False,
     fixed_port: bool = False,
+    no_harvest: bool = False,
 ) -> int:
     """Launch dashboard in background. Returns child PID.
 
@@ -600,22 +601,27 @@ def daemonize(
     Supervised (systemd/Docker) or ``foreground=True``: stays in the
     foreground and blocks until the server stops. ``fixed_port`` forbids
     silent port auto-increment (explicit --port, supervised or foreground
-    runs, #55).
+    runs, #55). ``no_harvest`` serves screens and API from stored data only.
     """
     global _scrubbed_env
     _scrubbed_env = scrub_child_env()
     rotate_log_if_needed()
 
     if foreground or _is_supervised():
-        return _run_foreground(host, port, project_filter, providers, fixed_port=fixed_port)
+        return _run_foreground(host, port, project_filter, providers,
+                               fixed_port=fixed_port, no_harvest=no_harvest)
 
     if _IS_WINDOWS:
-        return _daemonize_windows(host, port, project_filter, providers)
+        return _daemonize_windows(host, port, project_filter, providers,
+                                  no_harvest=no_harvest)
 
-    return _daemonize_unix(host, port, project_filter, providers, fixed_port=fixed_port)
+    return _daemonize_unix(host, port, project_filter, providers,
+                           fixed_port=fixed_port, no_harvest=no_harvest)
 
 
-def _daemonize_windows(host: str, port: int, project_filter: str | None, providers: list[str] | None) -> int:
+def _daemonize_windows(host: str, port: int, project_filter: str | None,
+                       providers: list[str] | None, *,
+                       no_harvest: bool = False) -> int:
     """Windows background process via subprocess.Popen + CREATE_NO_WINDOW."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -625,6 +631,8 @@ def _daemonize_windows(host: str, port: int, project_filter: str | None, provide
         cmd += ["--project", project_filter]
     if providers:
         cmd += ["--providers", ",".join(providers)]
+    if no_harvest:
+        cmd += ["--no-harvest"]
 
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
@@ -650,6 +658,7 @@ def _daemonize_unix(
     providers: list[str] | None,
     *,
     fixed_port: bool = False,
+    no_harvest: bool = False,
 ) -> int:
     """Unix double-fork daemon. Returns the server (grandchild) PID.
 
@@ -696,7 +705,8 @@ def _daemonize_unix(
     from hub.dashboard.server import DashboardStartError
 
     try:
-        _run_server(host, port, project_filter, providers, fixed_port=fixed_port)
+        _run_server(host, port, project_filter, providers,
+                    fixed_port=fixed_port, no_harvest=no_harvest)
     except DashboardStartError:
         sys.stdout.flush()
         sys.stderr.flush()
@@ -713,6 +723,7 @@ def _run_foreground(
     providers: list[str] | None,
     *,
     fixed_port: bool = False,
+    no_harvest: bool = False,
 ) -> int:
     """Run in foreground for process supervisors (systemd, Docker).
 
@@ -730,7 +741,8 @@ def _run_foreground(
         if sys.stderr is None:
             sys.stderr = log_fh
     write_pid(os.getpid())
-    _run_server(host, port, project_filter, providers, fixed_port=fixed_port)
+    _run_server(host, port, project_filter, providers, fixed_port=fixed_port,
+                no_harvest=no_harvest)
     return os.getpid()
 
 
@@ -741,6 +753,7 @@ def _run_server(
     providers: list[str] | None,
     *,
     fixed_port: bool = False,
+    no_harvest: bool = False,
 ) -> None:
     """Start the dashboard server with signal handling."""
     import threading
@@ -760,6 +773,7 @@ def _run_server(
         project_filter=project_filter,
         providers=providers,
         fixed_port=fixed_port or _is_supervised(),
+        harvest=not no_harvest,
     )
 
     def _handle_term(signum, frame):

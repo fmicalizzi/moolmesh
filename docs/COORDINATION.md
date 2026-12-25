@@ -36,6 +36,9 @@ and GraphQL queries, never writes to GitHub.
 reference_patterns = ["TKT#\\d+", "ACME-\\d+"]
 project_interval_seconds = 60          # Projects poll cadence (default 60)
 project_full_refresh_minutes = 30      # safety full card read (default 30; 0 disables)
+issues_interval_seconds = 60           # issues/PRs poll cadence (default 60)
+milestones_interval_seconds = 60       # milestones poll cadence (default 60)
+min_remaining = 0                      # pause REST below this quota (0 = never)
 ```
 
 `[github] reference_patterns` is a list of Python regular expressions for
@@ -49,8 +52,11 @@ written only when non-empty; a config without it does not change on save.
 (default `60`, the same as before; values `<= 0` or non-numeric fall back to
 60). `[github] project_full_refresh_minutes` sets the safety full card read
 interval in minutes (default `30`; `0` disables the periodic full read and
-relies only on the `updatedAt` check). Both keys are optional and are written
-by `save_config` only when they differ from their default.
+relies only on the `updatedAt` check). `[github] issues_interval_seconds`
+(default `60`, was `15`) and `[github] milestones_interval_seconds` (default
+`60`) set the REST poll cadences. `[github] min_remaining` (default `0`, never
+pause) is the REST quota floor described in §8. All five keys are optional and
+are written by `save_config` only when they differ from their defaults.
 
 ## 1. Complete Projects v2 boards
 
@@ -483,6 +489,61 @@ a «Coordinación» link in its navigation bar).
 The section is backed by `hub/dashboard/coordination.py` and tested in
 `tests/test_coordination_dashboard.py` (routes and Host check, static
 no-`innerHTML` guard, masking, empty/unmigrated database, filters and 400).
+
+## 8. REST quota budget and no-harvest mode
+
+Every recurring REST request from the daemon goes to
+`/repos/{owner}/{repo}/...`; the `orgs/*` (or `users/*`) listing is called
+only by `mool repo add --owner` (`GitHubClient.list_owner_repos`, one-off,
+paginated 100/page), never by a daemon. `/rate_limit` does not spend quota;
+GraphQL (PR stats, hierarchy, status history, Projects v2) uses its own
+5,000-points/hour bucket.
+
+For the measured scenario (53 repos, 5 owners), before this fix (v1.39.0 and
+the branch tip before it):
+
+| Request | Cadence per repo | ETag | Charged before | Charged after |
+|---|---|---|---|---|
+| `GET /repos/{o}/{r}/milestones` | 60 s (53/min) | no → yes | 3,180/h | ~0 (304; 200 only when a milestone changes) |
+| `GET /repos/{o}/{r}/issues`, page 1 | 15 s → 60 s | yes | 12,720 conditional/h at 15 s; 304 free, 200 only changed | 3,180 conditional/h at 60 s; charged only when changed |
+| `/issues`, pages 2..N | on a changed poll | no | up to 57 extra pages per change wave (13 repos with >100 items) | 0 in normal waves: stops when a page reaches items older than the previous top |
+| `/issues/comments` | only on a changed issues poll | yes | 304 free; extra pages only if >100 changed comments | same, fewer changed polls at 60 s |
+| `/issues/{n}/timeline` | per new/updated element (≤20/poll) | no | 1+ charged calls per updated element | same; fewer duplicate updates with 60 s polls |
+| `GET /repos/{o}/{r}` (identity) | 6 h | yes | ~9/h, 304 free | same |
+| `GET /repos/{o}/{r}/commits` (opt-in) | 60 s, remote repos only | yes | 0 by default (304 free) | same |
+| `GET /orgs/{owner}/repos` | `mool repo add --owner` | no | 0 recurring | same |
+
+The measured ~70 REST/min (~4,200/h) of the shared token decompose as 53/min
+(3,180/h) of unconditional milestone polls per 53-repo daemon. The remaining
+~17/min matches a separate local ingester sharing the token on the measured
+machine (16.7/min), plus the changed issues pages/comments/timelines. The
+issues ETag really returns 304: 53 × 4 = 212
+polls/min would be visible otherwise. After the fix a daemon's deterministic
+charged baseline is 0/h (milestones and identity are conditional and `/orgs`
+is absent); only changes spend, and the 60 s cadence plus the pagination stop
+keeps that well under the 1,000 REST/h target. The conditional 304 requests
+(about 6,360/h for issues + milestones at 60 s) cost no quota.
+
+```toml
+[github]
+issues_interval_seconds = 60        # default 60 (was 15)
+milestones_interval_seconds = 60    # default 60
+min_remaining = 0                   # 0 = never pause (default)
+[daemon]
+no_harvest = false                  # true = serve stored screens/API only
+```
+
+- `[github] min_remaining` (`GitHubClient(min_remaining=...)`): when a REST
+  response reports `x-ratelimit-remaining` below the floor, the next REST call
+  sleeps until `x-ratelimit-reset` (+1 s), once per window, with a log line
+  that never includes the token. GraphQL is a separate quota and is not
+  REST-paced. `0` is today's behavior.
+- `--no-harvest` on `mool dashboard`, `mool daemon start` and `mool daemon
+  restart`, or `MOOLMESH_NO_HARVEST=1` (wins over `[daemon] no_harvest`): no
+  provider watchers, Git/GitHub harvesters, workspace observer/attributor or
+  tmux collection; the HTTP server still serves every screen and API from the
+  existing databases. A test or preview daemon on another port can share the
+  data without spending any GitHub quota.
 
 ## Compatibility
 

@@ -60,6 +60,7 @@ def cmd_dashboard(args: argparse.Namespace) -> None:
         project_filter=args.project,
         providers=providers,
         fixed_port=args.port is not None or _is_supervised(),
+        harvest=not getattr(args, "no_harvest", False),
     )
     try:
         server.start()
@@ -102,6 +103,7 @@ def _launch_daemon(args: argparse.Namespace, *, restarted: bool) -> None:
     port = args.port if args.port is not None else 5200
     foreground = getattr(args, "foreground", False) or _is_supervised()
     fixed_port = args.port is not None or foreground
+    no_harvest = bool(getattr(args, "no_harvest", False))
 
     if foreground:
         verb = "restarting" if restarted else "starting"
@@ -116,6 +118,7 @@ def _launch_daemon(args: argparse.Namespace, *, restarted: bool) -> None:
                 providers=providers,
                 foreground=True,
                 fixed_port=fixed_port,
+                no_harvest=no_harvest,
             )
         except DashboardStartError as exc:
             print(red(f"Error: dashboard did not start: {exc}"), file=sys.stderr)
@@ -130,6 +133,7 @@ def _launch_daemon(args: argparse.Namespace, *, restarted: bool) -> None:
             project_filter=getattr(args, "project", None),
             providers=providers,
             fixed_port=True,
+            no_harvest=no_harvest,
         )
         wait_for_daemon_ready(
             pid, args.host, port,
@@ -2087,6 +2091,8 @@ def main() -> None:
     dash.add_argument("--host", default="localhost", help="Server host (default: localhost)")
     dash.add_argument("--project", help="Filter to project name (substring match)")
     dash.add_argument("--providers", help="Comma-separated providers: claude,codex,qwen,opencode,cursor,pi,antigravity")
+    dash.add_argument("--no-harvest", action="store_true",
+                      help="Serve screens and API from stored data only; no watchers or harvesters")
     dash.add_argument("--log-level", default="INFO",
                       choices=["DEBUG", "INFO", "WARNING", "ERROR"],
                       help="Logging level (default: INFO)")
@@ -2101,6 +2107,8 @@ def main() -> None:
     d_start.add_argument("--host", default="localhost", help="Server host (default: localhost)")
     d_start.add_argument("--project", help="Filter to project name")
     d_start.add_argument("--providers", help="Comma-separated providers")
+    d_start.add_argument("--no-harvest", action="store_true",
+                         help="Serve screens and API from stored data only; no watchers or harvesters")
     d_start.add_argument("--foreground", action="store_true",
                          help="Stay in the foreground instead of double-forking")
 
@@ -2133,6 +2141,8 @@ def main() -> None:
     d_restart.add_argument("--host", default="localhost", help="Server host (default: localhost)")
     d_restart.add_argument("--project", help="Filter to project name")
     d_restart.add_argument("--providers", help="Comma-separated providers")
+    d_restart.add_argument("--no-harvest", action="store_true",
+                           help="Serve screens and API from stored data only; no watchers or harvesters")
     d_restart.add_argument("--foreground", action="store_true",
                            help="Stay in the foreground instead of double-forking")
 
@@ -3849,7 +3859,9 @@ def _github_client_for(config, no_github: bool):
                      "skipping the issues/PRs history backfill."))
         return None
     from hub.integrations.github_client import GitHubClient
-    return GitHubClient(token, owner_tokens=owner_tokens)
+    return GitHubClient(
+        token, owner_tokens=owner_tokens,
+        min_remaining=getattr(config, "github_min_remaining", 0))
 
 
 def _full_history_ingest(

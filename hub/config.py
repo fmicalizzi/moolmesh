@@ -121,6 +121,13 @@ class HubConfig:
     # (minutes; 0 disables the periodic full read and relies on updatedAt).
     github_project_interval_seconds: int = 60
     github_project_full_refresh_minutes: int = 30
+    # REST poll cadences (seconds): issues/PRs (was hard-coded 15 s) and
+    # milestones (60 s). Conditional requests answer 304 and do not spend quota.
+    github_issues_interval_seconds: int = 60
+    github_milestones_interval_seconds: int = 60
+    # Pause REST calls while x-ratelimit-remaining is below this floor (0 =
+    # today's behavior: never pause).
+    github_min_remaining: int = 0
     # Patrones regex de códigos externos que se extraen de issues/PRs (E19,
     # cambio 2). Configurable en [github] reference_patterns; nada hardcodeado.
     reference_patterns: list[str] = field(default_factory=list)
@@ -206,6 +213,8 @@ class HubConfig:
     # E20 change 7: explicit "GitHub only" mode for containers — no local
     # agent watchers; /health stays healthy without ~/.claude, ~/.codex, etc.
     github_only: bool = False
+    # Serve screens and API from stored data only: no watchers or harvesters.
+    no_harvest: bool = False
     # --- [team] (issue #83, opt-in) ---
     # Desglose por persona (login de GitHub) en el outcome del portfolio y en
     # los digests. Default False: apagado, la salida es la de siempre.
@@ -465,6 +474,14 @@ def _serialize_toml(config: HubConfig) -> str:
     if config.github_project_full_refresh_minutes != 30:
         lines.append("project_full_refresh_minutes = "
                      f"{config.github_project_full_refresh_minutes}")
+    if config.github_issues_interval_seconds != 60:
+        lines.append("issues_interval_seconds = "
+                     f"{config.github_issues_interval_seconds}")
+    if config.github_milestones_interval_seconds != 60:
+        lines.append("milestones_interval_seconds = "
+                     f"{config.github_milestones_interval_seconds}")
+    if config.github_min_remaining:
+        lines.append(f"min_remaining = {config.github_min_remaining}")
     if config.github_tokens:
         lines.append("")
         lines.append("[github.tokens]")
@@ -555,6 +572,8 @@ def _serialize_toml(config: HubConfig) -> str:
         daemon_lines.append(f"full_text_max_chars = {int(config.full_text_max_chars)}")
     if config.github_only:
         daemon_lines.append("github_only = true")
+    if config.no_harvest:
+        daemon_lines.append("no_harvest = true")
     if daemon_lines:
         lines.append("[daemon]")
         lines.extend(daemon_lines)
@@ -847,6 +866,21 @@ def load_config() -> HubConfig:
                 and isinstance(raw_refresh, (int, float))
                 and int(raw_refresh) >= 0):
             config.github_project_full_refresh_minutes = int(raw_refresh)
+        raw_issues = github.get("issues_interval_seconds")
+        if (not isinstance(raw_issues, bool)
+                and isinstance(raw_issues, (int, float))
+                and int(raw_issues) > 0):
+            config.github_issues_interval_seconds = int(raw_issues)
+        raw_milestones = github.get("milestones_interval_seconds")
+        if (not isinstance(raw_milestones, bool)
+                and isinstance(raw_milestones, (int, float))
+                and int(raw_milestones) > 0):
+            config.github_milestones_interval_seconds = int(raw_milestones)
+        raw_min_remaining = github.get("min_remaining")
+        if (not isinstance(raw_min_remaining, bool)
+                and isinstance(raw_min_remaining, (int, float))
+                and int(raw_min_remaining) >= 0):
+            config.github_min_remaining = int(raw_min_remaining)
 
     # Parse [llm] section (canónica) con fallback a [ollama]
     if "llm" in data:
@@ -947,6 +981,9 @@ def load_config() -> HubConfig:
         github_only = data["daemon"].get("github_only", False)
         if isinstance(github_only, bool):
             config.github_only = github_only
+        no_harvest = data["daemon"].get("no_harvest", False)
+        if isinstance(no_harvest, bool):
+            config.no_harvest = no_harvest
 
     # Parse [team] section (issue #83) — desglose por persona, opt-in.
     if isinstance(data.get("team"), dict):
@@ -1136,6 +1173,18 @@ def github_only_enabled(config: HubConfig) -> bool:
     if env in ("0", "false", "no", "off"):
         return False
     flag = getattr(config, "github_only", False)
+    return flag if isinstance(flag, bool) else False
+
+
+def no_harvest_enabled(config: HubConfig) -> bool:
+    """No-harvest mode: env ``MOOLMESH_NO_HARVEST`` wins over
+    ``[daemon] no_harvest``. Screens and API are served from stored data."""
+    env = os.environ.get("MOOLMESH_NO_HARVEST", "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        return True
+    if env in ("0", "false", "no", "off"):
+        return False
+    flag = getattr(config, "no_harvest", False)
     return flag if isinstance(flag, bool) else False
 
 

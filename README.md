@@ -513,6 +513,8 @@ Without a valid token, `mool repo add` still works — it ingests local git hist
 
 **Projects polling cadence and cost:** `[github] project_interval_seconds` sets how often Projects v2 boards are polled (default `60`); `[github] project_full_refresh_minutes` sets the safety full card read (default `30`, `0` disables it). Each board is read once per cycle across its linked repos, skipped when its batched `updatedAt` did not change, and refreshed in full on that interval; the numbers are in [`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md) §1.
 
+**REST quota and no-harvest daemons:** `[github] issues_interval_seconds` (default `60`, was `15`), `[github] milestones_interval_seconds` (default `60`) and `[github] min_remaining` (default `0`, never pause) tune REST polling. Milestones use an ETag (`304` costs no quota), changed issues polls stop paging at already-known items, and `min_remaining` pauses REST until the reset when `x-ratelimit-remaining` falls below it. `mool dashboard --no-harvest`, `mool daemon start --no-harvest` (also `mool daemon restart --no-harvest`) or `MOOLMESH_NO_HARVEST=1` / `[daemon] no_harvest = true` serves every screen and API from stored data without watchers or harvesters. The per-endpoint account is in [`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md) §8.
+
 ---
 
 ## Workspace (observe the work, not just the sessions)
@@ -893,6 +895,7 @@ Dashboard / daemon options:
   --host HOST            Server host (default: localhost)
   --project NAME         Filter to project name
   --providers LIST       Comma-separated: claude,codex,qwen,opencode,cursor,pi,antigravity
+  --no-harvest           Serve screens and API from stored data only (no watchers or harvesters)
   --log-level LEVEL      dashboard only: DEBUG|INFO|WARNING|ERROR (default: INFO)
 
 Backfill options:

@@ -22,13 +22,14 @@ _log = get_logger("GitHubHarvester")
 class GitHubHarvester:
     """Polls GitHub API para repos registrados.
 
-    Tres threads con intervalos diferentes:
-    - Issues/PRs: cada 15s (cambian frecuentemente)
-    - Milestones: cada 60s
-    - Projects v2: cada 60s
+    Tres threads con intervalos diferentes (los de REST son configurables):
+    - Issues/PRs: cada 60s por defecto ([github] issues_interval_seconds;
+      antes 15s fijos) — 304 no gasta cuota
+    - Milestones: cada 60s ([github] milestones_interval_seconds)
+    - Projects v2: cada 60s ([github] project_interval_seconds)
     """
 
-    ISSUE_PR_INTERVAL: float = 15.0
+    ISSUE_PR_INTERVAL: float = 60.0
     MILESTONE_INTERVAL: float = 60.0
     PROJECT_INTERVAL: float = 60.0
     # Throttle for the durable "last GitHub sync" write (#76): the freshness
@@ -118,7 +119,7 @@ class GitHubHarvester:
                 self._poll_all_repos(self._poll_issues_prs)
             except Exception:
                 _log.warning("Error polling issues/PRs", exc_info=True)
-            self._stop_event.wait(self.ISSUE_PR_INTERVAL)
+            self._stop_event.wait(self._issues_interval_seconds())
 
     def _loop_milestones(self) -> None:
         while self._running:
@@ -134,7 +135,7 @@ class GitHubHarvester:
                 self._poll_all_repos(self._poll_milestones)
             except Exception:
                 _log.warning("Error polling milestones", exc_info=True)
-            self._stop_event.wait(self.MILESTONE_INTERVAL)
+            self._stop_event.wait(self._milestones_interval_seconds())
 
     def _loop_projects(self) -> None:
         while self._running:
@@ -206,14 +207,28 @@ class GitHubHarvester:
 
     def _project_interval_seconds(self) -> float:
         """Configured Projects poll cadence ([github] project_interval_seconds)."""
+        return self._configured_interval("github_project_interval_seconds",
+                                         self.PROJECT_INTERVAL)
+
+    def _issues_interval_seconds(self) -> float:
+        """Configured issues/PRs poll cadence ([github] issues_interval_seconds)."""
+        return self._configured_interval("github_issues_interval_seconds",
+                                         self.ISSUE_PR_INTERVAL)
+
+    def _milestones_interval_seconds(self) -> float:
+        """Configured milestones poll cadence ([github] milestones_interval_seconds)."""
+        return self._configured_interval("github_milestones_interval_seconds",
+                                         self.MILESTONE_INTERVAL)
+
+    def _configured_interval(self, attr: str, fallback: float) -> float:
         try:
             config = self._get_cached_config()
         except Exception:
-            return self.PROJECT_INTERVAL
-        value = getattr(config, "github_project_interval_seconds", None)
+            return fallback
+        value = getattr(config, attr, None)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return self.PROJECT_INTERVAL
-        return float(value) if value > 0 else self.PROJECT_INTERVAL
+            return fallback
+        return float(value) if value > 0 else fallback
 
     def _project_full_refresh_seconds(self) -> float:
         """Safety full card refresh interval; 0 disables it."""
@@ -580,8 +595,16 @@ class GitHubHarvester:
         return stored
 
     def _poll_milestones(self, repo_id: int, owner: str, repo: str) -> None:
-        """Fetch milestones via REST."""
-        status, data, _ = self._client.list_milestones(owner, repo)
+        """Fetch milestones via REST (ETag conditional: an unchanged repo is
+        a free 304, so the 60 s cadence does not spend REST quota)."""
+        etag_key = f"{owner}/{repo}/milestones"
+        etag = self._etags.get(etag_key)
+        status, data, new_etag = self._client.list_milestones(
+            owner, repo, etag=etag)
+        if new_etag:
+            self._etags[etag_key] = new_etag
+        if status == 304:
+            return
         if status != 200 or data is None:
             return
 

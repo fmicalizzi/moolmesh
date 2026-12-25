@@ -194,6 +194,7 @@ class DashboardServer:
         project_filter: str | None = None,
         providers: list[str] | None = None,
         fixed_port: bool = False,
+        harvest: bool = True,
     ):
         self.host = host
         self.port = port
@@ -221,14 +222,17 @@ class DashboardServer:
         self.tracker = SessionTracker()
         self.event_store = EventStore()
 
-        from hub.config import github_only_enabled, load_config
+        from hub.config import (github_only_enabled, load_config,
+                                no_harvest_enabled)
         config = load_config()
         self.config = config
+        # No-harvest mode: serve screens and API from stored data only.
+        self.harvest = bool(harvest) and not no_harvest_enabled(config)
         # Determine which providers to harvest. In explicit GitHub-only mode
         # (container, E20 change 7) no local agent watcher starts, so /health
         # is healthy without ~/.claude, ~/.codex, etc.
         active: set[str] = set()
-        if not github_only_enabled(config):
+        if self.harvest and not github_only_enabled(config):
             active = set(providers) if providers else {
                 "claude", "codex", "qwen", "opencode", "cursor", "pi", "antigravity"
             }
@@ -294,19 +298,21 @@ class DashboardServer:
                 get_logger("Dashboard").warning(
                     "No se pudo sincronizar kind de repos", exc_info=True)
             from hub.harvesters.git_harvester import GitHarvester
-            self.git_harvester = GitHarvester(self.git_store, self.sse_buffer)
-            # GitHub API harvester (requires token)
-            from hub.config import get_github_token, get_github_tokens
-            token = get_github_token(config)
-            owner_tokens = get_github_tokens(config)
-            if token or owner_tokens:
-                from hub.integrations.github_client import GitHubClient
-                from hub.harvesters.github_harvester import GitHubHarvester
-                self.github_client = GitHubClient(
-                    token, owner_tokens=owner_tokens)
-                self.github_harvester = GitHubHarvester(
-                    self.git_store, self.github_client, self.github_sse_buffer
-                )
+            if self.harvest:
+                self.git_harvester = GitHarvester(self.git_store, self.sse_buffer)
+                # GitHub API harvester (requires token)
+                from hub.config import get_github_token, get_github_tokens
+                token = get_github_token(config)
+                owner_tokens = get_github_tokens(config)
+                if token or owner_tokens:
+                    from hub.integrations.github_client import GitHubClient
+                    from hub.harvesters.github_harvester import GitHubHarvester
+                    self.github_client = GitHubClient(
+                        token, owner_tokens=owner_tokens,
+                        min_remaining=getattr(config, "github_min_remaining", 0))
+                    self.github_harvester = GitHubHarvester(
+                        self.git_store, self.github_client, self.github_sse_buffer
+                    )
 
             # Digest engine + LLM client (optional)
             from hub.integrations import create_llm_client
@@ -338,8 +344,9 @@ class DashboardServer:
         self.workspace_store: Any | None = None
         self.workspace_watcher: Any | None = None
         self.workspace_attributor: Any | None = None
-        want_watcher = bool(config.filesystem_monitoring and config.workspace_roots)
-        want_attributor = bool(config.auto_attribution)
+        want_watcher = bool(self.harvest and config.filesystem_monitoring
+                            and config.workspace_roots)
+        want_attributor = bool(self.harvest and config.auto_attribution)
         if want_watcher or want_attributor:
             from hub.cache.workspace_store import WorkspaceStore
             self.workspace_store = WorkspaceStore()
@@ -434,43 +441,47 @@ class DashboardServer:
         print(f"    v{__version__}")
         print()
 
-        for name, watcher in self.watchers:
-            watcher.start()
-            # Give harvester a moment to do initial scan
-            time.sleep(0.1)
-            print(f"  {name}: watching {watcher.watched_count} files")
+        if self.harvest:
+            for name, watcher in self.watchers:
+                watcher.start()
+                # Give harvester a moment to do initial scan
+                time.sleep(0.1)
+                print(f"  {name}: watching {watcher.watched_count} files")
 
-        # Watcher supervisor (#65): a dead provider thread is restarted and
-        # logged instead of leaving that provider silently unharvested.
-        self._supervisor_stop.clear()
-        self._supervisor_thread = threading.Thread(
-            target=self._supervise_watchers, name="WatcherSupervisor", daemon=True,
-        )
-        self._supervisor_thread.start()
-
-        # Start GitHarvester if configured
-        if self.git_harvester:
-            self.git_harvester.start()
-            print(f"  GitHarvester: monitoring {len(self.git_store.list_repos())} repos")
-        # Start GitHubHarvester if configured
-        if self.github_harvester:
-            self.github_harvester.start()
-            print("  GitHubHarvester: polling GitHub API (token ✓)")
-        # Start WorkspaceWatcher if roots are marked (opt-in, issue #21)
-        if self.workspace_watcher:
-            self.workspace_watcher.start()
-            print(f"  WorkspaceWatcher: observing {self.workspace_watcher.watched_count} marked root(s)")
-        # Start WorkspaceAttributor (issue #39) — first pass after a short delay.
-        if self.workspace_attributor:
-            self.workspace_attributor.start()
-            print(
-                "  WorkspaceAttributor: attributing sessions → workspaces every "
-                f"{int(self.workspace_attributor._interval)}s "
-                f"(first pass in {int(self.workspace_attributor._initial_delay)}s)"
+            # Watcher supervisor (#65): a dead provider thread is restarted and
+            # logged instead of leaving that provider silently unharvested.
+            self._supervisor_stop.clear()
+            self._supervisor_thread = threading.Thread(
+                target=self._supervise_watchers, name="WatcherSupervisor",
+                daemon=True,
             )
+            self._supervisor_thread.start()
 
-        if self.tmux_service:
-            self.tmux_service.start()
+            # Start GitHarvester if configured
+            if self.git_harvester:
+                self.git_harvester.start()
+                print(f"  GitHarvester: monitoring {len(self.git_store.list_repos())} repos")
+            # Start GitHubHarvester if configured
+            if self.github_harvester:
+                self.github_harvester.start()
+                print("  GitHubHarvester: polling GitHub API (token ✓)")
+            # Start WorkspaceWatcher if roots are marked (opt-in, issue #21)
+            if self.workspace_watcher:
+                self.workspace_watcher.start()
+                print(f"  WorkspaceWatcher: observing {self.workspace_watcher.watched_count} marked root(s)")
+            # Start WorkspaceAttributor (issue #39) — first pass after a short delay.
+            if self.workspace_attributor:
+                self.workspace_attributor.start()
+                print(
+                    "  WorkspaceAttributor: attributing sessions → workspaces every "
+                    f"{int(self.workspace_attributor._interval)}s "
+                    f"(first pass in {int(self.workspace_attributor._initial_delay)}s)"
+                )
+
+            if self.tmux_service:
+                self.tmux_service.start()
+        else:
+            print("  No harvest: serving stored screens and API only")
 
         # Start SSE broadcaster (reads from sse_buffer, pushes to clients)
         threading.Thread(target=self._broadcast_sse, daemon=True).start()
