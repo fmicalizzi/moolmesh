@@ -297,7 +297,9 @@ class DashboardServer:
             if token:
                 from hub.integrations.github_client import GitHubClient
                 from hub.harvesters.github_harvester import GitHubHarvester
-                self.github_client = GitHubClient(token)
+                self.github_client = GitHubClient(
+                    token,
+                    min_remaining=getattr(config, "github_min_remaining", 0))
                 self.github_harvester = GitHubHarvester(
                     self.git_store, self.github_client, self.github_sse_buffer
                 )

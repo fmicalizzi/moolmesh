@@ -18,9 +18,10 @@ _log = get_logger("GitHubHarvester")
 class GitHubHarvester:
     """Polls GitHub API para repos registrados.
 
-    Tres threads con intervalos diferentes:
-    - Issues/PRs: cada 15s (cambian frecuentemente)
-    - Milestones: cada 60s
+    Tres threads con intervalos diferentes (los de REST son configurables):
+    - Issues/PRs: cada 15s por defecto ([github] issues_interval_seconds;
+      un 304 no gasta cuota)
+    - Milestones: cada 60s ([github] milestones_interval_seconds)
     - Projects v2: cada 60s
     """
 
@@ -90,7 +91,7 @@ class GitHubHarvester:
                 self._poll_all_repos(self._poll_issues_prs)
             except Exception:
                 _log.warning("Error polling issues/PRs", exc_info=True)
-            self._stop_event.wait(self.ISSUE_PR_INTERVAL)
+            self._stop_event.wait(self._issues_interval_seconds())
 
     def _loop_milestones(self) -> None:
         while self._running:
@@ -102,7 +103,7 @@ class GitHubHarvester:
                 self._poll_all_repos(self._poll_milestones)
             except Exception:
                 _log.warning("Error polling milestones", exc_info=True)
-            self._stop_event.wait(self.MILESTONE_INTERVAL)
+            self._stop_event.wait(self._milestones_interval_seconds())
 
     def _loop_projects(self) -> None:
         while self._running:
@@ -120,6 +121,26 @@ class GitHubHarvester:
             self._config_cache = load_config()
             self._config_cache_time = now
         return self._config_cache
+
+    def _issues_interval_seconds(self) -> float:
+        """Configured issues/PRs poll cadence ([github] issues_interval_seconds)."""
+        return self._configured_interval("github_issues_interval_seconds",
+                                         self.ISSUE_PR_INTERVAL)
+
+    def _milestones_interval_seconds(self) -> float:
+        """Configured milestones poll cadence ([github] milestones_interval_seconds)."""
+        return self._configured_interval("github_milestones_interval_seconds",
+                                         self.MILESTONE_INTERVAL)
+
+    def _configured_interval(self, attr: str, fallback: float) -> float:
+        try:
+            config = self._get_cached_config()
+        except Exception:
+            return fallback
+        value = getattr(config, attr, None)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return fallback
+        return float(value) if value > 0 else fallback
 
     def _poll_all_repos(self, poll_fn) -> None:
         """Itera repos registrados que tengan github_enabled."""
@@ -326,8 +347,16 @@ class GitHubHarvester:
         self._sync_recorded[repo_id] = now
 
     def _poll_milestones(self, repo_id: int, owner: str, repo: str) -> None:
-        """Fetch milestones via REST."""
-        status, data, _ = self._client.list_milestones(owner, repo)
+        """Fetch milestones via REST (ETag conditional: an unchanged repo is
+        a free 304, so the 60 s cadence does not spend REST quota)."""
+        etag_key = f"{owner}/{repo}/milestones"
+        etag = self._etags.get(etag_key)
+        status, data, new_etag = self._client.list_milestones(
+            owner, repo, etag=etag)
+        if new_etag:
+            self._etags[etag_key] = new_etag
+        if status == 304:
+            return
         if status != 200 or data is None:
             return
 

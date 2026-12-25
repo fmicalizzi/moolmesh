@@ -111,6 +111,13 @@ class HubConfig:
     repos: list[RepoConfig] = field(default_factory=list)
     github_token: str = ""           # vacío = auto-detect
     github_handle: str = ""          # para "Tus Pendientes" en digest
+    # REST poll cadences (seconds): issues/PRs (was hard-coded 15 s) and
+    # milestones (60 s). Conditional requests answer 304 and do not spend quota.
+    github_issues_interval_seconds: int = 15
+    github_milestones_interval_seconds: int = 60
+    # Pause REST calls while x-ratelimit-remaining is below this floor (0 =
+    # today's behavior: never pause).
+    github_min_remaining: int = 0
     # Emails de commit del owner (issue #36, decisión 1A). Un commit es "propio"
     # si su email de autor está en esta lista (comparación sin mayúsculas);
     # vacía → no se marca nada (comportamiento previo). NUNCA se exponen los
@@ -434,6 +441,14 @@ def _serialize_toml(config: HubConfig) -> str:
     # Sección [github]
     lines.append("[github]")
     lines.append(f'token = "{_toml_escape(config.github_token)}"')
+    if config.github_issues_interval_seconds != 15:
+        lines.append("issues_interval_seconds = "
+                     f"{int(config.github_issues_interval_seconds)}")
+    if config.github_milestones_interval_seconds != 60:
+        lines.append("milestones_interval_seconds = "
+                     f"{int(config.github_milestones_interval_seconds)}")
+    if config.github_min_remaining:
+        lines.append(f"min_remaining = {int(config.github_min_remaining)}")
     lines.append("")
 
     # Sección [llm] (reemplaza [ollama])
@@ -781,6 +796,21 @@ def load_config() -> HubConfig:
     if "github" in data:
         github = data["github"]
         config.github_token = github.get("token", "")
+        raw_issues = github.get("issues_interval_seconds")
+        if (not isinstance(raw_issues, bool)
+                and isinstance(raw_issues, (int, float))
+                and int(raw_issues) > 0):
+            config.github_issues_interval_seconds = int(raw_issues)
+        raw_milestones = github.get("milestones_interval_seconds")
+        if (not isinstance(raw_milestones, bool)
+                and isinstance(raw_milestones, (int, float))
+                and int(raw_milestones) > 0):
+            config.github_milestones_interval_seconds = int(raw_milestones)
+        raw_min_remaining = github.get("min_remaining")
+        if (not isinstance(raw_min_remaining, bool)
+                and isinstance(raw_min_remaining, (int, float))
+                and int(raw_min_remaining) >= 0):
+            config.github_min_remaining = int(raw_min_remaining)
 
     # Parse [llm] section (canónica) con fallback a [ollama]
     if "llm" in data:

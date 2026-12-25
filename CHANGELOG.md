@@ -6,6 +6,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **GitHub REST quota** — `GET /repos/{owner}/{repo}/milestones` now sends `If-None-Match` and the harvester stores its ETag (`_etags["owner/repo/milestones"]`): an unchanged repo answers `304`, spends no REST quota and skips the upsert (before, 53 repos polled every 60 s were 3,180 uncached requests/h). The issues/PRs poll stops paging as soon as a full page reaches items strictly older than the newest `updated_at` already seen (the list is sorted `updated` desc); the full backfill (`max_pages=None`, `repo sync --all`) still reads every page.
+
+### Added
+- **`[github]` REST controls** — `issues_interval_seconds` (default `15`, the previous hard-coded constant: a `304` does not spend, so the default keeps change latency), `milestones_interval_seconds` (default `60`) and `min_remaining` (default `0`, never pause). When the last REST response leaves `X-RateLimit-Remaining` below `min_remaining`, the next REST call waits until `X-RateLimit-Reset` (+1 s), logged once per window; GraphQL has its own points quota and is never paced by it. Defaults are omitted when writing `config.toml`, so existing configs stay byte-identical.
+
+### Upgrade notes
+- Patch release on 1.39.x: no action required. The `304` paths and the pagination cutoff are automatic; the optional knobs live under `[github]` in `~/.moolmesh/config.toml` and take effect after `mool daemon restart`.
+
+---
+
 ## [1.39.0] — 2026-12-25
 
 `/api/tmux` for agents: filters, clear `400` errors and a JSON Schema. Additive only: `version` stays `1`, no values renamed, no new dependencies and no migrations.

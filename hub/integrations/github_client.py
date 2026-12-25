@@ -32,21 +32,64 @@ class GitHubClient:
     MAX_RETRIES = 2
     RETRY_BACKOFF = 1.0  # segundos; escala linealmente por intento
 
-    def __init__(self, token: str | None = None):
+    def __init__(self, token: str | None = None,
+                 min_remaining: int = 0):
         self._token = token
         self._rate_remaining: int = 5000
         self._rate_reset: float = 0
+        # REST quota floor (0 = never pause, today's behavior).
+        self._min_remaining: int = max(0, int(min_remaining or 0))
+        self._rest_remaining: int | None = None
+        self._rest_reset: float = 0.0
+        self._rest_logged_reset: float | None = None
+        # Last top updated_at per repo; the issues poll stops paging once a
+        # full page reaches items older than it (sorted updated desc).
+        self._issues_latest: dict[tuple[str, str], str] = {}
 
     # --- Low-level ---
+
+    def _track_rest_limit(self, headers: dict) -> None:
+        remaining = headers.get("X-RateLimit-Remaining")
+        if remaining is not None:
+            try:
+                self._rest_remaining = int(remaining)
+            except (TypeError, ValueError):
+                pass
+        reset = headers.get("X-RateLimit-Reset")
+        if reset is not None:
+            try:
+                self._rest_reset = float(reset)
+            except (TypeError, ValueError):
+                pass
+
+    def _wait_for_rest_quota(self) -> None:
+        """Pause until the reset when the last REST response fell below
+        ``min_remaining``. No-op with the default 0."""
+        if self._min_remaining <= 0 or self._rest_remaining is None:
+            return
+        if self._rest_remaining >= self._min_remaining:
+            return
+        wait = self._rest_reset - time.time()
+        if wait <= 0:
+            return
+        if self._rest_logged_reset != self._rest_reset:
+            self._rest_logged_reset = self._rest_reset
+            _log.info("GitHub REST quota %d below min_remaining %d; "
+                      "pausing %.0f s until reset", self._rest_remaining,
+                      self._min_remaining, wait)
+        time.sleep(wait + 1.0)
+        self._rest_remaining = None
 
     def _request(self, method: str, url: str,
                  body: bytes | None = None,
                  headers: dict | None = None,
-                 timeout: int = 15) -> tuple[int, dict, bytes]:
+                 timeout: int = 15,
+                 rest: bool = True) -> tuple[int, dict, bytes]:
         """Raw HTTP request via urllib.request.
 
         Returns (status_code, response_headers_dict, response_body_bytes).
-        Maneja rate limit headers automáticamente.
+        Maneja rate limit headers automáticamente. ``rest=False`` for GraphQL
+        (separate quota, never REST-paced).
         """
         hdrs = {
             "Accept": "application/vnd.github+json",
@@ -56,6 +99,8 @@ class GitHubClient:
             hdrs["Authorization"] = f"Bearer {self._token}"
         if headers:
             hdrs.update(headers)
+        if rest:
+            self._wait_for_rest_quota()
 
         req = urllib.request.Request(url, data=body, headers=hdrs, method=method)
         for attempt in range(self.MAX_RETRIES + 1):
@@ -99,6 +144,8 @@ class GitHubClient:
                 self._rate_remaining = int(resp_headers["X-RateLimit-Remaining"])
             except ValueError:
                 pass
+        if rest:
+            self._track_rest_limit(resp_headers)
 
         return status, resp_headers, resp_body
 
@@ -152,7 +199,7 @@ class GitHubClient:
         headers = {"Content-Type": "application/json"}
 
         status, _, resp_body = self._request(
-            "POST", self.GRAPHQL_URL, body=body, headers=headers
+            "POST", self.GRAPHQL_URL, body=body, headers=headers, rest=False
         )
 
         if status == 200 and resp_body:
@@ -195,10 +242,27 @@ class GitHubClient:
         if status != 200 or not isinstance(data, list):
             return status, data, new_etag
 
+        # A changed page is sorted updated desc: once a full page reaches
+        # items strictly older than the previous top updated_at, every later
+        # page is unchanged too, so stop instead of re-reading up to 10 pages
+        # on every changed poll (backfill with max_pages=None still reads all).
+        previous_top = (None if max_pages is None
+                        else self._issues_latest.get((owner, repo)))
+
+        def reached_known(items: list) -> bool:
+            if not previous_top or not items:
+                return False
+            last = items[-1]
+            updated = (str(last.get("updated_at") or "")
+                       if isinstance(last, dict) else "")
+            return bool(updated) and updated < previous_top
+
         all_items = list(data)
         page = 2
         while (len(data) == per_page
                and (max_pages is None or page <= max_pages)):
+            if reached_known(data):
+                break
             page_params = dict(params)
             page_params["page"] = page
             page_status, data, _ = self.rest_get(path, page_params)
@@ -206,6 +270,13 @@ class GitHubClient:
                 break  # Error o fin: se retorna lo acumulado hasta aquí
             all_items.extend(data)
             page += 1
+
+        if max_pages is not None and all_items:
+            top = max((str(item.get("updated_at") or "")
+                       for item in all_items if isinstance(item, dict)),
+                      default="")
+            if top:
+                self._issues_latest[(owner, repo)] = top
 
         return 200, all_items, new_etag
 
@@ -280,10 +351,11 @@ class GitHubClient:
         return self.rest_get(f"/repos/{owner}/{repo}/pulls", params)
 
     def list_milestones(self, owner: str, repo: str,
-                        state: str = "all") -> tuple[int, list[dict] | None, str | None]:
-        """GET /repos/{owner}/{repo}/milestones."""
+                        state: str = "all", etag: str | None = None,
+                        ) -> tuple[int, list[dict] | None, str | None]:
+        """GET /repos/{owner}/{repo}/milestones (ETag conditional)."""
         params = {"state": state, "sort": "due_on", "direction": "asc"}
-        return self.rest_get(f"/repos/{owner}/{repo}/milestones", params)
+        return self.rest_get(f"/repos/{owner}/{repo}/milestones", params, etag)
 
     def get_pr_reviews(self, owner: str, repo: str,
                        pr_number: int) -> tuple[int, list[dict] | None, str | None]:

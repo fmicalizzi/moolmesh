@@ -3607,7 +3607,8 @@ def _github_client_for(config, no_github: bool):
                      "skipping the issues/PRs history backfill."))
         return None
     from hub.integrations.github_client import GitHubClient
-    return GitHubClient(token)
+    return GitHubClient(
+        token, min_remaining=getattr(config, "github_min_remaining", 0))
 
 
 def _full_history_ingest(
