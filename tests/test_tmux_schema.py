@@ -170,10 +170,12 @@ def test_standalone_server_serves_schema_endpoint():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        status, headers, body = _get(port, "/api/tmux/schema")
-        assert status == 200
-        assert "application/json" in headers["content-type"]
-        assert json.loads(body) == api_schema()
+        for path in ("/api/tmux/schema", "/api/tmux/schema?",
+                     "/api/tmux/schema?x=1"):
+            status, headers, body = _get(port, path)
+            assert status == 200
+            assert "application/json" in headers["content-type"]
+            assert json.loads(body) == api_schema()
     finally:
         server.shutdown()
         server.server_close()
@@ -204,10 +206,12 @@ def test_dashboard_serves_schema_only_when_tmux_is_enabled():
 
     port, thread, server = _start_dashboard_handler(SimpleNamespace())
     try:
-        status, headers, body = _get(port, "/api/tmux/schema")
-        assert status == 200
-        assert "application/json" in headers["content-type"]
-        assert json.loads(body) == api_schema()
+        for path in ("/api/tmux/schema", "/api/tmux/schema?",
+                     "/api/tmux/schema?x=1"):
+            status, headers, body = _get(port, path)
+            assert status == 200
+            assert "application/json" in headers["content-type"]
+            assert json.loads(body) == api_schema()
     finally:
         server.shutdown()
         server.server_close()
