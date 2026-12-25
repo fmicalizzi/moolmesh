@@ -6,7 +6,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ---
 
-## [Unreleased]
+## [1.39.0] — 2026-12-25
+
+`/api/tmux` for agents: filters, clear `400` errors and a JSON Schema. Additive only: `version` stays `1`, no values renamed, no new dependencies and no migrations.
 
 ### Added
 - **Filters on `GET /api/tmux`** — `?light=rojo|ambar|verde|gris`, `?attention=1` (red and amber, the same semantics as the MCP tool's `only_attention`) and `?host=<name>`, combined with AND. Windows, sessions and hosts left empty are pruned, `counts` stays global, and a `filter` object echoes the normalized request (`{light?, attention?, host?}`), present only when at least one parameter was sent. Invalid values, unknown parameters, the same parameter repeated with conflicting values and unknown hosts answer **400** with JSON `{"error", "param", "accepted"}`; the same filter function is shared with the MCP tool.
@@ -15,6 +17,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ### Fixed
 - **Query strings on `/api/tmux` no longer answer 404 in the daemon** — the dashboard router matches `/api/tmux` with an optional query string (as the standalone tmux server already did), so `/api/tmux?light=rojo` and `/api/tmux?` reach the handler instead of 404.
+
+### Upgrade notes
+- `pipx upgrade moolmesh --pip-args=--no-cache-dir` (or `uv tool upgrade moolmesh --no-cache`), then `mool daemon restart` (and `mool tmux serve` if you use it), then restart open agent sessions so their MCP servers load the new code.
+- `GET /api/tmux` now accepts `light`, `attention` and `host`, and answers `400` with `{"error", "param", "accepted"}` to an invalid value, an unknown parameter or an unknown host: a client that appended its own query parameters must drop them. Without parameters the document is the same apart from the new `schema_url`; `version` stays `1`. The JSON Schema lives at `GET /api/tmux/schema`.
 
 ---
 

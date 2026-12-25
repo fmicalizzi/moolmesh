@@ -1,6 +1,6 @@
 # MoolMesh Roadmap
 
-Last updated: December 2026 — v1.38.0
+Last updated: December 2026 — v1.39.0
 
 ---
 
@@ -269,6 +269,7 @@ The rest of the audit decisions ([#36](https://github.com/fmicalizzi/moolmesh/is
 - **v1.37.0**: tmux observer (`/tmux`, `mool tmux status|serve|demo`, MCP `get_tmux_overview`): read-only local/SSH panes with a two-axis light (activity + attention), review only for your own instructions (rule A, 1 h), red for permission prompts, errors, stuck panes and questions for the user, a live activity panel with 24 h history, an optional `@mool-role`, a TOML pattern registry per agent and optional OpenAI-compatible LLM phrases (local or cloud as opt-in). Its own `tmux.db`; off by default. See [`docs/TMUX.md`](docs/TMUX.md).
 - **v1.37.1** ([#170](https://github.com/fmicalizzi/moolmesh/issues/170)): security hardening (digest Markdown and page data escaped, no wildcard CORS, `Host` check with `[dashboard] allowed_hosts`, `/api/generate-reports` by POST, `mool doctor` exits 1 on a failed check); `[tmux] privacy = shared | own | off` and a machine filter in the live panel.
 - **v1.38.0**: `/tmux` UX — an attention board as an alternative view (Te necesita / Para revisar / Trabajando / Quietos), columns (auto/1–5) and density (comfortable/compact/minimal) saved per browser, keyboard shortcuts with a help dialog, local search and `#pane=` deep links, time in state for red/amber/working panes (`state_since_s`), `provider` and `unchanged_since_s` in `/api/tmux`, a shorter live panel (collapsible filters, phrases chip, grouped transitions), and the live panel no longer covers the header and the attention filter.
+- **v1.39.0**: `/api/tmux` for agents — `?light=`, `?attention=1` and `?host=` filters (AND, empty levels pruned, global `counts`, a `filter` echo) with `400` JSON errors for invalid queries, a JSON Schema at `/api/tmux/schema` linked as `schema_url` (enums from the code, window vs pane colour fields), one filtering function shared with the MCP tool, and query strings no longer answer 404 in the daemon. `version` stays `1`.
 
 ---
 
@@ -278,7 +279,7 @@ The rest of the audit decisions ([#36](https://github.com/fmicalizzi/moolmesh/is
 
 ### Tmux observer — next
 
-Delivered in `v1.37.0`, with the view's UX pass in `v1.38.0` (see Delivered above). Next, from [`docs/TMUX-decisions.md`](docs/TMUX-decisions.md): the LLM confirming doubtful "question for the user" cases in the same phrase call, a screen fallback for panes without a mapped session, and real-screen verification of the agents still marked `verificado = false`, keeping the time in state across restarts, and grouping related panes (an orchestrator and its workers).
+Delivered in `v1.37.0`, with the view's UX pass in `v1.38.0` and the agent API (filters and schema) in `v1.39.0` (see Delivered above). Next, from [`docs/TMUX-decisions.md`](docs/TMUX-decisions.md): the LLM confirming doubtful "question for the user" cases in the same phrase call, a screen fallback for panes without a mapped session, and real-screen verification of the agents still marked `verificado = false`, keeping the time in state across restarts, and grouping related panes (an orchestrator and its workers).
 
 ### Workspace axis (new direction — VISION §6)
 
