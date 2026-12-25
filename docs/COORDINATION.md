@@ -272,12 +272,70 @@ explicit mark `sessions_measurable: false` / `sessions_basis:
 "no_local_sessions"`. Rows for projects with local sessions keep their exact
 previous shape.
 
+## 7. Coordination dashboard screen (`/coordination`)
+
+An additive, **read-only** screen that shows the coordination data already
+stored in `github.db`: the Projects v2 boards and every card field, overdue
+cards and open issues, epic → sub-issue progress, status history and the
+extracted references. It never writes, opens `events.db` or sends SSE, and it
+does not change any existing screen (each of the six existing pages only gains
+a «Coordinación» link in its navigation bar).
+
+- **Page:** `GET /coordination` serves the self-contained
+  `hub/dashboard/static/coordination.html`.
+- **JSON API:** `GET /api/coordination/overview` (alias `GET
+  /api/coordination`) returns every section; `GET /api/coordination/boards`,
+  `/overdue`, `/history`, `/references`, `/epics` and `/activity` return one
+  section plus the filters, summary and reasons. The same Host check as the
+  rest of the dashboard applies (421 on a rejected Host, no wildcard CORS).
+- **Data source:** the JSON API reuses the read-only MCP readers
+  (`_get_github_projects`, `_get_github_references`,
+  `_get_github_issue_events` and `_get_activity`) instead of duplicating SQL.
+  A missing, unmigrated or empty `github.db` returns HTTP 200 with empty lists
+  and a `reason` explaining why; invalid parameters return HTTP 400 with
+  `error`, `param` and `accepted` (like `/api/tmux`).
+- **Filters:** `repo` (`owner/name`) **or** `owner` (mutually exclusive; sent
+  both is a 400), `board` (Project v2 id) and `days` (1–365, default 30;
+  local-day window ending today for status history and `activity.v1`).
+- **Sections:**
+  - **Boards** — boards (`github_projects`) with their cards
+    (`github_project_items`) and typed fields (`github_project_item_fields`:
+    date, number, iteration, single select, text).
+  - **Overdue** — cards with a committed date field before today whose element
+    is still open (state from `activity.v1`, falling back to the card status),
+    plus open issues whose milestone due date is past. The card date comes
+    from the board's due/committed date field; start- and closed-like date
+    fields are ignored.
+  - **Epics** — parent issues from `sub_issue` API references with every
+    sub-issue and closed/total progress (state from `activity.v1`, timeline
+    events, then card status; unknown counts as open).
+  - **Status history** — the newest `github_issue_events` within the day
+    window, with field, previous/new value, actor and UTC time (up to 200
+    shown; `history_total` carries the total).
+  - **References** — extracted references with source, type
+    (`closing`/`issue`/`cross_repo`/`url`/`external`/`sub_issue`/`parent`),
+    destination and a `relation` hint (`pr_to_issue`, `issue_to_issue`,
+    `other`). The screen shows the first 500 references; `references_total`
+    in the summary carries the real total and an owner filter sums the total
+    of each of its repos.
+- **Privacy:** every section is produced with `hide_project_names` applied
+  (repo, owner and board labels masked with `masked_label`), excluded repos
+  never appear. When `[team] per_contributor` is off (default), people are
+  not exposed: history actors and `activity.v1` authors/assignees are replaced
+  by `persona` (or empty). With `per_contributor = true` they keep their
+  login. The page builds DOM nodes with `textContent`/`setAttribute` through
+  `escapeHtml` and never assigns `innerHTML` with data.
+
+The section is backed by `hub/dashboard/coordination.py` and tested in
+`tests/test_coordination_dashboard.py` (routes and Host check, static
+no-`innerHTML` guard, masking, empty/unmigrated database, filters and 400).
+
 ## Compatibility
 
 - `mool snapshot export` / `snapshot.v1` is unchanged: same schema version
   (`1.0`), same fields, same bytes for the same data. The new tables and the
   migration 10/11 columns are not read by it, and no existing column changes.
-- Dashboard endpoints and MCP tools keep their existing shapes; the new MCP tools and the `sessions_measurable`/`sessions_basis` fields on GitHub-only production rows are additive.
+- Dashboard endpoints and MCP tools keep their existing shapes; the new MCP tools, the `/coordination` screen and its `/api/coordination/*` endpoints, the «Coordinación» navigation link on the six existing pages, and the `sessions_measurable`/`sessions_basis` fields on GitHub-only production rows are additive.
 - `mool-ops` is unaffected (it only consumes the snapshot and effort exports).
 - The new tables cascade on `repos` removal (`mool repo remove`), like the
   existing repo data.

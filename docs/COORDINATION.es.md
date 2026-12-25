@@ -276,13 +276,76 @@ y de la ventana, y la marca explícita `sessions_measurable: false` /
 `sessions_basis: "no_local_sessions"`. Las filas de proyectos con sesiones
 locales conservan exactamente su forma anterior.
 
+## 7. Pantalla de coordinación del dashboard (`/coordination`)
+
+Una pantalla **de solo lectura** y aditiva que muestra los datos de
+coordinación ya guardados en `github.db`: los tableros Projects v2 y cada
+campo de sus tarjetas, vencidos de tarjetas e issues abiertas, avance de
+épica → sub-issues, historial de estados y las referencias extraídas. No
+escribe, no abre `events.db` ni envía SSE, y no cambia ninguna pantalla
+existente (las seis páginas actuales sólo suman un enlace «Coordinación» en
+su barra de navegación).
+
+- **Página:** `GET /coordination` sirve el `hub/dashboard/static/coordination.html`
+  autocontenido.
+- **API JSON:** `GET /api/coordination/overview` (alias `GET
+  /api/coordination`) devuelve todas las secciones; `GET
+  /api/coordination/boards`, `/overdue`, `/history`, `/references`, `/epics`
+  y `/activity` devuelven una sección más filtros, resumen y motivos. Aplica
+  el mismo chequeo de Host que el resto del dashboard (421 con Host rechazado,
+  sin CORS comodín).
+- **Fuente de datos:** la API JSON reutiliza los lectores MCP de solo lectura
+  (`_get_github_projects`, `_get_github_references`,
+  `_get_github_issue_events` y `_get_activity`) en lugar de duplicar SQL. Una
+  `github.db` faltante, sin migrar o vacía devuelve HTTP 200 con listas vacías
+  y un `reason` que explica por qué; los parámetros inválidos devuelven HTTP
+  400 con `error`, `param` y `accepted` (como `/api/tmux`).
+- **Filtros:** `repo` (`owner/name`) **u** `owner` (mutuamente excluyentes;
+  mandar ambos es 400), `board` (id de Project v2) y `days` (1–365, 30 por
+  defecto; ventana de días locales que termina hoy para el historial de
+  estados y `activity.v1`).
+- **Secciones:**
+  - **Tableros** — tableros (`github_projects`) con sus tarjetas
+    (`github_project_items`) y campos tipados (`github_project_item_fields`:
+    fecha, número, iteración, single select, texto).
+  - **Vencidos** — tarjetas con un campo de fecha comprometida anterior a hoy
+    cuyo elemento sigue abierto (estado desde `activity.v1`, si no desde el
+    estado de la tarjeta), más issues abiertas con la fecha límite del
+    milestone pasada. La fecha de la tarjeta sale del campo de vencimiento /
+    fecha comprometida del tablero; los campos de inicio y cierre se ignoran.
+  - **Épicas** — issues padre a partir de referencias API `sub_issue` con cada
+    sub-issue y avance cerradas/total (estado desde `activity.v1`, eventos del
+    timeline y luego estado de la tarjeta; lo desconocido cuenta como
+    abierta).
+  - **Historial de estados** — los `github_issue_events` más nuevos dentro de
+    la ventana de días, con campo, valor anterior/nuevo, actor y hora UTC
+    (hasta 200 mostrados; `history_total` trae el total).
+  - **Referencias** — referencias extraídas con origen, tipo
+    (`closing`/`issue`/`cross_repo`/`url`/`external`/`sub_issue`/`parent`),
+    destino y una pista `relation` (`pr_to_issue`, `issue_to_issue`, `other`).
+    La pantalla muestra las primeras 500 referencias; `references_total` en el
+    resumen trae el total real y un filtro por owner suma el total de cada uno
+    de sus repos.
+- **Privacidad:** todas las secciones se arman con `hide_project_names`
+  aplicado (labels de repo, owner y tablero enmascarados con `masked_label`) y
+  los repos excluidos nunca aparecen. Con `[team] per_contributor` apagado
+  (por defecto) no se exponen personas: los actores del historial y los
+  autores/assignees de `activity.v1` se reemplazan por `persona` (o quedan
+  vacíos). Con `per_contributor = true` conservan su login. La página arma
+  nodos del DOM con `textContent`/`setAttribute` a través de `escapeHtml` y
+  nunca asigna `innerHTML` con datos.
+
+La sección se implementa en `hub/dashboard/coordination.py` y se prueba en
+`tests/test_coordination_dashboard.py` (rutas y chequeo de Host, guardia
+estática sin `innerHTML`, enmascarado, base vacía/sin migrar, filtros y 400).
+
 ## Compatibilidad
 
 - `mool snapshot export` / `snapshot.v1` no cambia: misma versión de esquema
   (`1.0`), mismos campos, mismos bytes para los mismos datos. Las tablas nuevas
   y las columnas de las migraciones 10 y 11 no se leen allí y ninguna columna
   existente cambia.
-- Los endpoints del dashboard y las herramientas MCP conservan sus formas; las herramientas MCP nuevas y los campos `sessions_measurable`/`sessions_basis` en las filas de producción sólo con GitHub son aditivos.
+- Los endpoints del dashboard y las herramientas MCP conservan sus formas; las herramientas MCP nuevas, la pantalla `/coordination` y sus endpoints `/api/coordination/*`, el enlace «Coordinación» en las seis páginas existentes, y los campos `sessions_measurable`/`sessions_basis` en las filas de producción sólo con GitHub son aditivos.
 - `mool-ops` no se ve afectado (sólo consume los exports de snapshot y
   effort).
 - Las tablas nuevas caen en cascada al quitar un repo (`mool repo remove`),
