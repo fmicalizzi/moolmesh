@@ -237,9 +237,9 @@ origins are exported.
   `Status`, old/new status, exact `createdAt`, actor, project id/title;
   paginated with `pageInfo`/`after`; a failed read is retried by the next
   backfill and does not discard `closed`/`reopened`). It covers the `Status`
-  field only. While GitHub records these events they are the exact history;
-  GitHub stopped writing them to the timeline for most Status changes around
-  2026-09-24, so recent changes may not appear there.
+  field only. While GitHub records these events they are the exact history
+  (recent and older Status changes of issues and pull requests come back from
+  the real API; the REST issue timeline does not return them).
 - **Poll diff (`source = "diff"`)**: every Projects v2 poll compares the stored
   `single_select` and `iteration` fields of each card with the new read and
   stores a `status_changed` event for each changed value (old value, new
@@ -249,9 +249,10 @@ origins are exported.
   they are attributed to the card's `content_repo` when that repo is
   registered. A matching event already stored (another repo copy, or a
   timeline/GraphQL event within one hour) is not duplicated, and a later
-  GraphQL/timeline event replaces the matching poll diff. This is the path
-  that captures historical option-field changes GitHub no longer puts on the
-  timeline, at poll-time precision and without an actor.
+  GraphQL/timeline event replaces the matching poll diff. This path captures
+  option-field changes GitHub does not emit as timeline events (other
+  single-select/iteration fields, or any Status change missing from the
+  timeline), at poll-time precision and without an actor.
 
 ## Determinism
 

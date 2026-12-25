@@ -205,10 +205,10 @@ Caminos adicionales del historial de Projects v2 (migración 12):
   `PROJECT_V2_ITEM_STATUS_CHANGED_EVENT` (paginado, `max_pages` acotado en el
   poll y sin tope en el backfill), leyendo el id del nodo, `createdAt`,
   `actor { login }`, `previousStatus`, `status` y `project { id title }`. Esos
-  eventos son exactos (hora y actor) para el campo `Status` mientras GitHub los
-  registra; GitHub dejó de escribirlos en el timeline para la mayoría de los
-  cambios de Status alrededor del 2026-09-24, así que los cambios recientes
-  pueden no estar. Una lectura GraphQL fallida (`None`) no descarta
+  eventos son exactos (hora y actor) para el campo `Status` cuando GitHub los
+  registra (cambios de Status recientes y antiguos de issues y pull requests
+  vuelven desde la API real; el timeline REST de issues no los devuelve). Una
+  lectura GraphQL fallida (`None`) no descarta
   `closed`/`reopened`: se loguea y `status_fetched_at` queda en `NULL` para que
   el backfill siguiente reintente el elemento. Cuando los dos caminos reportan
   la misma transición de Status (mismo campo, valores y segundo), se conserva
@@ -225,9 +225,10 @@ Caminos adicionales del historial de Projects v2 (migración 12):
   no, se omiten, nunca se atribuyen mal al repo del tablero). Un evento
   equivalente ya guardado dentro de una hora (otra copia o un evento de
   timeline/GraphQL) no se duplica, y un evento de estado de timeline o GraphQL
-  reemplaza al diff equivalente. Este camino captura los cambios históricos de
-  campos de opción que GitHub ya no pone en el timeline, con precisión de hora
-  de poll y sin actor.
+  reemplaza al diff equivalente. Este camino captura los cambios de campos de
+  opción que GitHub no emite como eventos del timeline (otros campos
+  single-select/iteration, o cualquier cambio de Status ausente del timeline),
+  con precisión de hora de poll y sin actor.
 
 El poll de issues lee el timeline de elementos nuevos o actualizados (tope de
 20 por poll). Los elementos viejos ya cacheados se completan con:

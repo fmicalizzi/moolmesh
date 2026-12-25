@@ -2251,16 +2251,19 @@ def main() -> None:
 
     repo_ev = repo_sub.add_parser(
         "backfill-issue-events",
-        help="Fetch timeline status history of cached issues and PRs",
-        description="Read the GitHub timeline of cached issues and PRs "
-                    "(closed, reopened and Project status/column changes) "
-                    "with actor, date and previous/new value. Paginated and "
-                    "resumable: each run asks only for elements whose "
-                    "timeline has never been read, newest first. Idempotent: "
-                    "reading twice never duplicates. Before marking 404/410 "
-                    "elements gone it checks the repo: an inaccessible repo "
-                    "(HTTP 403/404) leaves everything pending, is reported "
-                    "once and does not fail the run (exit 0); an element or "
+        help="Fetch timeline and GraphQL status history of cached issues and PRs",
+        description="Read the GitHub REST timeline (closed, reopened and "
+                    "Project status/column changes) and the GraphQL Project "
+                    "status history (ProjectV2ItemStatusChangedEvent) of "
+                    "cached issues and PRs with actor, date, project, "
+                    "previous/new value and provenance. Paginated and "
+                    "resumable: each run asks elements without a timeline "
+                    "marker or with a synced marker whose GraphQL status "
+                    "read is still pending, newest first. Idempotent: reading "
+                    "twice never duplicates. Before marking 404/410 elements "
+                    "gone it checks the repo: an inaccessible repo (HTTP "
+                    "403/404) leaves everything pending, is reported once and "
+                    "does not fail the run (exit 0); an element or "
                     "access-check failure exits 1.")
     repo_ev.add_argument("path", nargs="?", default=".",
                          help="Path to git repo (default: current directory)")
@@ -2305,8 +2308,9 @@ def main() -> None:
         help="Export activity for a range of local days (activity.v1)",
         description="Deterministic JSON with the issues and PRs active in a "
                     "range of local days ([user] timezone), their Projects v2 "
-                    "fields, extracted references and timeline status history "
-                    "(docs/schema/activity.v1.md). Read-only over github.db; "
+                    "fields, extracted references and status history (REST "
+                    "timeline, GraphQL and board diffs; "
+                    "docs/schema/activity.v1.md). Read-only over github.db; "
                     "no GitHub API calls.")
     act_export.add_argument("--since", required=True, metavar="YYYY-MM-DD",
                             help="First local day (inclusive)")

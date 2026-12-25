@@ -241,9 +241,8 @@ exportan todos los orígenes.
   proyecto; paginado con `pageInfo`/`after`; una lectura fallida se reintenta
   en el backfill siguiente y no descarta `closed`/`reopened`). Cubre sólo el
   campo `Status`. Mientras GitHub registra esos eventos son el historial
-  exacto; GitHub dejó de escribirlos al timeline para la mayoría de los
-  cambios de Status alrededor del 2026-09-24, así que los cambios recientes
-  pueden no aparecer ahí.
+  exacto (cambios de Status recientes y antiguos de issues y pull requests
+  vuelven desde la API real; el timeline REST de issues no los devuelve).
 - **Diff de poll (`source = "diff"`)**: cada poll de Projects v2 compara los
   campos `single_select` e `iteration` guardados de cada tarjeta con la
   lectura nueva y guarda un evento `status_changed` por cada valor cambiado
@@ -254,9 +253,10 @@ exportan todos los orígenes.
   `content_repo` de la tarjeta cuando ese repo está registrado. Un evento
   equivalente ya guardado (otra copia del repo, o un evento de
   timeline/GraphQL dentro de una hora) no se duplica, y un evento posterior de
-  GraphQL/timeline reemplaza al diff de poll equivalente. Es el camino que
-  captura los cambios históricos de campos de opción que GitHub ya no pone en
-  el timeline, con precisión de hora de poll y sin actor.
+  GraphQL/timeline reemplaza al diff de poll equivalente. Este camino captura
+  los cambios de campos de opción que GitHub no emite como eventos del
+  timeline (otros campos single-select/iteration, o cualquier cambio de Status
+  ausente del timeline), con precisión de hora de poll y sin actor.
 
 ## Determinismo
 

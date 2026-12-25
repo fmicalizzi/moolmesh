@@ -1371,8 +1371,10 @@ class GitStore:
                          number_value,
                          json.dumps(detail, sort_keys=True) if detail else None),
                     )
-                if old_row is None:
-                    continue  # first read of this card: nothing to diff
+                if old_row is None or not old_pid:
+                    # First read of this card, or a legacy pre-coordination row
+                    # (no project_id/field baseline): nothing to diff.
+                    continue
                 event_pid = str(project_id or old_pid or "")
                 if not event_pid:
                     continue

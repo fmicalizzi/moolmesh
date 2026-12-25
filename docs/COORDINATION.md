@@ -204,10 +204,10 @@ Additional Projects v2 history paths (migration 12):
   `PROJECT_V2_ITEM_STATUS_CHANGED_EVENT` (paginated, `max_pages` bounded on
   poll and unlimited on backfill), reading the Node id, `createdAt`,
   `actor { login }`, `previousStatus`, `status` and `project { id title }`.
-  These events are exact (time and actor) for the `Status` field while GitHub
-  records them; GitHub stopped writing them to the timeline for most Status
-  changes around 2026-09-24, so recent changes may not be there. A failed
-  GraphQL read (`None`) does not discard `closed`/`reopened`: it is logged and
+  These events are exact (time and actor) for the `Status` field when GitHub
+  records them (recent and older Status changes of issues and pull requests
+  come back from the real API; the REST issue timeline does not return them).
+  A failed GraphQL read (`None`) does not discard `closed`/`reopened`: it is logged and
   `status_fetched_at` stays `NULL` so the next backfill retries the element.
   When both paths report the same Status transition (same field, values and
   second), the GraphQL event is kept and the REST one is dropped.
@@ -223,8 +223,9 @@ Additional Projects v2 history paths (migration 12):
   misattributed to the board's repo). A matching stored event within one hour
   (another copy or a timeline/GraphQL event) is not duplicated, and a timeline
   or GraphQL status event replaces a matching diff event. This path captures
-  the historical option-field changes GitHub no longer puts on the timeline,
-  at poll-time precision and without an actor.
+  option-field changes GitHub does not emit as timeline events (other
+  single-select/iteration fields, or any Status change missing from the
+  timeline), at poll-time precision and without an actor.
 
 The issues poll reads the timeline of new or updated elements (capped at 20
 per poll). Older cached elements are filled with:

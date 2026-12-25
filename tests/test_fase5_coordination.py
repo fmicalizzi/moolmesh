@@ -323,6 +323,40 @@ class TestDiffEvents:
         events = store.get_issue_events(1, 7)
         assert len(events) == 1 and events[0]["source"] == "diff"
 
+    def test_legacy_card_first_read_does_not_invent_diff_events(self, store):
+        conn = sqlite3.connect(store.db_path)
+        conn.execute(
+            """INSERT INTO github_project_items
+               (repo_id, item_id, project_title, content_type, content_number,
+                title, status, updated_at, project_id)
+               VALUES (1, 'legacy-1', 'Roadmap', 'Issue', 7, 'Issue 7',
+                       'Todo', '2026-11-01T00:00:00', NULL)""")
+        conn.commit()
+        conn.close()
+        store.upsert_projects(1, [{"id": "P1", "owner": "acme", "number": 4,
+                                   "title": "Roadmap"}])
+        store.upsert_issues(1, [_issue(7)])
+        store.upsert_project_items(1, [{
+            "item_id": "legacy-1", "project_id": "P1",
+            "project_title": "Roadmap", "content_type": "Issue",
+            "content_number": 7, "content_repo": "acme/widget",
+            "title": "Issue 7", "status": "Todo",
+            "fields": [{"name": "Status", "type": "single_select",
+                        "value": "Todo"}]}], prune=True, project_ids=["P1"])
+        assert store.get_issue_events(1, 7) == []
+        # A real change after the baseline is captured.
+        store.upsert_project_items(1, [{
+            "item_id": "legacy-1", "project_id": "P1",
+            "project_title": "Roadmap", "content_type": "Issue",
+            "content_number": 7, "content_repo": "acme/widget",
+            "title": "Issue 7", "status": "Done",
+            "fields": [{"name": "Status", "type": "single_select",
+                        "value": "Done"}]}])
+        events = store.get_issue_events(1, 7)
+        assert len(events) == 1
+        assert (events[0]["old_value"], events[0]["new_value"],
+                events[0]["source"]) == ("Todo", "Done", "diff")
+
     def test_late_graphql_event_replaces_matching_diff_event(self, store):
         self._seed(store)
         self._update(store)
