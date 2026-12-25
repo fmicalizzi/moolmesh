@@ -251,7 +251,7 @@ tools** (no network transport; that is a separate change) in `hub/mcp_server.py`
 |---|---|---|
 | `get_github_projects` | `github_projects`, `github_project_items`, `github_project_item_fields` | `repo`, `project_id`, `owner`, `number`; cards with typed `fields` (`single_select`, `iteration`, `date`, `number`, `text`); cards paginated (`limit` 1–500, `offset`), with `total`, `total_projects`, `returned`, `has_more`, `next_offset` |
 | `get_github_references` | `github_references` | source `repo`, destination `target_repo` / `target_number` / `target_code`, plus `ref_type`, `source_number`, `source_field`; paginated the same way |
-| `get_github_issue_events` | `github_issue_events` | `repo`, `issue_number`, local-day range `since`/`until` (YYYY-MM-DD in `[user] timezone`), `event_type`; oldest first, `occurred_at` as UTC `…Z`; paginated |
+| `get_github_issue_events` | `github_issue_events` | `repo`, `issue_number`, local-day range `since`/`until` (YYYY-MM-DD in `[user] timezone`), `event_type`; oldest first within each repo/issue, `occurred_at` as UTC `…Z`; paginated |
 | `get_activity` | the `activity.v1` document | the same filters as `mool activity export` (`since`, `until`, `repo` list, `allow_incomplete`), returning the same payload |
 
 All four return a dict and carry `stale_server` / `freshness` like the existing

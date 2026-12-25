@@ -254,7 +254,7 @@ stdio y de sólo lectura** (sin transporte de red; eso es un cambio aparte) en
 |---|---|---|
 | `get_github_projects` | `github_projects`, `github_project_items`, `github_project_item_fields` | `repo`, `project_id`, `owner`, `number`; tarjetas con `fields` tipados (`single_select`, `iteration`, `date`, `number`, `text`); tarjetas paginadas (`limit` 1–500, `offset`) con `total`, `total_projects`, `returned`, `has_more`, `next_offset` |
 | `get_github_references` | `github_references` | `repo` fuente, destino `target_repo` / `target_number` / `target_code`, más `ref_type`, `source_number`, `source_field`; paginada igual |
-| `get_github_issue_events` | `github_issue_events` | `repo`, `issue_number`, rango de días locales `since`/`until` (YYYY-MM-DD en la zona `[user] timezone`), `event_type`; más antiguos primero, `occurred_at` en UTC `…Z`; paginado |
+| `get_github_issue_events` | `github_issue_events` | `repo`, `issue_number`, rango de días locales `since`/`until` (YYYY-MM-DD en la zona `[user] timezone`), `event_type`; más antiguos primero dentro de cada repo/issue, `occurred_at` en UTC `…Z`; paginado |
 | `get_activity` | el documento `activity.v1` | los mismos filtros que `mool activity export` (`since`, `until`, lista `repo`, `allow_incomplete`), con la misma salida |
 
 Las cuatro devuelven un dict y traen `stale_server` / `freshness` como las

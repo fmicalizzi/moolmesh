@@ -1508,9 +1508,9 @@ def _get_github_issue_events(
 
     Filters by ``repo`` (owner/repo), ``issue_number``, a range of local days
     ``since``/``until`` (YYYY-MM-DD inclusive, in ``[user] timezone`` or the
-    injected ``tz``) and ``event_type``. Oldest first; ``occurred_at`` comes
-    out as UTC ``…Z`` (same form as ``activity.v1``). Paginated (``limit``
-    1..500, default 100; ``offset``). Under ``hide_project_names`` repo labels
+    injected ``tz``) and ``event_type``. Oldest first within each repo/issue;
+    ``occurred_at`` comes out as UTC ``…Z`` (same form as ``activity.v1``).
+    Paginated (``limit`` 1..500, default 100; ``offset``). Under ``hide_project_names`` repo labels
     are masked. Missing/unmigrated DB, invalid dates or no data returns empty
     with a ``reason``.
     """
@@ -2251,8 +2251,9 @@ def _portfolio_production(
     ``merged_prs`` / ``closed_issues`` / ``open_issues`` are **all-time totals**
     (the UI labels this); ``merged_prs_window`` / ``closed_issues_window``
     (#81) count only what merged / closed on a local day of the window. They
-    attach only to projects already visible in the window (no phantom rows).
-    Missing ``github.db`` → all are 0.
+    attach to projects visible in the window; followed repos with GitHub data
+    and no local sessions get their own rows (change 9, below). Missing
+    ``github.db`` → all are 0.
 
     Window: the last ``days`` LOCAL days ending at ``today`` (defaults to the
     current local day; injectable for tests). "Local day" is the one shared
@@ -3389,8 +3390,9 @@ if _mcp is not None:
         Eventos de timeline (`closed`, `reopened`, `status_changed`) con campo,
         valor viejo/nuevo, actor y fecha UTC. Filtros por `repo`,
         `issue_number`, rango de días locales `since`/`until` (YYYY-MM-DD,
-        inclusive, zona `[user] timezone`) y `event_type`. Orden cronológico;
-        paginado con `limit` (1–500) y `offset`, e incluye `total`,
+        inclusive, zona `[user] timezone`) y `event_type`. Orden cronológico
+        dentro de cada repo e issue; paginado con `limit` (1–500) y `offset`,
+        e incluye `total`,
         `returned`, `has_more`, `next_offset` y `timezone`. Con
         `hide_project_names` se enmascara el label del repo. Base sin migrar,
         fechas inválidas o sin datos → lista vacía con `reason`.
