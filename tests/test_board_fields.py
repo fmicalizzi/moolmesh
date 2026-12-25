@@ -366,8 +366,9 @@ class TestMigration9:
         conn.close()
         assert {"github_projects", "github_project_item_fields",
                 "github_references", "github_issue_events",
-                "github_issue_event_sync"} <= tables
+                "github_issue_event_sync",
+                "github_issue_hierarchy_sync"} <= tables
         assert "project_id" in cols
-        assert versions == list(range(1, 10))
+        assert versions == list(range(1, 11))
         assert after_issues == before_issues
         assert after_items == before_items

@@ -492,11 +492,13 @@ class GitHubClient:
                     }
     """
 
-    def get_repo_projects_v2(self, owner: str, repo: str) -> list[dict]:
+    def get_repo_projects_v2(self, owner: str, repo: str) -> list[dict] | None:
         """All Projects v2 linked to a repo, paginated (100 per page).
 
         ``projectsV2`` was capped at ``first: 10``; a repo with more projects
-        silently lost the rest. Each page asks for its own cursor.
+        silently lost the rest. Each page asks for its own cursor. Returns
+        ``None`` when a page fails or pagination cannot continue, so callers
+        know the list is not complete and must not prune.
         """
         nodes_all: list[dict] = []
         after = None
@@ -515,18 +517,26 @@ class GitHubClient:
             if after:
                 variables["after"] = after
             data = self.graphql(query, variables)
-            if not data:
-                break
-            conn = (data.get("repository") or {}).get("projectsV2") or {}
+            if not data or not isinstance(data.get("repository"), dict):
+                return None
+            conn = data["repository"].get("projectsV2")
+            if not isinstance(conn, dict):
+                _log.warning("Projects %s/%s: respuesta sin projectsV2",
+                             owner, repo)
+                return None
             for node in conn.get("nodes") or []:
                 if isinstance(node, dict):
                     nodes_all.append(node)
                     if node.get("id"):
                         self._project_owners[str(node["id"])] = owner
             page_info = conn.get("pageInfo") or {}
-            cursor = page_info.get("endCursor")
-            if not page_info.get("hasNextPage") or not cursor or cursor in seen:
+            if not page_info.get("hasNextPage"):
                 break
+            cursor = page_info.get("endCursor")
+            if not cursor or cursor in seen:
+                _log.warning("Projects %s/%s: hasNextPage sin cursor válido;"
+                             " lectura incompleta", owner, repo)
+                return None
             seen.add(cursor)
             after = cursor
         return nodes_all
@@ -612,9 +622,14 @@ class GitHubClient:
             variables["after"] = after
         owner = owner or self._item_owners.get(str(item_id))
         data = self.graphql(query, variables, owner=owner)
-        if not data or not isinstance(data.get("node"), dict):
+        node = data.get("node") if isinstance(data, dict) else None
+        if not isinstance(node, dict):
             return None, None, False
-        conn = data["node"].get("fieldValues") or {}
+        conn = node.get("fieldValues")
+        if not isinstance(conn, dict):
+            _log.warning("Project item %s: respuesta sin fieldValues;"
+                         " se conserva el tablero", item_id)
+            return None, None, False
         page_info = conn.get("pageInfo") or {}
         return list(conn.get("nodes") or []), page_info.get("endCursor"), bool(
             page_info.get("hasNextPage"))
@@ -639,27 +654,45 @@ class GitHubClient:
         owner = owner or self._project_owners.get(str(project_id))
         data = self.graphql(self._project_items_query(), variables,
                             owner=owner)
-        if not data or "node" not in data:
+        node = data.get("node") if isinstance(data, dict) else None
+        if not isinstance(node, dict):
+            if data is not None:
+                _log.warning("Project %s: respuesta sin node válido;"
+                             " se conserva el tablero", project_id)
             return None, None, False  # read failed: caller must not prune
+        items_data = node.get("items")
+        if not isinstance(items_data, dict) or (
+                "nodes" not in items_data and "pageInfo" not in items_data):
+            _log.warning("Project %s: respuesta sin items válida;"
+                         " se conserva el tablero", project_id)
+            return None, None, False
 
-        items_data = data["node"].get("items") or {}
         nodes = items_data.get("nodes") or []
         page_info = items_data.get("pageInfo") or {}
 
         items = []
         for node in nodes:
+            if not isinstance(node, dict):
+                continue
             content = node.get("content") or {}
             if not content:
                 continue
 
-            fv_conn = node.get("fieldValues") or {}
+            fv_conn = node.get("fieldValues")
+            if not isinstance(fv_conn, dict):
+                _log.warning("Project %s: tarjeta sin fieldValues;"
+                             " se conserva el tablero", project_id)
+                return None, None, False
             raw_fields = list(fv_conn.get("nodes") or [])
             fv_page = fv_conn.get("pageInfo") or {}
             seen_cursors: set[str] = set()
             while fv_page.get("hasNextPage"):
                 cursor = fv_page.get("endCursor")
                 if not cursor or cursor in seen_cursors:
-                    break
+                    _log.warning("Project %s: fieldValues con hasNextPage"
+                                 " sin cursor válido; se conserva el tablero",
+                                 project_id)
+                    return None, None, False
                 seen_cursors.add(cursor)
                 if node.get("id"):
                     self._item_owners[str(node["id"])] = owner or ""
@@ -668,9 +701,14 @@ class GitHubClient:
                 if more is None:
                     return None, None, False  # partial fields: keep the old board
                 raw_fields.extend(more)
-                if not has_more or not end or end in seen_cursors:
+                if not has_more:
                     break
-                fv_page = {"endCursor": end, "hasNextPage": has_more}
+                if not end or end in seen_cursors:
+                    _log.warning("Project %s: fieldValues con hasNextPage"
+                                 " sin cursor nuevo; se conserva el tablero",
+                                 project_id)
+                    return None, None, False
+                fv_page = {"endCursor": end, "hasNextPage": True}
 
             fields = []
             status = None
@@ -756,6 +794,7 @@ class GitHubClient:
               subIssues(first: {self.SUB_ISSUES_FIRST}) {{
                 totalCount
                 nodes {{ number repository {{ nameWithOwner }} }}
+                pageInfo {{ hasNextPage endCursor }}
               }}
             }}"""
             for n in nums
@@ -786,12 +825,63 @@ class GitHubClient:
                 sname = (node.get("repository") or {}).get("nameWithOwner")
                 if sname:
                     subs.append((sname, int(node["number"])))
+            total = int(sub_conn.get("totalCount") or len(subs))
+            page_info = sub_conn.get("pageInfo") or {}
+            seen_cursors: set[str] = set()
+            while page_info.get("hasNextPage"):
+                cursor = page_info.get("endCursor")
+                if not cursor or cursor in seen_cursors:
+                    _log.warning("Issue hierarchy %s/%s#%s: subIssues con"
+                                 " hasNextPage sin cursor válido", owner,
+                                 repo, n)
+                    return None
+                seen_cursors.add(cursor)
+                more_conn = self._get_sub_issues_page(owner, repo, n, cursor)
+                if more_conn is None:
+                    return None
+                for node in more_conn.get("nodes") or []:
+                    if not isinstance(node, dict) or node.get("number") is None:
+                        continue
+                    sname = (node.get("repository") or {}).get("nameWithOwner")
+                    if sname:
+                        subs.append((sname, int(node["number"])))
+                total = max(total, int(more_conn.get("totalCount") or 0))
+                page_info = more_conn.get("pageInfo") or {}
             out[n] = {
                 "parent": parent_ref,
                 "sub_issues": subs,
-                "sub_issues_total": int(sub_conn.get("totalCount") or len(subs)),
+                "sub_issues_total": max(total, len(subs)),
             }
         return out
+
+    def _get_sub_issues_page(
+        self, owner: str, repo: str, number: int, after: str,
+    ) -> dict | None:
+        """Next ``subIssues`` page of one issue; None on a failed read."""
+        query = f"""
+        query($owner: String!, $repo: String!, $number: Int!, $after: String) {{
+          repository(owner: $owner, name: $repo) {{
+            issue(number: $number) {{
+              subIssues(first: {self.SUB_ISSUES_FIRST}, after: $after) {{
+                totalCount
+                nodes {{ number repository {{ nameWithOwner }} }}
+                pageInfo {{ hasNextPage endCursor }}
+              }}
+            }}
+          }}
+        }}"""
+        data = self.graphql(
+            query, {"owner": owner, "repo": repo, "number": int(number),
+                    "after": after}, allow_partial=True)
+        if not data or not isinstance(data.get("repository"), dict):
+            return None
+        issue = data["repository"].get("issue")
+        if not isinstance(issue, dict):
+            return None
+        conn = issue.get("subIssues")
+        if not isinstance(conn, dict):
+            return None
+        return conn
 
     def list_issue_timeline(
         self, owner: str, repo: str, number: int,

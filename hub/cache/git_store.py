@@ -349,6 +349,38 @@ def _mig_9_coordination(conn: sqlite3.Connection) -> int:
     return changed
 
 
+_HIERARCHY_SYNC_SCHEMA = """
+CREATE TABLE IF NOT EXISTS github_issue_hierarchy_sync (
+    repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    item_number INTEGER NOT NULL,
+    synced_updated_at TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (repo_id, item_number)
+);
+"""
+
+
+def _mig_10_coordination_sync(conn: sqlite3.Connection) -> int:
+    """Migration 10: per-element hierarchy marker and timeline gone status.
+
+    Additive and idempotent: one new table (``github_issue_hierarchy_sync``)
+    and one nullable/default column (``status`` on
+    ``github_issue_event_sync``, existing rows keep ``synced``). No existing
+    column is dropped or renamed and no existing row is rewritten.
+    """
+    conn.executescript(_HIERARCHY_SYNC_SCHEMA)
+    cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_issue_event_sync)")}
+    changed = 0
+    if "status" not in cols:
+        conn.execute(
+            "ALTER TABLE github_issue_event_sync"
+            " ADD COLUMN status TEXT NOT NULL DEFAULT 'synced'")
+        changed += 1
+    conn.commit()
+    return changed
+
+
 # Register migrations
 _MIGRATIONS = [
     (1, "normalize_timestamps", _mig_1_normalize_timestamps),
@@ -360,6 +392,7 @@ _MIGRATIONS = [
     (7, "repo_kind", _mig_7_repo_kind),
     (8, "repo_github_id", _mig_8_repo_github_id),
     (9, "coordination", _mig_9_coordination),
+    (10, "coordination_sync", _mig_10_coordination_sync),
 ]
 
 
@@ -1165,6 +1198,21 @@ class GitStore:
                         )
             conn.commit()
 
+    def prune_unassigned_project_items(self, repo_id: int) -> int:
+        """Drop legacy board cards whose ``project_id`` is NULL.
+
+        Called only after a complete, successful read of every project of the
+        repo: any still-valid card was just upserted with its ``project_id``,
+        so the remaining NULL rows are old cards that no longer exist.
+        """
+        with self._lock:
+            conn = self._get_conn()
+            cur = conn.execute(
+                "DELETE FROM github_project_items"
+                " WHERE repo_id = ? AND project_id IS NULL", (repo_id,))
+            conn.commit()
+            return max(cur.rowcount, 0)
+
     def upsert_projects(self, repo_id: int, projects: list[dict]) -> None:
         """Store the Projects v2 linked to a repo (id, owner, number, title)."""
         now = datetime.now(timezone.utc).isoformat()
@@ -1338,11 +1386,49 @@ class GitStore:
             conn = self._get_conn()
             conn.execute(
                 """INSERT OR REPLACE INTO github_issue_event_sync
-                   (repo_id, item_number, event_count, fetched_at)
-                   VALUES (?, ?, ?, ?)""",
+                   (repo_id, item_number, event_count, fetched_at, status)
+                   VALUES (?, ?, ?, ?, 'synced')""",
                 (repo_id, int(item_number), int(event_count), now),
             )
             conn.commit()
+
+    def mark_issue_events_gone(self, repo_id: int, item_number: int) -> bool:
+        """Mark a deleted/inaccessible element as ``gone`` (terminal).
+
+        Returns True only when the element changes to ``gone``, so callers
+        can log the transition once.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            conn = self._get_conn()
+            row = conn.execute(
+                "SELECT status FROM github_issue_event_sync"
+                " WHERE repo_id = ? AND item_number = ?",
+                (repo_id, int(item_number))).fetchone()
+            if row is not None and row[0] == "gone":
+                return False
+            conn.execute(
+                """INSERT INTO github_issue_event_sync
+                   (repo_id, item_number, event_count, fetched_at, status)
+                   VALUES (?, ?, 0, ?, 'gone')
+                   ON CONFLICT(repo_id, item_number) DO UPDATE SET
+                     event_count = 0,
+                     fetched_at = excluded.fetched_at,
+                     status = 'gone'""",
+                (repo_id, int(item_number), now),
+            )
+            conn.commit()
+            return True
+
+    def get_issue_event_sync_status(self, repo_id: int,
+                                    item_number: int) -> str | None:
+        """``synced``, ``gone`` or None when the element has no marker."""
+        with self._lock:
+            row = self._get_conn().execute(
+                "SELECT status FROM github_issue_event_sync"
+                " WHERE repo_id = ? AND item_number = ?",
+                (repo_id, int(item_number))).fetchone()
+        return row[0] if row else None
 
     def get_issue_events(self, repo_id: int,
                          item_number: int | None = None) -> list[dict]:
@@ -1379,6 +1465,45 @@ class GitStore:
         with self._lock:
             rows = self._get_conn().execute(sql, params).fetchall()
         return [r[0] for r in rows]
+
+    # --- Issue hierarchy sync marker (E19 W3) ---
+
+    def mark_issue_hierarchy_synced(self, repo_id: int, item_number: int,
+                                    synced_updated_at: str) -> None:
+        """Record the issue ``updated_at`` whose hierarchy was read."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                """INSERT OR REPLACE INTO github_issue_hierarchy_sync
+                   (repo_id, item_number, synced_updated_at, fetched_at)
+                   VALUES (?, ?, ?, ?)""",
+                (repo_id, int(item_number), synced_updated_at or "", now),
+            )
+            conn.commit()
+
+    def list_issues_missing_hierarchy(
+        self, repo_id: int, limit: int | None = None,
+    ) -> list[tuple[int, str]]:
+        """Cached issues whose hierarchy marker is absent or stale.
+
+        Returns ``(number, updated_at)`` newest first; PRs are excluded.
+        """
+        sql = """SELECT i.number, i.updated_at FROM github_issues i
+                 LEFT JOIN github_issue_hierarchy_sync h
+                   ON h.repo_id = i.repo_id AND h.item_number = i.number
+                 WHERE i.repo_id = ?
+                   AND COALESCE(i.is_pull_request, 0) = 0
+                   AND (h.item_number IS NULL
+                        OR h.synced_updated_at != i.updated_at)
+                 ORDER BY i.updated_at DESC, i.number DESC"""
+        params: list[Any] = [repo_id]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        with self._lock:
+            rows = self._get_conn().execute(sql, params).fetchall()
+        return [(int(r[0]), r[1]) for r in rows]
 
     def get_issue_updated_map(self, repo_id: int) -> dict[int, str]:
         """``{number: updated_at}`` of every cached issue and PR."""

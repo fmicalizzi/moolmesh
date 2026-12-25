@@ -11,8 +11,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 GitHub coordination data for the sentinel work: complete Projects v2 boards,
 references extracted before the body is truncated, and status history from the
 timeline. Additive only: github.db migration 9 adds one nullable column and
-five tables, no existing column or row changes, and `mool snapshot export`
-still produces the same bytes for the same data.
+five tables, and migration 10 adds the per-element hierarchy sync marker table
+plus a `status` column on the timeline sync table; no existing column or row
+changes, and `mool snapshot export` still produces the same bytes for the same
+data.
 
 ### Added
 - **Full Projects v2 boards** — `projectsV2` and each card's `fieldValues` are paginated (100 per page instead of the old `first: 10`), and every field value is stored with its type: single select, iteration, date, number and text (`github_project_item_fields`, with dates also in `date_value`). Cards removed from a board are pruned on the next read without touching status history. Projects are stored in `github_projects` and can be found by owner (organization or user) and number (`GitHubClient.get_project_by_owner_number`, `GitStore.find_project_by_owner_number`). `github_project_items` gains a nullable `project_id`; the existing dashboard/MCP board shape is unchanged.
@@ -23,8 +25,13 @@ still produces the same bytes for the same data.
 - **Versioned activity export** — `mool activity export --since --until [--repo ...] [--output FILE] [--allow-incomplete]` (schema `activity.v1`, contract `1.0`): deterministic JSON with elements (issues/PRs: state, dates, author, labels, milestone, PR stats/closes), their board cards and typed fields, extracted references and timeline status history, per repo with freshness. Read-only over `github.db`, no API calls; `snapshot.v1` is unchanged. Contract: [`docs/schema/activity.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/activity.v1.md) / `activity.v1.es.md`.
 - **Commits of clone-less repos (opt-in)** — `[github] remote_commits = true` (off by default) reads the default branch through `GET /repos/{owner}/{repo}/commits` for `kind = "remote"` repos (needs Contents read) and stores them in the existing `git_commits` table idempotently; cloned repos are never fetched this way, so nothing is duplicated.
 
+### Fixed
+- **Board reads fail safe** — a `null` or empty project `node`, a project list page or items/`fieldValues` page with `hasNextPage: true` and a missing or repeated cursor are now failed reads: the previous board is kept and the failure is logged instead of pruning cards or accepting partial fields. Legacy cards with `project_id IS NULL` are pruned only after a complete, successful read of every project of the repo.
+- **Hierarchy backlog drains over polls** — `github_issue_hierarchy_sync` (migration 10) marks each issue's `updated_at` only after its parent/sub-issue links were read successfully, so issues beyond the 50-per-poll cap — including those cached before the upgrade — are processed in the following polls even on a `304`; `subIssues` now paginates past 100 with `pageInfo`/`after`.
+- **Deleted issues no longer block the timeline backfill** — a 404/410 marks the element `gone` in `github_issue_event_sync.status` (migration 10), logs it once and stops requesting it; gone elements do not fail `mool repo backfill-issue-events`. 403/429 remain transient and pending for a later retry.
+
 ### Upgrade notes
-- `github.db` migration 9 runs automatically on the next start (`mool daemon restart`); it is additive and keeps existing rows. Cached issues and PRs get their timeline history with `mool repo backfill-issue-events --all-registered` (default limit 100 per run, rerun to continue). External codes are opt-in through `[github] reference_patterns` in `config.toml`; nothing is extracted without it.
+- `github.db` migrations 9 and 10 run automatically on the next start (`mool daemon restart`); both are additive and keep existing rows. Cached issues and PRs get their timeline history with `mool repo backfill-issue-events --all-registered` (default limit 100 per run, rerun to continue); elements answered 404/410 are marked `gone` and do not make the command fail. Cached issues fill their hierarchy automatically across polls (50 per poll) or with `mool repo sync --all`. External codes are opt-in through `[github] reference_patterns` in `config.toml`; nothing is extracted without it.
 - Container and secret changes need no action for existing hosts. In containers, `mool daemon start` now stays in the foreground automatically (and on `SIGTERM` exits cleanly); set `[daemon] github_only = true` or `MOOLMESH_GITHUB_ONLY=1` for a GitHub-only container with no local agent watchers. Use `GITHUB_TOKEN_FILE` / `*_FILE` (or `file:`/`env:` values) instead of literal secrets when mounting them. `[github.tokens]` and `[github] remote_commits` are opt-in and off/empty by default; enabling `remote_commits` also requires the token's Contents read permission. `mool snapshot export` keeps producing the same bytes, so mool-ops needs no change; `activity.v1` is a new separate export for the coordination/sentinel side.
 
 ---

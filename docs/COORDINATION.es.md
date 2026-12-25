@@ -3,9 +3,12 @@
 Versión del contrato: **1.0** (`COORDINATION_CONTRACT_VERSION` en
 `hub/cache/git_store.py`). Cubre los datos que MoolMesh guarda en `github.db`
 para la capa de coordinación: tableros Projects v2 completos, referencias
-extraídas del texto de issues/PRs e historial de estados de GitHub. El cambio
-de esquema es la **migración 9 de github.db**, aditiva: una columna nueva
-nullable (`project_id` en `github_project_items`) y cinco tablas nuevas; no se
+extraídas del texto de issues/PRs e historial de estados de GitHub. Los cambios
+de esquema son las **migraciones 9 y 10 de github.db**, ambas aditivas. La 9
+agrega una columna nueva nullable (`project_id` en `github_project_items`) y
+cinco tablas nuevas; la 10 agrega la tabla de marca de jerarquía por elemento
+(`github_issue_hierarchy_sync`) y una columna `status` en
+`github_issue_event_sync` (las filas existentes quedan en `synced`). No se
 borra ni renombra ninguna columna existente, no se reescribe ninguna fila, y
 los lectores previos (dashboard, MCP, `mool snapshot export`) conservan su
 forma exacta y sus bytes.
@@ -33,7 +36,9 @@ escribe sólo si tiene contenido; un config sin ella no cambia al guardarse.
 ### Qué se lee
 
 - `projectsV2` se consulta con `first: 100` y se pagina hasta que
-  `pageInfo.hasNextPage` es falso (antes tenía un tope de 10 proyectos).
+  `pageInfo.hasNextPage` es falso (antes tenía un tope de 10 proyectos). Una
+  página con `hasNextPage: true` y cursor faltante o repetido deja la lista
+  incompleta (`None`), así que no se poda nada.
 - Los `fieldValues` de cada tarjeta se consultan con `first: 100` y se paginan
   por ítem (`node(id:) { ... on ProjectV2Item { fieldValues(first: 100,
   after:) } }`) cuando `hasNextPage` es verdadero.
@@ -43,7 +48,11 @@ escribe sólo si tiene contenido; un config sin ella no cambia al guardarse.
   y `text` (texto).
 - `GitHubClient.get_project_items(project_id, after)` sigue devolviendo
   `(items, end_cursor, has_next)`; cada ítem conserva sus claves previas y suma
-  `fields: [{name, type, value, ...}]`.
+  `fields: [{name, type, value, ...}]`. Un `node` `null`, vacío o sin una
+  conexión `items`/`fieldValues` válida, y una página de items o `fieldValues`
+  con `hasNextPage: true` y cursor faltante o repetido, son lecturas fallidas
+  (`(None, None, False)`): se conserva el tablero anterior y se registra el
+  fallo.
 - `GitHubClient.get_project_by_owner_number(owner, number)` resuelve un Project
   v2 desde su URL (`github.com/orgs/<owner>/projects/<number>` o
   `github.com/users/<owner>/projects/<number>`), probando en la misma consulta
@@ -55,7 +64,7 @@ escribe sólo si tiene contenido; un config sin ella no cambia al guardarse.
 | Tabla | Columnas | Notas |
 |---|---|---|
 | `github_projects` | `repo_id`, `project_id`, `owner`, `number`, `title`, `synced_at`; PK `(repo_id, project_id)` | Proyectos vinculados a cada repo. `GitStore.find_project_by_owner_number(owner, number)` busca por dueño (organización o usuario, sin distinguir mayúsculas) y número; `list_projects(repo_id)` lista los proyectos de un repo. |
-| `github_project_items` | columnas viejas + **`project_id` TEXT NULL** | La lectura del tablero existente (`get_project_board`, `/api/github/board`) no cambia: mismas claves, mismo agrupado por `status`. `project_id` es `NULL` en las filas anteriores a la migración 9. |
+| `github_project_items` | columnas viejas + **`project_id` TEXT NULL** | La lectura del tablero existente (`get_project_board`, `/api/github/board`) no cambia: mismas claves, mismo agrupado por `status`. `project_id` es `NULL` en las filas anteriores a la migración 9; esas filas viejas se podan sólo tras una lectura completa y correcta de todos los proyectos del repo. |
 | `github_project_item_fields` | `repo_id`, `item_id`, `project_id`, `field_name`, `field_type`, `value`, `date_value`, `number_value`, `detail_json`; PK `(repo_id, item_id, field_name)` | Una fila por campo de cada tarjeta. `field_type` es `single_select`, `iteration`, `date`, `number` o `text`. Los campos de fecha llenan `date_value` (fecha ISO) y `value`; los numéricos llenan `number_value` y `value`; los detalles de iteración (`iteration_id`, `start_date`, `duration`) van en `detail_json`. Se borran con su tarjeta (`ON DELETE CASCADE`). |
 
 `GitStore.list_project_items(repo_id)` lee las tarjetas con todos sus campos
@@ -69,8 +78,11 @@ aparecen en esta lectura se borran de `github_project_items` (y sus filas de
 campos). El tablero del dashboard/MCP deja de mostrarlas. **La historia no se
 borra**: `github_issue_events` (sección 3) es una tabla independiente. El
 borrado ocurre sólo tras una lectura completa de las tarjetas de ese proyecto:
-si falla alguna página de ítems o de `fieldValues` de un ítem, el tablero
-anterior queda tal cual.
+si falla alguna página de ítems o de `fieldValues` de un ítem, si la
+paginación no puede continuar o si falla algún proyecto del repo, el tablero
+anterior queda tal cual. Las tarjetas viejas con `project_id IS NULL` (de antes
+de la migración 9) se podan recién cuando todos los proyectos del repo se
+leyeron completos y bien; una lectura parcial también las conserva.
 
 ## 2. Referencias extraídas antes de recortar el cuerpo
 
@@ -113,10 +125,18 @@ target_repo, target_number, target_code)`.
 
 El poll extrae las referencias de título/cuerpo de todos los ítems que trae el
 poll de issues; pide los vínculos de jerarquía (padre/sub-issues, por API)
-sólo para issues nuevas o actualizadas (con tope de 50 issues por poll) y
-consulta comentarios con ETag. El sync completo (`mool repo sync --all`) extrae
-referencias de todas las issues y comentarios que trae y pide la jerarquía de
-todas las issues. `GitStore.get_references(repo_id, source_number=None)` las
+sólo para las issues pendientes en `github_issue_hierarchy_sync` (sin marca, o
+con `synced_updated_at` distinto del `updated_at` de la issue), con tope de 50
+issues por poll. `subIssues` se pagina en páginas de 100 con `pageInfo`/`after`
+hasta que `hasNextPage` es falso (un cursor inválido o repetido falla el lote),
+así que un padre con más de 100 sub-issues se lee completo. La marca se
+escribe sólo tras procesar la issue con éxito; un pico que supera el tope —
+incluidas las issues cacheadas antes de la migración 10 — se drena en los polls
+siguientes, incluso cuando el poll de issues recibe `304`.
+`GitStore.list_issues_missing_hierarchy` lista las pendientes (las más nuevas
+primero). El sync completo (`mool repo sync --all`) extrae referencias de todas
+las issues y comentarios que trae y pide la jerarquía de todas las issues,
+marcándolas también. `GitStore.get_references(repo_id, source_number=None)` las
 lee de vuelta.
 
 ## 3. Historial de estados desde el timeline de GitHub
@@ -128,7 +148,7 @@ eventos normalizados se guardan en:
 | Tabla | Columnas | Notas |
 |---|---|---|
 | `github_issue_events` | `repo_id`, `item_number`, `event_id`, `event_type`, `field`, `old_value`, `new_value`, `actor`, `occurred_at`, `fetched_at`; PK `(repo_id, item_number, event_id)` | `item_number` es el número de issue o PR. `event_type` es `closed`, `reopened` o `status_changed`. `field` es el nombre del campo del Project (normalmente `Status`) para los cambios de estado. `actor` es el login de GitHub. |
-| `github_issue_event_sync` | `repo_id`, `item_number`, `event_count`, `fetched_at`; PK `(repo_id, item_number)` | Marca que el timeline de un elemento fue leído, aunque no haya tenido eventos, para que el backfill se pueda reanudar. |
+| `github_issue_event_sync` | `repo_id`, `item_number`, `event_count`, `fetched_at`, `status`; PK `(repo_id, item_number)` | Marca que el timeline de un elemento fue leído, aunque no haya tenido eventos, para que el backfill se pueda reanudar. `status` es `synced` (la migración 10 deja así las filas existentes) o `gone` para elementos que GitHub responde 404/410 (borrados o sin acceso): no se vuelven a pedir y se loguean una vez. |
 
 Mapeo de eventos:
 
@@ -155,9 +175,11 @@ mool repo backfill-issue-events [PATH | --all-registered] [--limit N]
 
 Es reanudable (sólo pide elementos sin marca de sync, primero los más nuevos;
 `--limit` por defecto 100) y sale con código distinto de cero si algún elemento
-falla; un elemento fallido queda pendiente para la próxima corrida.
-`GitStore.get_issue_events` lee la historia y `list_issues_missing_events`
-lista los pendientes.
+falla; un elemento fallido queda pendiente para la próxima corrida. Un 404/410
+marca el elemento como `gone`: no se pide más y no hace fallar la corrida;
+403/429 se tratan como transitorios (sin marca) y quedan pendientes para
+reintentar después. `GitStore.get_issue_events` lee la historia y
+`list_issues_missing_events` lista los pendientes.
 
 ## 4. Un token de GitHub por dueño (cambio 4 de E20)
 
@@ -210,7 +232,8 @@ loop de milestones (cada 60 s) detrás del flag.
 
 - `mool snapshot export` / `snapshot.v1` no cambia: misma versión de esquema
   (`1.0`), mismos campos, mismos bytes para los mismos datos. Las tablas nuevas
-  no se leen allí y ninguna columna existente cambia.
+  y la columna `status` de la migración 10 no se leen allí y ninguna columna
+  existente cambia.
 - Los endpoints del dashboard y las herramientas MCP conservan sus formas.
 - `mool-ops` no se ve afectado (sólo consume los exports de snapshot y
   effort).

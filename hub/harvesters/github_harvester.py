@@ -245,8 +245,15 @@ class GitHubHarvester:
             # 304 = GitHub confirmed the cache is current: also a successful
             # sync. Recorded for the stale-data flag (#76).
             self._record_sync(repo_id)
-        if status == 304 or data is None:
+        if status == 304:
+            try:
+                self._sync_issue_hierarchy(repo_id, owner, repo)
+            except Exception:
+                _log.warning("Issue hierarchy %s/%s: error inesperado", owner,
+                             repo, exc_info=True)
             return  # Sin cambios
+        if data is None:
+            return
 
         # Cached PR updated_at before the upsert: what is new/updated (#80)
         prev_prs = self._store.get_pr_updated_map(repo_id)
@@ -273,7 +280,7 @@ class GitHubHarvester:
             _log.warning("References %s/%s: error inesperado", owner, repo,
                          exc_info=True)
         try:
-            self._sync_issue_hierarchy(repo_id, owner, repo, data, prev_issues)
+            self._sync_issue_hierarchy(repo_id, owner, repo)
         except Exception:
             _log.warning("Issue hierarchy %s/%s: error inesperado", owner, repo,
                          exc_info=True)
@@ -306,30 +313,30 @@ class GitHubHarvester:
         raw = getattr(cfg, "reference_patterns", None) or []
         return [str(p) for p in raw if str(p).strip()]
 
-    def _sync_issue_hierarchy(self, repo_id: int, owner: str, repo: str,
-                              items: list[dict],
-                              prev_issues: dict[int, str]) -> None:
-        """Fetch parent/sub-issue links (API, not text) for changed issues."""
-        todo: list[int] = []
-        for item in items:
-            if "pull_request" in item:
-                continue  # GraphQL issue(number:) does not resolve PRs
-            n = item.get("number")
-            if n is None:
-                continue
-            upd = _to_local_naive(item.get("updated_at") or "")
-            if prev_issues.get(n) == upd:
-                continue
-            todo.append(int(n))
-        if not todo:
+    def _sync_issue_hierarchy(self, repo_id: int, owner: str,
+                              repo: str) -> None:
+        """Fetch parent/sub-issue links for pending cached issues.
+
+        Pending means no hierarchy marker for the issue's current
+        ``updated_at``: a burst larger than ``MAX_HIERARCHY_PER_POLL`` drains
+        over the next polls (including 304 polls), and cached issues from
+        before the marker existed are filled without waiting for an edit.
+        """
+        try:
+            pending = list(self._store.list_issues_missing_hierarchy(repo_id))
+        except (AttributeError, TypeError):
+            return  # stand-in store without the marker table
+        if not pending:
             return
-        skipped = len(todo) - self.MAX_HIERARCHY_PER_POLL
-        todo = todo[: self.MAX_HIERARCHY_PER_POLL]
+        skipped = len(pending) - self.MAX_HIERARCHY_PER_POLL
+        batch = pending[: self.MAX_HIERARCHY_PER_POLL]
         if skipped > 0:
             _log.info("%s/%s: %d issues sin jerarquía en este ciclo (tope %d)",
                       owner, repo, skipped, self.MAX_HIERARCHY_PER_POLL)
+        updated_ats = {int(n): upd for n, upd in batch}
         fetch_issue_hierarchy(self._store, self._client, repo_id, owner, repo,
-                              todo)
+                              [int(n) for n, _upd in batch],
+                              synced_updated_at=updated_ats)
 
     def _sync_comments(self, repo_id: int, owner: str, repo: str,
                        patterns: list[str]) -> None:
@@ -491,13 +498,20 @@ class GitHubHarvester:
     def _poll_projects(self, repo_id: int, owner: str, repo: str) -> None:
         """Fetch Projects v2 via GraphQL."""
         projects = self._client.get_repo_projects_v2(owner, repo)
+        if projects is None:
+            return  # incomplete/failed project list: keep everything
         if not projects:
+            removed = self._store.prune_unassigned_project_items(repo_id)
+            if removed:
+                _log.info("Projects %s/%s: %d tarjetas viejas sin proyecto "
+                          "podadas", owner, repo, removed)
             return
 
         self._store.upsert_projects(repo_id, [
             {**project, "owner": project.get("owner") or owner}
             for project in projects
         ])
+        all_projects_ok = True
         for project in projects:
             project_id = project["id"]
             project_title = project.get("title", "")
@@ -518,12 +532,17 @@ class GitHubHarvester:
                     item["project_title"] = project_title
                     item["project_id"] = project_id
                 all_items.extend(items)
-                if not has_next or not next_cursor or next_cursor in seen_cursors:
+                if not has_next:
+                    break
+                if not next_cursor or next_cursor in seen_cursors:
+                    fetch_ok = False
                     break
                 seen_cursors.add(next_cursor)
                 cursor = next_cursor
             if not fetch_ok:
-                # A failed read keeps the previous board instead of pruning it.
+                # A failed or incomplete read keeps the previous board
+                # instead of pruning it.
+                all_projects_ok = False
                 _log.warning("Projects %s/%s: no se pudieron leer las tarjetas "
                              "de %s; se conserva el tablero", owner, repo,
                              project_id)
@@ -533,6 +552,12 @@ class GitHubHarvester:
             # timeline history lives in github_issue_events and is untouched.
             self._store.upsert_project_items(
                 repo_id, all_items, prune=True, project_ids=[project_id])
+
+        if all_projects_ok:
+            removed = self._store.prune_unassigned_project_items(repo_id)
+            if removed:
+                _log.info("Projects %s/%s: %d tarjetas viejas sin proyecto "
+                          "podadas", owner, repo, removed)
 
     @staticmethod
     def _determine_pr_state(issue_data: dict) -> str:
@@ -637,11 +662,14 @@ def store_comment_references(store: GitStore, repo_id: int, owner: str,
 
 def fetch_issue_hierarchy(store: GitStore, client: GitHubClient, repo_id: int,
                           owner: str, repo: str,
-                          numbers: list[int]) -> tuple[int, int]:
+                          numbers: list[int],
+                          synced_updated_at: dict[int, str] | None = None,
+                          ) -> tuple[int, int]:
     """Fetch parent/sub-issues (GraphQL, batched) and store them as ``api`` refs.
 
     Returns ``(stored, failed_batches)``. Replaces each issue's ``api``
-    references so rerunning is idempotent.
+    references so rerunning is idempotent. With ``synced_updated_at``, each
+    successfully stored element gets its per-element hierarchy marker.
     """
     stored = 0
     failed = 0
@@ -672,6 +700,9 @@ def fetch_issue_hierarchy(store: GitStore, client: GitHubClient, repo_id: int,
                                  "target_repo": sub[0],
                                  "target_number": int(sub[1])})
             store.replace_references(repo_id, n, "api", "", refs)
+            if synced_updated_at is not None and n in synced_updated_at:
+                store.mark_issue_hierarchy_synced(
+                    repo_id, n, synced_updated_at[n])
             stored += 1
     return stored, failed
 
@@ -767,7 +798,9 @@ def fetch_issue_events(store: GitStore, client: GitHubClient, repo_id: int,
 
     Returns ``(synced_elements, failed_elements)``; events are idempotent
     (``INSERT OR IGNORE`` on a stable event id). A successful read marks the
-    element as synced even when it has zero events.
+    element as synced even when it has zero events. A 404/410 marks it as
+    ``gone`` (also counted as resolved; no longer requested and logged once);
+    403/429 are transient and stay pending for a later retry.
     """
     synced = 0
     failed = 0
@@ -784,7 +817,25 @@ def fetch_issue_events(store: GitStore, client: GitHubClient, repo_id: int,
             failed += 1
             continue
         status, raw_events = result
+        if status in (404, 410):
+            try:
+                newly_gone = store.mark_issue_events_gone(
+                    repo_id, int(number))
+            except sqlite3.Error:
+                _log.warning("Issue timeline %s/%s#%s: no se pudo marcar gone",
+                             owner, repo, number, exc_info=True)
+                failed += 1
+                continue
+            if newly_gone:
+                _log.warning("Issue timeline %s/%s#%s: HTTP %s, elemento "
+                             "marcado como gone; se deja de pedir",
+                             owner, repo, number, status)
+            synced += 1
+            continue
         if status != 200 or raw_events is None:
+            if status in (403, 429):
+                _log.info("Issue timeline %s/%s#%s: HTTP %s transitorio;"
+                          " se reintentará", owner, repo, number, status)
             failed += 1
             continue
         events = parse_timeline_events(raw_events)

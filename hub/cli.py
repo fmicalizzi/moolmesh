@@ -3735,7 +3735,7 @@ def cmd_repo_backfill_issue_events(args: argparse.Namespace) -> None:
                 store, client, repo_id, r.owner, r.repo, todo, max_pages=None)
         budget -= len(todo)
         total_synced += synced
-        left = max(0, len(missing) - synced)
+        left = len(store.list_issues_missing_events(repo_id))
         remaining += left
         line = f"  {name}  {green(f'{synced} elements')}"
         if left:
@@ -4285,6 +4285,7 @@ def _sync_github_issues(
         fetch_issue_hierarchy, shape_issues, store_comment_references,
         store_issue_references,
     )
+    from hub.cache.git_store import _to_local_naive
     issues = shape_issues(data)
     store.upsert_issues(repo_id, issues)
     store.mark_github_sync(repo_id)
@@ -4305,8 +4306,13 @@ def _sync_github_issues(
     try:
         issue_numbers = [int(item["number"]) for item in data
                          if "pull_request" not in item]
+        hierarchy_updated = {
+            int(item["number"]): _to_local_naive(item.get("updated_at") or "")
+            for item in data if "pull_request" not in item
+        }
         fetch_issue_hierarchy(store, client, repo_id, repo_config.owner,
-                              repo_config.repo, issue_numbers)
+                              repo_config.repo, issue_numbers,
+                              synced_updated_at=hierarchy_updated)
     except Exception:
         _log_cli("Issue hierarchy backfill failed for %s/%s",
                  repo_config.owner, repo_config.repo, exc_info=True)

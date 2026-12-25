@@ -3,11 +3,14 @@
 Contract version: **1.0** (`COORDINATION_CONTRACT_VERSION` in
 `hub/cache/git_store.py`). It covers the data MoolMesh keeps in `github.db`
 for the coordination layer: complete Projects v2 boards, references extracted
-from issue/PR text and GitHub status history. The schema change is **github.db
-migration 9**, additive: one nullable column (`project_id` on
-`github_project_items`) and five new tables; no existing column is dropped or
-renamed, no existing row is rewritten, and the readers that existed before it
-(dashboard, MCP, `mool snapshot export`) keep their exact shape and bytes.
+from issue/PR text and GitHub status history. The schema changes are
+**github.db migrations 9 and 10**, both additive. Migration 9 adds one nullable
+column (`project_id` on `github_project_items`) and five new tables; migration
+10 adds the per-element hierarchy marker table (`github_issue_hierarchy_sync`)
+and a `status` column on `github_issue_event_sync` (existing rows keep
+`synced`). No existing column is dropped or renamed, no existing row is
+rewritten, and the readers that existed before them (dashboard, MCP,
+`mool snapshot export`) keep their exact shape and bytes.
 
 Everything is **read-only observation**: MoolMesh calls GitHub only with GET
 and GraphQL queries, never writes to GitHub.
@@ -32,17 +35,23 @@ written only when non-empty; a config without it does not change on save.
 ### What is read
 
 - `projectsV2` is queried with `first: 100` and paginated until
-  `pageInfo.hasNextPage` is false (it was capped at 10 projects).
+  `pageInfo.hasNextPage` is false (it was capped at 10 projects). A page with
+  `hasNextPage: true` and a missing or repeated cursor makes the list
+  incomplete (`None`), so nothing is pruned.
 - Each card's `fieldValues` is queried with `first: 100` and paginated per item
   (`node(id:) { ... on ProjectV2Item { fieldValues(first: 100, after:) } }`)
   when `hasNextPage` is true.
+- `GitHubClient.get_project_items(project_id, after)` still returns
+  `(items, end_cursor, has_next)`; each item keeps its old keys and adds
+  `fields: [{name, type, value, ...}]`. A `node` that is `null`, empty or
+  without a valid `items`/`fieldValues` connection, and an items or
+  `fieldValues` page with `hasNextPage: true` and a missing or repeated cursor,
+  are failed reads (`(None, None, False)`): the previous board is kept and the
+  failure is logged.
 - Every field value is kept with its type: `single_select` (name, the
   `Status` field is mirrored as the card's `status`), `iteration` (title,
   iteration id, start date, duration), `date` (ISO date), `number` (number) and
   `text` (text).
-- `GitHubClient.get_project_items(project_id, after)` still returns
-  `(items, end_cursor, has_next)`; each item keeps its old keys and adds
-  `fields: [{name, type, value, ...}]`.
 - `GitHubClient.get_project_by_owner_number(owner, number)` resolves a Project
   v2 from its URL (`github.com/orgs/<owner>/projects/<number>` or
   `github.com/users/<owner>/projects/<number>`), trying the organization and
@@ -54,7 +63,7 @@ written only when non-empty; a config without it does not change on save.
 | Table | Columns | Notes |
 |---|---|---|
 | `github_projects` | `repo_id`, `project_id`, `owner`, `number`, `title`, `synced_at`; PK `(repo_id, project_id)` | Projects linked to each repo. `GitStore.find_project_by_owner_number(owner, number)` searches by owner (organization or user, case-insensitive) and number; `list_projects(repo_id)` lists a repo's projects. |
-| `github_project_items` | old columns + **`project_id` TEXT NULL** | The existing board read (`get_project_board`, `/api/github/board`) is unchanged: same keys, same grouping by `status`. `project_id` is `NULL` on rows from before migration 9. |
+| `github_project_items` | old columns + **`project_id` TEXT NULL** | The existing board read (`get_project_board`, `/api/github/board`) is unchanged: same keys, same grouping by `status`. `project_id` is `NULL` on rows from before migration 9; those legacy rows are pruned only after a complete, successful read of every project of the repo. |
 | `github_project_item_fields` | `repo_id`, `item_id`, `project_id`, `field_name`, `field_type`, `value`, `date_value`, `number_value`, `detail_json`; PK `(repo_id, item_id, field_name)` | One row per field of each card. `field_type` is `single_select`, `iteration`, `date`, `number` or `text`. Date fields fill `date_value` (ISO date) and `value`; number fields fill `number_value` and `value`; iteration details (`iteration_id`, `start_date`, `duration`) go in `detail_json`. Deleted with its card (`ON DELETE CASCADE`). |
 
 `GitStore.list_project_items(repo_id)` reads cards with all their fields for
@@ -68,8 +77,11 @@ from this read are deleted from `github_project_items` (and their field rows).
 The existing dashboard/MCP board therefore stops showing them. **History is
 not deleted**: `github_issue_events` (section 3) is an independent table.
 Pruning only happens after a complete read of that project's cards: if any
-page of items or of an item's `fieldValues` fails, the previous board is kept
-as is.
+page of items or of an item's `fieldValues` fails, if pagination cannot
+continue, or if any project of the repo fails, the previous board is kept as
+is. Legacy cards with `project_id IS NULL` (from before migration 9) are
+pruned once every project of the repo was read completely and correctly; a
+partial read keeps them too.
 
 ## 2. References extracted before truncating the body
 
@@ -112,11 +124,19 @@ edited body/comment drops references it no longer contains. The primary key is
 target_number, target_code)`.
 
 The poll extracts title/body references for every item fetched by the issues
-poll; it fetches hierarchy links (parent/sub-issues, API) only for new or
-updated issues (capped at 50 issues per poll) and polls comments with an ETag.
-The full sync (`mool repo sync --all`) extracts references for every fetched
-issue and comment and fetches the hierarchy of every issue.
-`GitStore.get_references(repo_id, source_number=None)` reads them back.
+poll; it fetches hierarchy links (parent/sub-issues, API) only for issues
+pending in `github_issue_hierarchy_sync` (no marker, or the marker's
+`synced_updated_at` differs from the issue's `updated_at`), capped at 50 issues
+per poll. `subIssues` is paginated in pages of 100 with `pageInfo`/`after`
+until `hasNextPage` is false (an invalid or repeated cursor fails the batch),
+so a parent with more than 100 sub-issues is read completely. The marker is
+written only after the issue was processed successfully; a burst over the cap
+— including issues cached before migration 10 — drains over the following
+polls, even when the issues poll gets a `304`. `GitStore.list_issues_missing_hierarchy`
+lists the pending issues (newest first). The full sync (`mool repo sync --all`)
+extracts references for every fetched issue and comment and fetches the
+hierarchy of every issue, marking them too. `GitStore.get_references(repo_id,
+source_number=None)` reads the references back.
 
 ## 3. Status history from GitHub timeline events
 
@@ -127,7 +147,7 @@ page). Normalized events are stored in:
 | Table | Columns | Notes |
 |---|---|---|
 | `github_issue_events` | `repo_id`, `item_number`, `event_id`, `event_type`, `field`, `old_value`, `new_value`, `actor`, `occurred_at`, `fetched_at`; PK `(repo_id, item_number, event_id)` | `item_number` is the issue or PR number. `event_type` is `closed`, `reopened` or `status_changed`. `field` is the Project field name (usually `Status`) for status changes. `actor` is the GitHub login. |
-| `github_issue_event_sync` | `repo_id`, `item_number`, `event_count`, `fetched_at`; PK `(repo_id, item_number)` | Marks that an element's timeline was read, even when it had zero events, so the backfill is resumable. |
+| `github_issue_event_sync` | `repo_id`, `item_number`, `event_count`, `fetched_at`, `status`; PK `(repo_id, item_number)` | Marks that an element's timeline was read, even when it had zero events, so the backfill is resumable. `status` is `synced` (migration 10 defaults existing rows to it) or `gone` for elements GitHub answers with 404/410 (deleted/inaccessible): those are not requested again and log once. |
 
 Event mapping:
 
@@ -154,8 +174,11 @@ mool repo backfill-issue-events [PATH | --all-registered] [--limit N]
 
 It is resumable (only elements with no sync marker are asked, newest first;
 default `--limit 100`) and exits non-zero when any element fails; a failed
-element stays in the pending list for the next run. `GitStore.get_issue_events`
-reads the history and `list_issues_missing_events` lists the pending ones.
+element stays in the pending list for the next run. A 404/410 marks the
+element `gone`: it is not asked again and does not fail the run; 403/429 are
+treated as transient (not marked) and stay pending for a later retry.
+`GitStore.get_issue_events` reads the history and
+`list_issues_missing_events` lists the pending ones.
 
 ## 4. GitHub tokens per owner (E20 change 4)
 
@@ -205,8 +228,9 @@ runs in the milestone loop (every 60 s) behind the flag.
 ## Compatibility
 
 - `mool snapshot export` / `snapshot.v1` is unchanged: same schema version
-  (`1.0`), same fields, same bytes for the same data. The new tables are not
-  read by it, and no existing column changes.
+  (`1.0`), same fields, same bytes for the same data. The new tables and the
+  migration 10 `status` column are not read by it, and no existing column
+  changes.
 - Dashboard endpoints and MCP tools keep their existing shapes.
 - `mool-ops` is unaffected (it only consumes the snapshot and effort exports).
 - The new tables cascade on `repos` removal (`mool repo remove`), like the
