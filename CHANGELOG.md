@@ -6,9 +6,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ---
 
-## [Unreleased]
+## [1.38.0] — 2026-12-25
 
-UX pass for the `/tmux` view: layout fixes, configurable columns and density, activity and keyboard tools, and new API fields. No new dependencies and no migrations.
+UX pass for the `/tmux` view: an attention board as an alternative view, layout fixes, configurable columns and density, activity and keyboard tools, and new API fields. No new dependencies and no migrations.
 
 ### Added
 - **Attention board in `/tmux`** — an alternative view, chosen with `Vista: por máquina | atención` and stored per browser (`tmux:view`, default `hosts`, so the usual view does not change). Panes are grouped into **Te necesita**, **Para revisar**, **Trabajando** and **Quietos** (folded by machine), each column oldest first by `state_since_s`; it respects the machine, category, mute and attention filters, and stacks on mobile.
@@ -23,6 +23,9 @@ UX pass for the `/tmux` view: layout fixes, configurable columns and density, ac
 
 ### Fixed
 - **The live panel covered the header and the attention filter** — with the panel open on desktop, `header` (with `Última actualización`) and `.toolbar` (with `solo lo que requiere atención`) sat under the fixed panel. Now nav, header, toolbar, view controls, legend, category filters, server error and main all reserve the panel's width (`--side-width`, 28 px when collapsed), and below 1024 px (previously 900 px) the panel becomes a drawer instead of squeezing the page to a narrow column at ~900 px.
+
+### Upgrade notes
+- `pipx upgrade moolmesh --pip-args=--no-cache-dir` (or `uv tool upgrade moolmesh --no-cache`), then `mool daemon restart` (and `mool tmux serve` if you use it), reload `/tmux`, then restart open agent sessions so their MCP servers load the new code. The new view, column and density choices are kept per browser and start with the previous layout.
 
 ---
 

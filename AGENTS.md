@@ -136,7 +136,7 @@ mool --help                       # run the CLI
 ```
 
 - Every change keeps the suite green. New behavior ships with tests. Baseline
-  at v1.37.1: 2942 passed / 9 skipped with the privacy denylist, 2941 / 10
+  at v1.38.0: 2976 passed / 9 skipped with the privacy denylist, 2975 / 10
   without it. The count only grows; the badge and the README line are synced
   by CI on each release.
 - **Isolate HOME.** Tests and manual runs of the branch code use
