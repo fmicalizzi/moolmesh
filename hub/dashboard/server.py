@@ -976,6 +976,8 @@ class DashboardServer:
                             "uptime_seconds": uptime,
                             "events_count": server_ref.stats["total_events"],
                             "watchers": watchers,
+                            "mode": ("harvest" if getattr(
+                                server_ref, "harvest", True) else "no-harvest"),
                         })
                     case _:
                         self.send_error(404)

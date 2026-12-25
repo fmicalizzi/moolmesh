@@ -513,7 +513,7 @@ Without a valid token, `mool repo add` still works — it ingests local git hist
 
 **Projects polling cadence and cost:** `[github] project_interval_seconds` sets how often Projects v2 boards are polled (default `60`); `[github] project_full_refresh_minutes` sets the safety full card read (default `30`, `0` disables it). Each board is read once per cycle across its linked repos, skipped when its batched `updatedAt` did not change, and refreshed in full on that interval; the numbers are in [`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md) §1.
 
-**REST quota and no-harvest daemons:** `[github] issues_interval_seconds` (default `60`, was `15`), `[github] milestones_interval_seconds` (default `60`) and `[github] min_remaining` (default `0`, never pause) tune REST polling. Milestones use an ETag (`304` costs no quota), changed issues polls stop paging at already-known items, and `min_remaining` pauses REST until the reset when `x-ratelimit-remaining` falls below it. `mool dashboard --no-harvest`, `mool daemon start --no-harvest` (also `mool daemon restart --no-harvest`) or `MOOLMESH_NO_HARVEST=1` / `[daemon] no_harvest = true` serves every screen and API from stored data without watchers or harvesters. The per-endpoint account is in [`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md) §8.
+**REST quota and no-harvest daemons:** `[github] issues_interval_seconds` (default `60`, was `15`), `[github] milestones_interval_seconds` (default `60`) and `[github] min_remaining` (default `0`, never pause) tune REST polling. Milestones use an ETag (`304` costs no quota), changed issues and comment polls stop paging at already-known items, and `min_remaining` pauses REST until the reset when `x-ratelimit-remaining` falls below it. ETags live in memory per repo (a restart costs one charged `200` per repo, then `304` again; details in the doc). `mool dashboard --no-harvest`, `mool daemon start --no-harvest` (also `mool daemon restart --no-harvest`) or `MOOLMESH_NO_HARVEST=1` / `[daemon] no_harvest = true` serves every screen and API from stored data without watchers or harvesters; `/health` reports `"mode": "no-harvest"`. The per-endpoint account is in [`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md) §8.
 
 ---
 
@@ -959,11 +959,10 @@ A database that exists but cannot be read answers the same way with `"error": "d
 When the dashboard is running, `GET /health` returns:
 
 ```json
-{"status": "healthy", "pid": 4242, "version": "1.36.1", "uptime_seconds": 3600, "events_count": 45231, "watchers": {"...": "..."}}
+{"status": "healthy", "pid": 4242, "version": "1.36.1", "uptime_seconds": 3600, "events_count": 45231, "watchers": {"...": "..."}, "mode": "harvest"}
 ```
 
-`status` is `degraded` when a running watcher is dead or stalled. `GET /api/freshness`
-returns the same `freshness` block as the MCP tools.
+`status` is `degraded` when a running watcher is dead or stalled. `mode` is `harvest` normally and `no-harvest` when the daemon serves stored data only (`--no-harvest`, `MOOLMESH_NO_HARVEST=1` or `[daemon] no_harvest = true`). `GET /api/freshness` returns the same `freshness` block as the MCP tools.
 
 ---
 

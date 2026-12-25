@@ -4,7 +4,11 @@ Synthetic fixtures only; no network.
 """
 from __future__ import annotations
 
+import http.client
+import http.server
 import json
+import threading
+import time
 from io import BytesIO
 from unittest.mock import MagicMock, patch
 
@@ -87,6 +91,59 @@ class TestMilestoneEtag:
         finally:
             store.close()
 
+    def test_milestones_200_updates_and_304_leaves_data_untouched(self, tmp_path):
+        store = GitStore(db_path=tmp_path / "github.db")
+        store.register_repo(_repo_cfg())
+        try:
+            first = {"number": 1, "title": "v1", "state": "open",
+                     "due_on": None, "open_issues": 1,
+                     "closed_issues": 0,
+                     "updated_at": "2026-12-25T10:00:00Z"}
+            changed = dict(first, title="v2", open_issues=2,
+                           updated_at="2026-12-25T11:00:00Z")
+            client = MagicMock()
+            client.list_milestones.side_effect = [
+                (200, [first], '"m1"'),
+                (304, None, '"m1"'),
+                (200, [changed], '"m2"'),
+                (304, None, '"m2"'),
+            ]
+            h = GitHubHarvester(store, client)
+            h._poll_milestones(1, "acme", "widget")
+            h._poll_milestones(1, "acme", "widget")
+            assert [(m["title"], m["open_issues"])
+                    for m in store.get_milestones(1)] == [("v1", 1)]
+            h._poll_milestones(1, "acme", "widget")
+            h._poll_milestones(1, "acme", "widget")
+            assert [(m["title"], m["open_issues"])
+                    for m in store.get_milestones(1)] == [("v2", 2)]
+            assert [c.kwargs["etag"] for c in
+                    client.list_milestones.call_args_list] == [
+                None, '"m1"', '"m1"', '"m2"']
+            assert h._etags["acme/widget/milestones"] == '"m2"'
+        finally:
+            store.close()
+
+    def test_milestone_etags_are_per_repo_and_in_memory(self, tmp_path):
+        store = GitStore(db_path=tmp_path / "github.db")
+        store.register_repo(_repo_cfg())
+        try:
+            client = MagicMock()
+            client.list_milestones.side_effect = [
+                (200, [], '"a"'), (200, [], '"b"'), (200, [], '"c"'),
+            ]
+            h = GitHubHarvester(store, client)
+            h._poll_milestones(1, "acme", "widget")
+            h._poll_milestones(2, "acme", "gadget")
+            assert h._etags == {"acme/widget/milestones": '"a"',
+                                "acme/gadget/milestones": '"b"'}
+            restarted = GitHubHarvester(store, client)
+            assert restarted._etags == {}
+            restarted._poll_milestones(1, "acme", "widget")
+            assert client.list_milestones.call_args.kwargs["etag"] is None
+        finally:
+            store.close()
+
 
 class TestIssuesPaginationBoundary:
     def test_changed_poll_stops_once_page_reaches_known_items(self):
@@ -130,11 +187,103 @@ class TestIssuesPaginationBoundary:
                                                  max_pages=None)
         assert status == 200 and len(data) == 101 and u.call_count == 2
 
+    def test_issue_moved_to_page2_between_polls_is_not_lost(self, tmp_path):
+        from hub.harvesters.github_harvester import shape_issues
+
+        def it(n, upd):
+            return {"number": n, "title": f"i{n}", "state": "open",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": upd, "user": {"login": "u"},
+                    "assignees": [], "labels": []}
+
+        client = GitHubClient("t")
+        page1 = [it(n, f"2026-12-25T10:{60 - n:02d}:00Z")
+                 for n in range(1, 101)]
+        moved = it(200, "2026-12-24T10:00:00Z")
+        with patch("urllib.request.urlopen",
+                   side_effect=[_response(page1), _response([moved])]) as u:
+            status, first, _ = client.list_issues("acme", "widget")
+        assert status == 200 and u.call_count == 2
+
+        store = GitStore(db_path=tmp_path / "github.db")
+        store.register_repo(_repo_cfg())
+        try:
+            store.upsert_issues(1, shape_issues(first))
+            before = store.get_issue_updated_map(1)[200]
+            # Poll 2: a new top pushes old items down; page 1 stops the read,
+            # but the moved item was already stored and is not deleted.
+            changed = [it(999, "2026-12-25T11:00:00Z")] + page1[:99]
+            with patch("urllib.request.urlopen",
+                       return_value=_response(changed)) as u:
+                status, second, _ = client.list_issues("acme", "widget")
+            assert status == 200 and u.call_count == 1
+            store.upsert_issues(1, shape_issues(second))
+            assert store.get_issue_updated_map(1)[200] == before
+
+            # Poll 3: the moved item changes -> it moves to page 1 and is read.
+            updated = it(200, "2026-12-25T12:00:00Z")
+            p3 = [updated] + changed[:99]
+            with patch("urllib.request.urlopen",
+                       return_value=_response(p3)) as u:
+                status, third, _ = client.list_issues("acme", "widget")
+            assert status == 200 and u.call_count == 1
+            assert any(i["number"] == 200 for i in third)
+            store.upsert_issues(1, shape_issues(third))
+            assert store.get_issue_updated_map(1)[200] != before
+
+            # Poll 4: >100 items change at once, so the moved item lands on
+            # page 2; page 1's bottom is newer than the previous top, so the
+            # read continues and the changed item is fetched.
+            wave1 = [it(1000 + n, f"2026-12-25T13:{n % 60:02d}:00Z")
+                     for n in range(100)]
+            wave2 = [it(200, "2026-12-25T12:59:00Z")]
+            with patch("urllib.request.urlopen",
+                       side_effect=[_response(wave1), _response(wave2)]) as u:
+                status, fourth, _ = client.list_issues("acme", "widget")
+            assert status == 200 and u.call_count == 2
+            assert any(i["number"] == 200
+                       and i["updated_at"] == "2026-12-25T12:59:00Z"
+                       for i in fourth)
+        finally:
+            store.close()
+
+
+class TestCommentsPaginationBoundary:
+    @staticmethod
+    def _comment(n, upd):
+        return {"id": n, "updated_at": upd, "body": "",
+                "issue_url": "https://api.github.com/repos/acme/widget/issues/1"}
+
+    def test_comments_stop_paging_at_known_items_and_backfill_reads_all(self):
+        client = GitHubClient("t")
+        page1 = [self._comment(n, f"2026-12-25T10:{59 - n:02d}:00Z")
+                 for n in range(100)]
+        page2 = [self._comment(100 + n, "2026-12-24T10:00:00Z")
+                 for n in range(5)]
+        with patch("urllib.request.urlopen",
+                   side_effect=[_response(page1), _response(page2)]) as u:
+            status, data, _ = client.list_issue_comments("acme", "widget")
+        assert status == 200 and len(data) == 105 and u.call_count == 2
+
+        changed = [self._comment(999, "2026-12-25T12:00:00Z")] + [
+            self._comment(n, "2026-12-25T09:00:00Z") for n in range(99)]
+        with patch("urllib.request.urlopen",
+                   return_value=_response(changed)) as u:
+            status, data, _ = client.list_issue_comments("acme", "widget")
+        assert status == 200 and len(data) == 100 and u.call_count == 1
+
+        with patch("urllib.request.urlopen",
+                   side_effect=[_response(changed), _response(page2)]) as u:
+            status, data, _ = client.list_issue_comments(
+                "acme", "widget", max_pages=None)
+        assert status == 200 and len(data) == 105 and u.call_count == 2
+
 
 class TestMinRemaining:
     def test_default_zero_never_pauses(self):
         client = GitHubClient("t")
-        page = _response([], remaining=1, reset=2000)
+        now = time.time()
+        page = _response([], remaining=1, reset=now + 3600)
         with patch("urllib.request.urlopen", side_effect=[page, page]), \
              patch("hub.integrations.github_client.time.sleep") as sleep:
             client.rest_get("/repos/acme/widget")
@@ -157,7 +306,7 @@ class TestMinRemaining:
 
     def test_above_floor_does_not_pause(self):
         client = GitHubClient("t", min_remaining=1500)
-        ok = _response([], remaining=1500, reset=2000)
+        ok = _response([], remaining=1500, reset=time.time() + 3600)
         with patch("urllib.request.urlopen", side_effect=[ok, ok]), \
              patch("hub.integrations.github_client.time.sleep") as sleep:
             client.rest_get("/repos/acme/widget")
@@ -273,6 +422,55 @@ class TestNoHarvestDashboard:
             assert srv.watchers == []
         finally:
             srv.event_store.close()
+
+    def test_no_harvest_serves_all_screens_and_api_without_network(
+            self, monkeypatch):
+        from hub.dashboard.server import DashboardServer
+        monkeypatch.delenv("MOOLMESH_NO_HARVEST", raising=False)
+        monkeypatch.setattr("hub.config.load_config", lambda: HubConfig(
+            repos=[_repo_cfg()], github_token="tok", tmux_enabled=True))
+        calls = []
+
+        def fail_urlopen(req, *args, **kwargs):
+            calls.append(getattr(req, "full_url", str(req)))
+            raise AssertionError("network call during no-harvest")
+
+        monkeypatch.setattr("urllib.request.urlopen", fail_urlopen)
+        srv = DashboardServer(host="127.0.0.1", port=0, harvest=False)
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0),
+                                                srv._make_handler())
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            screens = ("/", "/projects", "/analytics", "/timeline",
+                       "/portfolio", "/tmux", "/coordination")
+            apis = ("/api/stats", "/api/sessions", "/api/repos",
+                    "/api/freshness", "/api/coordination/overview",
+                    "/api/github/issues", "/health")
+            for path in screens + apis:
+                conn = http.client.HTTPConnection("127.0.0.1", port,
+                                                  timeout=5)
+                try:
+                    conn.request("GET", path)
+                    resp = conn.getresponse()
+                    body = resp.read()
+                finally:
+                    conn.close()
+                assert resp.status == 200, path
+                if path == "/health":
+                    health = json.loads(body)
+                    assert health["status"] == "healthy"
+                    assert health["watchers"] == {}
+                    assert health["mode"] == "no-harvest"
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=5)
+            if srv.git_store:
+                srv.git_store.close()
+            srv.event_store.close()
+        assert calls == []
 
     def test_daemonize_forwards_no_harvest_foreground(self, monkeypatch, tmp_path):
         monkeypatch.setattr(daemon, "CONFIG_DIR", tmp_path)

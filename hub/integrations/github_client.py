@@ -93,8 +93,10 @@ class GitHubClient:
         self._rest_limits: dict[str, dict[str, Any]] = {}
         self._rest_pause_logged: set[tuple[str, float]] = set()
         # Last top updated_at per repo; the issues poll stops paging once a
-        # page reaches items older than it (sorted updated desc).
+        # page reaches items older than it (sorted updated desc). Comments
+        # use the same stop (``_comments_latest``).
         self._issues_latest: dict[tuple[str, str], str] = {}
+        self._comments_latest: dict[tuple[str, str], str] = {}
         # GraphQL quota per token: remaining/reset from the response headers,
         # the timestamp until which the quota is exhausted, and a short
         # description of the last error (never the token or its value).
@@ -1098,6 +1100,9 @@ class GitHubClient:
         """GET /repos/{owner}/{repo}/issues/comments, paginated (ETag on page 1).
 
         Returns issue and PR conversation comments (GitHub mixes both).
+        Pages 2..N stop once a full page reaches items older than the previous
+        poll's top ``updated_at`` (sorted updated desc); ``max_pages=None``
+        (backfill) still reads every page.
         """
         path = f"/repos/{owner}/{repo}/issues/comments"
         params = {"per_page": per_page, "sort": "updated", "direction": "desc"}
@@ -1106,9 +1111,22 @@ class GitHubClient:
         status, data, new_etag = self.rest_get(path, params, etag)
         if status != 200 or not isinstance(data, list):
             return status, data if isinstance(data, list) else None, new_etag
+        previous_top = (None if max_pages is None
+                        else self._comments_latest.get((owner, repo)))
+
+        def reached_known(items: list) -> bool:
+            if not previous_top or not items:
+                return False
+            last = items[-1]
+            updated = (str(last.get("updated_at") or "")
+                       if isinstance(last, dict) else "")
+            return bool(updated) and updated < previous_top
+
         all_items = list(data)
         page = 2
         while len(data) == per_page and (max_pages is None or page <= max_pages):
+            if reached_known(data):
+                break
             page_params = dict(params)
             page_params["page"] = page
             page_status, data, _ = self.rest_get(path, page_params)
@@ -1116,6 +1134,12 @@ class GitHubClient:
                 break
             all_items.extend(data)
             page += 1
+        if max_pages is not None and all_items:
+            top = max((str(item.get("updated_at") or "")
+                       for item in all_items if isinstance(item, dict)),
+                      default="")
+            if top:
+                self._comments_latest[(owner, repo)] = top
         return 200, all_items, new_etag
 
     def get_issue_hierarchy(

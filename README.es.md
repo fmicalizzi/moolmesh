@@ -527,7 +527,7 @@ Sin un token válido, `mool repo add` funciona igual — ingesta el historial lo
 
 **Cadencia y costo del poll de Projects:** `[github] project_interval_seconds` fija cada cuánto se consultan los tableros Projects v2 (60 por defecto); `[github] project_full_refresh_minutes` fija la lectura completa de seguridad de las tarjetas (30 por defecto, 0 la desactiva). Cada tablero se lee una vez por ciclo entre sus repos vinculados, se salta cuando su `updatedAt` en lote no cambió y se refresca completo en ese intervalo; los números están en [`docs/COORDINATION.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.es.md) §1.
 
-**Cuota REST y daemons sin cosecha:** `[github] issues_interval_seconds` (60 por defecto; antes 15), `[github] milestones_interval_seconds` (60 por defecto) y `[github] min_remaining` (0 por defecto, nunca pausa) ajustan el poll REST. Los milestones usan ETag (`304` no gasta cuota), los polls de issues con cambios dejan de paginar al llegar a ítems ya conocidos, y `min_remaining` pausa REST hasta el reinicio cuando `x-ratelimit-remaining` baja de ese valor. `mool dashboard --no-harvest`, `mool daemon start --no-harvest` (también `mool daemon restart --no-harvest`) o `MOOLMESH_NO_HARVEST=1` / `[daemon] no_harvest = true` sirven todas las pantallas y la API desde los datos guardados, sin watchers ni harvesters. La cuenta por endpoint está en [`docs/COORDINATION.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.es.md) §8.
+**Cuota REST y daemons sin cosecha:** `[github] issues_interval_seconds` (60 por defecto; antes 15), `[github] milestones_interval_seconds` (60 por defecto) y `[github] min_remaining` (0 por defecto, nunca pausa) ajustan el poll REST. Los milestones usan ETag (`304` no gasta cuota), los polls de issues y comentarios con cambios dejan de paginar al llegar a ítems ya conocidos, y `min_remaining` pausa REST hasta el reinicio cuando `x-ratelimit-remaining` baja de ese valor. Los ETags viven en memoria por repo (un reinicio cuesta un `200` por repo y luego vuelve a `304`; detalle en la doc). `mool dashboard --no-harvest`, `mool daemon start --no-harvest` (también `mool daemon restart --no-harvest`) o `MOOLMESH_NO_HARVEST=1` / `[daemon] no_harvest = true` sirven todas las pantallas y la API desde los datos guardados, sin watchers ni harvesters; `/health` informa `"mode": "no-harvest"`. La cuenta por endpoint está en [`docs/COORDINATION.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.es.md) §8.
 
 ---
 
@@ -974,11 +974,14 @@ Una base que existe pero no se puede leer responde igual con `"error": "db_unrea
 Cuando el dashboard está corriendo, `GET /health` retorna:
 
 ```json
-{"status": "healthy", "pid": 4242, "version": "1.36.1", "uptime_seconds": 3600, "events_count": 45231, "watchers": {"...": "..."}}
+{"status": "healthy", "pid": 4242, "version": "1.36.1", "uptime_seconds": 3600, "events_count": 45231, "watchers": {"...": "..."}, "mode": "harvest"}
 ```
 
 `status` es `degraded` cuando un watcher en ejecución está muerto o trabado.
-`GET /api/freshness` devuelve el mismo bloque `freshness` que las herramientas MCP.
+`mode` es `harvest` normalmente y `no-harvest` cuando el daemon sirve sólo
+datos guardados (`--no-harvest`, `MOOLMESH_NO_HARVEST=1` o
+`[daemon] no_harvest = true`). `GET /api/freshness` devuelve el mismo bloque
+`freshness` que las herramientas MCP.
 
 ---
 

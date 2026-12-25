@@ -97,7 +97,7 @@ class GitHubHarvester:
     def start(self) -> None:
         self._running = True
         self._stop_event.clear()
-        # Thread 1: Issues/PRs (15s)
+        # Thread 1: Issues/PRs (intervalo configurable, 60 s por defecto)
         t1 = threading.Thread(target=self._loop_issues_prs, daemon=True)
         # Thread 2: Milestones (60s)
         t2 = threading.Thread(target=self._loop_milestones, daemon=True)

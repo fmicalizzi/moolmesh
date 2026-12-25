@@ -529,7 +529,7 @@ y la punta de la rama previa):
 | `GET /repos/{o}/{r}/milestones` | 60 s (53/min) | no → sí | 3.180/h | ~0 (304; 200 sólo si cambia un milestone) |
 | `GET /repos/{o}/{r}/issues`, página 1 | 15 s → 60 s | sí | 12.720 condicionales/h a 15 s; 304 gratis, 200 sólo si cambió | 3.180 condicionales/h a 60 s; gasta sólo si cambió |
 | `/issues`, páginas 2..N | en un poll con cambios | no | hasta 57 páginas extra por oleada de cambios (13 repos con >100 ítems) | 0 en oleadas normales: corta al llegar a ítems más viejos que el tope anterior |
-| `/issues/comments` | sólo en un poll de issues con cambios | sí | 304 gratis; páginas extra sólo si hay >100 comentarios cambiados | igual, con menos polls con cambios a 60 s |
+| `/issues/comments` | sólo en un poll de issues con cambios | pág. 1 sí; págs. 2..N cortan en el tope conocido | 304 gratis en pág. 1; cada poll con cambios releía todas las páginas de un repo con >100 comentarios | pág. 1 304 gratis; págs. 2..N cortan en el tope anterior como issues (0 en oleadas normales) |
 | `/issues/{n}/timeline` | por elemento nuevo/actualizado (≤20/poll) | no | 1+ pedidos gastados por elemento actualizado | igual; menos duplicados con polls de 60 s |
 | `GET /repos/{o}/{r}` (identidad) | 6 h | sí | ~9/h, 304 gratis | igual |
 | `GET /repos/{o}/{r}/commits` (opt-in) | 60 s, sólo repos remotos | sí | 0 por defecto (304 gratis) | igual |
@@ -546,6 +546,22 @@ condicionales y `orgs` no aparece); sólo gastan los cambios, y la cadencia de
 60 s más el corte de paginación lo mantienen bien debajo de la meta de 1.000
 REST/h. Los 304 condicionales (unos 6.360/h entre issues y milestones a 60 s)
 no consumen cuota.
+
+Los ETags (`_etags`, con clave `owner/repo/{issues,comments,milestones}`) y los
+mapas de tope conocido viven en memoria del harvester: no sobreviven a un
+reinicio del daemon. El primer poll tras un reinicio es un `200` que gasta por
+repo (página 1 de issues más hasta 10 páginas por repo, milestones, identidad,
+comentarios): un gasto único de unos pocos cientos de pedidos en la copia
+medida de 53 repos (110 páginas de issues), no un costo por hora; los polls
+siguientes vuelven a `304`.
+Otros endpoints REST sin ETag: `GET /issues/{n}/timeline` (por elemento
+nuevo/actualizado, 1+ páginas, tope 20 elementos/poll/repo), páginas 2..N de
+issues/comments cuando cambiaron más de 100 elementos en una ventana (el tope
+conocido no se dispara), el chequeo de acceso `GET /repos/{o}/{r}` tras un
+timeline 404/410, y páginas 2..N de remote commits (opt-in). PR stats,
+jerarquía, historial de estados y Projects v2 son GraphQL (cupo aparte de
+5.000 puntos/hora); los owner tokens sólo eligen el token por dueño y no suman
+pedidos.
 
 ```toml
 [github]
@@ -565,8 +581,10 @@ no_harvest = false                  # true = sólo sirve pantallas/API guardadas
   restart`, o `MOOLMESH_NO_HARVEST=1` (gana sobre `[daemon] no_harvest`): sin
   watchers de proveedores, harvesters de Git/GitHub, observador/atribuidor de
   workspace ni cosecha de tmux; el servidor HTTP sigue sirviendo todas las
-  pantallas y la API desde las bases existentes. Un daemon de prueba o vista
-  previa en otro puerto puede compartir los datos sin gastar cuota de GitHub.
+  pantallas y la API desde las bases existentes. `/health` queda `healthy`,
+  lista `watchers: {}` e informa `"mode": "no-harvest"` (`"mode": "harvest"`
+  si no). Un daemon de prueba o vista previa en otro puerto puede compartir
+  los datos sin gastar cuota de GitHub.
 
 ## Compatibilidad
 

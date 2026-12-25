@@ -510,7 +510,7 @@ the branch tip before it):
 | `GET /repos/{o}/{r}/milestones` | 60 s (53/min) | no → yes | 3,180/h | ~0 (304; 200 only when a milestone changes) |
 | `GET /repos/{o}/{r}/issues`, page 1 | 15 s → 60 s | yes | 12,720 conditional/h at 15 s; 304 free, 200 only changed | 3,180 conditional/h at 60 s; charged only when changed |
 | `/issues`, pages 2..N | on a changed poll | no | up to 57 extra pages per change wave (13 repos with >100 items) | 0 in normal waves: stops when a page reaches items older than the previous top |
-| `/issues/comments` | only on a changed issues poll | yes | 304 free; extra pages only if >100 changed comments | same, fewer changed polls at 60 s |
+| `/issues/comments` | only on a changed issues poll | page 1 yes; pages 2..N stop at the known top | 304 free on page 1; every changed poll re-read all pages of a repo with >100 comments | page 1 304 free; pages 2..N stop at the previous top like issues (0 in normal waves) |
 | `/issues/{n}/timeline` | per new/updated element (≤20/poll) | no | 1+ charged calls per updated element | same; fewer duplicate updates with 60 s polls |
 | `GET /repos/{o}/{r}` (identity) | 6 h | yes | ~9/h, 304 free | same |
 | `GET /repos/{o}/{r}/commits` (opt-in) | 60 s, remote repos only | yes | 0 by default (304 free) | same |
@@ -526,6 +526,21 @@ charged baseline is 0/h (milestones and identity are conditional and `/orgs`
 is absent); only changes spend, and the 60 s cadence plus the pagination stop
 keeps that well under the 1,000 REST/h target. The conditional 304 requests
 (about 6,360/h for issues + milestones at 60 s) cost no quota.
+
+The ETags (`_etags`, keyed `owner/repo/{issues,comments,milestones}`) and the
+known-top maps live in memory in the harvester: they do not survive a daemon
+restart. The first poll after a restart is a charged `200` per repo (issues
+page 1 plus up to 10 pages per repo, milestones, identity, comments), a one-off
+of a few hundred requests in the measured 53-repo copy (110 issue pages), not
+an hourly cost; the next polls are `304` again.
+Other REST endpoints without an ETag: `GET /issues/{n}/timeline` (per
+new/updated element, 1+ pages, at most 20 elements/poll/repo), pages 2..N of
+issues/comments when more than 100 elements changed in one window (the
+known-top stop does not trigger), the `GET /repos/{o}/{r}` accessibility check
+after a 404/410 timeline, and pages 2..N of opt-in remote commits. PR stats,
+hierarchy, status history and Projects v2 are GraphQL (separate 5,000
+points/hour bucket); owner tokens only choose the token per owner and add no
+requests.
 
 ```toml
 [github]
@@ -545,8 +560,10 @@ no_harvest = false                  # true = serve stored screens/API only
   restart`, or `MOOLMESH_NO_HARVEST=1` (wins over `[daemon] no_harvest`): no
   provider watchers, Git/GitHub harvesters, workspace observer/attributor or
   tmux collection; the HTTP server still serves every screen and API from the
-  existing databases. A test or preview daemon on another port can share the
-  data without spending any GitHub quota.
+  existing databases. `/health` stays `healthy`, lists `watchers: {}` and
+  reports `"mode": "no-harvest"` (`"mode": "harvest"` otherwise). A test or
+  preview daemon on another port can share the data without spending any
+  GitHub quota.
 
 ## Compatibility
 
