@@ -250,20 +250,24 @@ def _all_sub_issue_references(github_db: str, *, repo: str | None,
 
 def _recent_events(github_db: str, *, repo: str | None, since: str,
                    until: str, hide: bool):
+    """Every event in the window: the tool pages by repo/issue, not by time."""
     from hub.mcp_server import _get_github_issue_events
-    first = _get_github_issue_events(
-        github_db, repo=repo, since=since, until=until, hide=hide,
-        limit=PAGE, offset=0)
-    total = int(first.get("total") or 0)
-    events = first.get("events") or []
-    reason = first.get("reason")
-    if events and first.get("has_more") and total > PAGE:
-        last = _get_github_issue_events(
+    events: list[dict[str, Any]] = []
+    total = 0
+    reason = None
+    offset = 0
+    for page in range(MAX_PAGES):
+        res = _get_github_issue_events(
             github_db, repo=repo, since=since, until=until, hide=hide,
-            limit=PAGE, offset=max(total - PAGE, 0))
-        if last.get("events"):
-            events = last["events"]
-        reason = last.get("reason") or reason
+            limit=PAGE, offset=offset)
+        if page == 0:
+            total = int(res.get("total") or 0)
+            reason = res.get("reason")
+        events.extend(res.get("events") or [])
+        nxt = res.get("next_offset")
+        if not res.get("has_more") or nxt is None or nxt <= offset:
+            break
+        offset = int(nxt)
     return events, total, reason
 
 
@@ -723,7 +727,6 @@ def build_coordination(github_db: str, filters: dict[str, Any], *,
     if not activity.get("repos"):
         reasons["activity"] = (activity.get("reason")
                                 or activity.get("note"))
-    reasons = {k: v for k, v in reasons.items() if v}
     reasons = {k: v for k, v in reasons.items() if v}
     activity_elements = any(
         r.get("elements") for r in activity.get("repos") or [])

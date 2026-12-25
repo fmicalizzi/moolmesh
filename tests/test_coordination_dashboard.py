@@ -475,6 +475,39 @@ def test_overview_sections(coord_db, config_file):
     assert data["activity"]["repos"]
 
 
+def test_history_is_the_newest_events_across_repos(tmp_path, utc_system,
+                                                   config_file):
+    from hub.dashboard.coordination import build_coordination
+    config_file(None)
+    db = tmp_path / "github.db"
+    store = GitStore(db_path=db)
+    rid_new = store.register_repo(_repo_cfg())
+    store.set_github_identity(rid_new, 1001, "acme", "widget")
+    rid_old = store.register_repo(_repo_cfg(
+        path="/Users/u/work/globex/libs", owner="globex", repo="libs"))
+    store.set_github_identity(rid_old, 1002, "globex", "libs")
+    old_events = []
+    for i in range(600):
+        old_events.append({
+            "event_id": f"old-{i}", "event_type": "closed", "field": "",
+            "old_value": "open", "new_value": "closed", "actor": "alice",
+            "occurred_at": _iso(2 + (i % 19), i % 24),
+        })
+    store.upsert_issue_events(rid_old, 1, old_events)
+    store.upsert_issue_events(rid_new, 1, [{
+        "event_id": "newest", "event_type": "closed", "field": "",
+        "old_value": "open", "new_value": "closed", "actor": "bob",
+        "occurred_at": _iso(1, 23),
+    }])
+    store.close()
+    data = build_coordination(str(db), _filters(), today=TODAY, hide=False,
+                              per_contributor=True)
+    assert data["summary"]["history_total"] == 601
+    assert len(data["history"]) == 200
+    assert data["history"][0]["event_id"] == "newest"
+    assert data["history"][0]["repo"] == "acme/widget"
+
+
 def test_filters_repo_owner_board_and_days(coord_db, config_file):
     from hub.dashboard.coordination import build_coordination
     config_file(None)
