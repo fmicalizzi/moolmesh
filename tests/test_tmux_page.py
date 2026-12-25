@@ -719,3 +719,29 @@ console.log(JSON.stringify(cols.map(function (c) {
                          timeout=30, check=True).stdout
     cols = json.loads(out)
     assert cols == [["devbox/%1"], [], [], []]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_tmux_page_state_age_chip_only_for_attention_and_working():
+    raw = _html()
+    names = ("numberOrNull", "fmtAge", "paneAttention", "normalizeLight",
+             "paneStateAgeSeconds", "paneStateLabel", "paneStateAgeChip")
+    source = "\n".join(_js_function(raw, n) for n in names)
+    script = source + """
+function el(tag, cls, text) { return { cls: cls, text: text }; }
+const LIGHT_LABELS = { rojo: 1, ambar: 1, verde: 1, gris: 1 };
+const cases = [
+  { attention: 'te_necesita', light: 'rojo', state_since_s: 720 },
+  { attention: 'para_revisar', light: 'ambar', state_since_s: 180 },
+  { attention: 'nada', light: 'verde', activity: 'trabajando', state_since_s: 120 },
+  { attention: 'nada', light: 'gris', activity: 'quieto', state_since_s: 7200 },
+];
+console.log(JSON.stringify(cases.map(p => { const c = paneStateAgeChip(p); return c ? c.text : null; })));
+"""
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True,
+                         check=True).stdout
+    texts = json.loads(out)
+    assert texts[0].startswith("rojo hace")
+    assert texts[1].startswith("para revisar hace")
+    assert texts[2].startswith("trabajando hace")
+    assert texts[3] is None

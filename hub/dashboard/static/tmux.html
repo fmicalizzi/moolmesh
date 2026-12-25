@@ -1242,7 +1242,8 @@
     var sec = paneStateAgeSeconds(pane);
     if (sec === null) return null;
     var label = paneStateLabel(pane);
-    if (!label) return null;
+    // Only states that ask for a look carry the chip; idle panes stay quiet.
+    if (!label || label === 'quieto') return null;
     var chip = el('span', 'chip chip-state-age', label + ' hace ' + fmtAge(sec));
     chip.title = 'tiempo en el estado actual';
     return chip;
