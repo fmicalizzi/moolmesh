@@ -5,8 +5,8 @@ Contract version: **1.1** (`COORDINATION_CONTRACT_VERSION` in
 for the coordination layer: complete Projects v2 boards (repo-linked and
 owner-level), references extracted from issue/PR text and GitHub status
 history (REST timeline, GraphQL Project status events and option-field poll
-diffs). The schema changes are **github.db migrations 9, 10, 11 and 12**, all
-additive. Migration 9 adds one nullable column (`project_id` on
+diffs). The schema changes are **github.db migrations 9, 10, 11, 12 and 13**,
+all additive. Migration 9 adds one nullable column (`project_id` on
 `github_project_items`) and five new tables; migration 10 adds the per-element
 hierarchy marker table (`github_issue_hierarchy_sync`) and a `status` column
 on `github_issue_event_sync` (existing rows keep `synced`); migration 11 adds
@@ -17,9 +17,11 @@ migration 12 adds `content_repo` to `github_project_items` (owner/repo of the
 card's content), `project_id` and `source` to `github_issue_events` (board
 project and provenance `timeline`/`graphql`/`diff`; existing rows default to
 `timeline`/empty) and `status_fetched_at` to `github_issue_event_sync` (the
-GraphQL status-history marker). No existing column is dropped or renamed, no
-existing row is rewritten, and the readers that existed before them
-(dashboard, MCP, `mool snapshot export`) keep their exact shape and bytes.
+GraphQL status-history marker); migration 13 adds `read_failures`,
+`last_read_error`, `last_failure_at` and `last_read_ok_at` to
+`github_projects` (board read-failure state). No existing column is dropped or
+renamed, no existing row is rewritten, and the readers that existed before
+them (dashboard, MCP, `mool snapshot export`) keep their exact shape and bytes.
 
 Everything is **read-only observation**: MoolMesh calls GitHub only with GET
 and GraphQL queries, never writes to GitHub.
@@ -80,12 +82,29 @@ written only when non-empty; a config without it does not change on save.
   `PullRequest.repository.nameWithOwner`) is read as `content_repo` and stored
   on `github_project_items`; cards from cross-repo content keep their content
   identity instead of being attributed to the board's repo.
+- **GraphQL quota and failed board reads.** Projects polling is the largest
+  consumer of GitHub's 5,000-point/hour GraphQL budget: with many registered
+  repos, one `projectsV2` repo query per repo per cycle plus one `items` query
+  (2 points) per board per minute exceeded the budget near the end of every
+  hour. Repo-linked project lists are now cached per repo for 10 minutes
+  (`REPO_PROJECTS_TTL`; a failed list is retried on the next cycle) while the
+  cards of every board are still read every 60 s. `GitHubClient.graphql`
+  detects GraphQL `RATE_LIMIT` errors and a `remaining: 0` header per token,
+  remembers the reset time (`graphql_blocked_seconds`, `graphql_remaining`,
+  `graphql_last_error`, no token ever logged), returns `None` without making
+  more requests until the reset, and logs the cause once; the projects loop
+  waits for the reset instead of retrying every board every minute. Every
+  failed or incomplete board read increments `read_failures`, stores the
+  reason and time (`last_read_error`, `last_failure_at`) on the project's
+  `github_projects` rows and keeps the previous cards; a complete read resets
+  the counter and records `last_read_ok_at`. `activity.v1` exports this as
+  `freshness.boards` plus a note, leaving `freshness.complete` untouched.
 
 ### Tables
 
 | Table | Columns | Notes |
 |---|---|---|
-| `github_projects` | `repo_id`, `project_id`, `owner`, `number`, `title`, `synced_at`; PK `(repo_id, project_id)` | Projects linked to each repo plus owner-level projects attached to their home repo. `GitStore.find_project_by_owner_number(owner, number)` searches by owner (organization or user, case-insensitive) and number; `list_projects(repo_id)` lists a repo's projects; `get_project_home(project_id)` returns the lowest linked `repo_id`. |
+| `github_projects` | `repo_id`, `project_id`, `owner`, `number`, `title`, `synced_at`, **`read_failures` INTEGER NOT NULL DEFAULT 0**, **`last_read_error` TEXT NOT NULL DEFAULT ''**, **`last_failure_at` TEXT**, **`last_read_ok_at` TEXT**; PK `(repo_id, project_id)` | Projects linked to each repo plus owner-level projects attached to their home repo. `GitStore.find_project_by_owner_number(owner, number)` searches by owner (organization or user, case-insensitive) and number; `list_projects(repo_id)` lists a repo's projects; `get_project_home(project_id)` returns the lowest linked `repo_id`; `record_project_read_failure`/`record_project_read_success`, `get_project_read_state` and `list_failed_projects` manage the migration-13 read-failure state. `upsert_projects` preserves that state. |
 | `github_project_items` | old columns + **`project_id` TEXT NULL** + **`content_repo` TEXT NOT NULL DEFAULT ''** | The existing board read (`get_project_board`, `/api/github/board`) is unchanged: same keys, same grouping by `status`. `project_id` is `NULL` on rows from before migration 9; those legacy rows are pruned only after a complete, successful read of every project of the repo. `content_repo` is the `owner/repo` of the card's content (`''` for drafts and rows from before migration 12). |
 | `github_project_item_fields` | `repo_id`, `item_id`, `project_id`, `field_name`, `field_type`, `value`, `date_value`, `number_value`, `detail_json`; PK `(repo_id, item_id, field_name)` | One row per field of each card. `field_type` is `single_select`, `iteration`, `date`, `number` or `text`. Date fields fill `date_value` (ISO date) and `value`; number fields fill `number_value` and `value`; iteration details (`iteration_id`, `start_date`, `duration`) go in `detail_json`. Deleted with its card (`ON DELETE CASCADE`). |
 
@@ -227,17 +246,27 @@ Additional Projects v2 history paths (migration 12):
   single-select/iteration fields, or any Status change missing from the
   timeline), at poll-time precision and without an actor.
 
-The issues poll reads the timeline of new or updated elements (capped at 20
-per poll). Older cached elements are filled with:
+The issues poll reads the timeline and GraphQL status history of new or
+updated elements (capped at 20 per poll). It also reads, first, any pending
+element with **Projects movement** captured as a poll diff
+(`list_project_moved_missing_events`) — even on a `304`, because moving a card
+in Projects does not change the issue's `updated_at` — so a column change in
+the report window gets its exact GraphQL history instead of only a poll-time
+diff (or nothing). Older cached elements are filled with:
 
 ```bash
-mool repo backfill-issue-events [PATH | --all-registered] [--limit N]
+mool repo backfill-issue-events [PATH | --all-registered] \
+    [--missing | --all] [--limit N] [--pause SECONDS]
 ```
 
-It is resumable (elements with no sync marker **or** with a `synced` marker
-whose migration-12 `status_fetched_at` is `NULL` are asked, newest first;
-default `--limit 100`) and exits non-zero when any element or repo access check
-fails. Before marking elements `gone` it checks the repo once per run
+`--missing` (the default) asks elements with no sync marker **or** with a
+`synced` marker whose migration-12 `status_fetched_at` is `NULL`, with elements
+that have a Projects diff event first and then newest first. `--all` re-reads
+every cached element (except `gone`), least recently read first, so reruns
+rotate over the whole cache. `--limit` caps elements per run across repos
+(default 100) and `--pause` sleeps between elements to pace the API calls. It
+is resumable and exits non-zero when any element or repo access check fails.
+Before marking elements `gone` it checks the repo once per run
 (`GET /repos/{owner}/{repo}`): a 403/404 leaves everything pending, is reported
 once for that repo and does not make the run fail (exit 0 when nothing else
 failed); any other failed repo check (e.g. 500) is reported as a failed repo
@@ -246,7 +275,18 @@ reason `not_found`: it is not asked again and does not fail the run; 403/429
 are treated as transient (not marked) and stay pending for a later retry. When
 the repo answers again, retryable `gone` rows (`access`, or a legacy row
 without a reason) are reset and read again. `GitStore.get_issue_events` reads
-the history and `list_issues_missing_events` lists the pending ones.
+the history and `list_issues_missing_events` lists the pending ones (Projects
+movement first).
+
+**Scope of the history.** Only elements whose history was read carry
+`status_fetched_at`; the rest keep whatever REST timeline/poll-diff events
+were observed (new/updated elements and moved cards are read by the normal
+poll, the full backlog is filled with the backfill above). `activity.v1`
+documents this per event in `source` and exports a stable cross-source
+`event_key` alongside `event_id`: REST `closed`/`reopened` events keep GitHub's
+numeric REST event id in `event_id` while GraphQL `status_changed` events keep
+the GraphQL node id (`PVTE_…`); `event_key` is `k:<sha1>` over the canonical
+fields so two sources match the same event without changing `event_id`.
 
 ## 4. GitHub tokens per owner (E20 change 4)
 
@@ -385,17 +425,17 @@ no-`innerHTML` guard, masking, empty/unmigrated database, filters and 400).
 
 - `mool snapshot export` / `snapshot.v1` is unchanged: same schema version
   (`1.0`), same fields, same bytes for the same data. The new tables and the
-  migration 10/11/12 columns are not read by it, and no existing column
+  migration 10/11/12/13 columns are not read by it, and no existing column
   changes.
 - `activity.v1` is `1.1`: additive optional fields (`board[].content_repo`,
-  `events[].project_id`/`project`/`source`), cards unique document-wide by
-  `(project_id, item_id)` with all cards of exported boards (not filtered by
-  `content_number`), nullable `content_number` for drafts, and the optional
-  `--reference-sources` filter (`get_activity` accepts the same list). The
-  `1.0` fields keep their names and shapes; `snapshot.v1` stays `1.0` and
-  byte-identical.
-- Migration 12 is additive; a `github.db` at migrations 9-11 still exports
-  (new fields empty/`timeline`) without being migrated.
+  `events[].project_id`/`project`/`source`/`event_key`,
+  `freshness.boards`), cards unique document-wide by `(project_id, item_id)`
+  with all cards of exported boards (not filtered by `content_number`),
+  nullable `content_number` for drafts, and the optional `--reference-sources`
+  filter (`get_activity` accepts the same list). The `1.0` fields keep their
+  names and shapes; `snapshot.v1` stays `1.0` and byte-identical.
+- Migration 12 and 13 are additive; a `github.db` at migrations 9-11 still
+  exports (new fields empty/`timeline`) without being migrated.
 - Dashboard endpoints and MCP tools keep their existing shapes; the new MCP tools, the `/coordination` screen and its `/api/coordination/*` endpoints, the «Coordinación» navigation link on the six existing pages, and the `sessions_measurable`/`sessions_basis` fields on GitHub-only production rows are additive.
 - `mool-ops` is unaffected (it only consumes the snapshot and effort exports).
 - The new tables cascade on `repos` removal (`mool repo remove`), like the

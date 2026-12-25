@@ -48,6 +48,12 @@ class GitHubHarvester:
     MAX_ISSUE_EVENTS_PER_POLL: int = 20
     ISSUE_COMMENTS_PER_PAGE: int = 100
     OWNER_PROJECTS_TTL: float = 60.0
+    # Repo-linked projects are discovered with one GraphQL call per repo;
+    # caching them cuts the per-minute quota cost on installs with many repos
+    # while board cards are still polled every cycle. A failed list is
+    # retried on the next cycle.
+    REPO_PROJECTS_TTL: float = 600.0
+    REPO_PROJECTS_ERROR_TTL: float = 60.0
 
     def __init__(self, git_store: GitStore, github_client: GitHubClient,
                  sse_buffer: collections.deque | None = None):
@@ -78,6 +84,9 @@ class GitHubHarvester:
         self._remote_branches: dict[int, str] = {}
         # Owner-level Projects v2 discovery, cached per poll cycle.
         self._owner_projects_cache: dict[str, tuple[float, list | None]] = {}
+        # Repo-linked Projects v2 discovery, cached per repo (TTL above).
+        self._repo_projects_cache: dict[str, tuple[float, list | None]] = {}
+        self._rate_limit_wait_logged_until: float = 0.0
 
     def start(self) -> None:
         self._running = True
@@ -124,6 +133,16 @@ class GitHubHarvester:
 
     def _loop_projects(self) -> None:
         while self._running:
+            wait = self._graphql_blocked_seconds(None)
+            if wait > 0:
+                now = time.time()
+                if self._rate_limit_wait_logged_until <= now:
+                    _log.warning(
+                        "Projects: GraphQL quota agotada; los tableros se "
+                        "conservan y se reintentan en %.0f s", wait)
+                    self._rate_limit_wait_logged_until = now + wait
+                self._stop_event.wait(min(wait, 3600.0))
+                continue
             try:
                 self._poll_all_repos(self._poll_projects)
             except Exception:
@@ -254,6 +273,14 @@ class GitHubHarvester:
             except Exception:
                 _log.warning("Issue hierarchy %s/%s: error inesperado", owner,
                              repo, exc_info=True)
+            try:
+                # A card can move in Projects without changing the issue's
+                # updated_at; read the exact history of those elements even
+                # when the issues list is unchanged.
+                self._sync_issue_events(repo_id, owner, repo, [], {})
+            except Exception:
+                _log.warning("Issue events %s/%s: error inesperado", owner,
+                             repo, exc_info=True)
             return  # Sin cambios
         if data is None:
             return
@@ -360,8 +387,32 @@ class GitHubHarvester:
     def _sync_issue_events(self, repo_id: int, owner: str, repo: str,
                            items: list[dict],
                            prev_issues: dict[int, str]) -> None:
-        """Read the timeline of new/updated items (bounded per poll)."""
+        """Read the timeline of new/updated items and of moved cards.
+
+        Elements with Projects movement captured as a poll diff whose exact
+        history is still pending come first, so a column change is covered in
+        the report window even when the issue's ``updated_at`` did not change.
+        """
         todo: list[int] = []
+        seen: set[int] = set()
+        getter = getattr(self._store,
+                         "list_project_moved_missing_events", None)
+        # While the GraphQL quota is exhausted the exact status history
+        # cannot be read; keep the moved elements pending for after the reset
+        # instead of retrying them every poll.
+        if callable(getter) and self._graphql_blocked_seconds(owner) <= 0:
+            try:
+                moved = getter(repo_id)
+            except Exception:
+                moved = []
+            for number in moved or []:
+                try:
+                    n = int(number)
+                except (TypeError, ValueError):
+                    continue
+                if n not in seen:
+                    seen.add(n)
+                    todo.append(n)
         for item in items:
             n = item.get("number")
             if n is None:
@@ -369,7 +420,11 @@ class GitHubHarvester:
             upd = _to_local_naive(item.get("updated_at") or "")
             if prev_issues.get(n) == upd:
                 continue
-            todo.append(int(n))
+            number = int(n)
+            if number in seen:
+                continue
+            seen.add(number)
+            todo.append(number)
         if not todo:
             return
         skipped = len(todo) - self.MAX_ISSUE_EVENTS_PER_POLL
@@ -517,9 +572,112 @@ class GitHubHarvester:
         self._owner_projects_cache[key] = (now, projects)
         return projects
 
+    def _get_repo_projects(self, repo_id: int, owner: str,
+                           repo: str) -> list[dict] | None:
+        """Projects v2 linked to a repo, cached per repo with a TTL."""
+        getter = getattr(self._client, "get_repo_projects_v2", None)
+        if not callable(getter):
+            return None
+        key = f"{repo_id}:{owner}/{repo}".lower()
+        now = time.monotonic()
+        cached = self._repo_projects_cache.get(key)
+        if cached is not None:
+            ttl = (self.REPO_PROJECTS_TTL if cached[1] is not None
+                   else self.REPO_PROJECTS_ERROR_TTL)
+            if now - cached[0] < ttl:
+                return cached[1]
+        try:
+            projects = getter(owner, repo)
+        except Exception:
+            _log.warning("Projects %s/%s: error inesperado", owner, repo,
+                         exc_info=True)
+            projects = None
+        if not isinstance(projects, list):
+            projects = None
+        self._repo_projects_cache[key] = (now, projects)
+        return projects
+
+    def _graphql_blocked_seconds(self, owner: str | None) -> float:
+        fn = getattr(self._client, "graphql_blocked_seconds", None)
+        if not callable(fn):
+            return 0.0
+        try:
+            value = fn(owner)
+        except Exception:
+            return 0.0
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return 0.0
+        return max(0.0, float(value))
+
+    def _graphql_last_error(self, owner: str | None) -> str:
+        fn = getattr(self._client, "graphql_last_error", None)
+        if not callable(fn):
+            return ""
+        try:
+            value = fn(owner)
+        except Exception:
+            return ""
+        return value if isinstance(value, str) else ""
+
+    def _record_project_failure(self, repo_id: int, project_id: str,
+                                reason: str) -> None:
+        fn = getattr(self._store, "record_project_read_failure", None)
+        if not callable(fn):
+            return
+        try:
+            fn(repo_id, project_id, reason)
+        except Exception:
+            _log.warning("Projects: no se pudo registrar el fallo de %s",
+                         project_id, exc_info=True)
+
+    def _record_project_success(self, repo_id: int, project_id: str) -> None:
+        fn = getattr(self._store, "record_project_read_success", None)
+        if not callable(fn):
+            return
+        try:
+            fn(repo_id, project_id)
+        except Exception:
+            _log.warning("Projects: no se pudo limpiar el fallo de %s",
+                         project_id, exc_info=True)
+
+    def _mark_stored_projects_failed(self, repo_id: int, reason: str) -> None:
+        """Mark the stored boards whose home is this repo as failed.
+
+        A project linked to several repos is stored under each; only its home
+        repo (lowest linked repo_id) records the skipped-cycle failure so one
+        exhaustion event counts once per board instead of once per copy.
+        """
+        lister = getattr(self._store, "list_projects", None)
+        if not callable(lister):
+            return
+        try:
+            projects = lister(repo_id)
+        except Exception:
+            return
+        home_getter = getattr(self._store, "get_project_home", None)
+        seen: set[str] = set()
+        for project in projects or []:
+            pid = str((project or {}).get("project_id") or "")
+            if not pid or pid in seen:
+                continue
+            if callable(home_getter):
+                try:
+                    home = home_getter(pid)
+                except Exception:
+                    home = None
+                if home is not None and int(home) != repo_id:
+                    continue
+            seen.add(pid)
+            self._record_project_failure(repo_id, pid, reason)
+
     def _poll_projects(self, repo_id: int, owner: str, repo: str) -> None:
         """Fetch Projects v2 linked to the repo and owned by its owner."""
-        repo_projects = self._client.get_repo_projects_v2(owner, repo)
+        if self._graphql_blocked_seconds(owner) > 0:
+            # Quota already exhausted for this token: do not burn requests;
+            # the stored boards were not refreshed this cycle.
+            self._mark_stored_projects_failed(repo_id, "GraphQL rate limit")
+            return
+        repo_projects = self._get_repo_projects(repo_id, owner, repo)
         repo_list_ok = isinstance(repo_projects, list)
         projects: list[dict] = list(repo_projects) if repo_list_ok else []
         linked_ids = {str(p.get("id")) for p in projects
@@ -538,6 +696,23 @@ class GitHubHarvester:
                     continue  # another linked repo is the project's home
                 extra.append(project)
         combined = projects + extra
+        if not repo_list_ok:
+            # Without the repo list we cannot discover linked projects; mark
+            # the stored ones that were not read as failed instead of losing
+            # the failure silently.
+            combined_ids = {str(p.get("id")) for p in combined
+                            if isinstance(p, dict) and p.get("id")}
+            reason = self._graphql_last_error(owner) or (
+                "project list read failed")
+            lister = getattr(self._store, "list_projects", None)
+            try:
+                stored = lister(repo_id) if callable(lister) else []
+            except Exception:
+                stored = []
+            for project in stored or []:
+                pid = str((project or {}).get("project_id") or "")
+                if pid and pid not in combined_ids:
+                    self._record_project_failure(repo_id, pid, reason)
         if not combined:
             if repo_list_ok:
                 removed = self._store.prune_unassigned_project_items(repo_id)
@@ -551,9 +726,19 @@ class GitHubHarvester:
             for project in combined
         ])
         all_projects_ok = True
-        for project in combined:
+        for idx, project in enumerate(combined):
             project_id = project["id"]
             project_title = project.get("title", "")
+            if self._graphql_blocked_seconds(owner) > 0:
+                reason = self._graphql_last_error(owner) or (
+                    "GraphQL rate limit")
+                for rest in combined[idx:]:
+                    rest_id = rest.get("id") if isinstance(rest, dict) else None
+                    if rest_id:
+                        self._record_project_failure(repo_id, str(rest_id),
+                                                     reason)
+                all_projects_ok = False
+                break
 
             # Fetch all items (paginated) with every field value.
             all_items = []
@@ -582,15 +767,19 @@ class GitHubHarvester:
                 # A failed or incomplete read keeps the previous board
                 # instead of pruning it.
                 all_projects_ok = False
+                reason = (self._graphql_last_error(owner)
+                          or "incomplete read")
+                self._record_project_failure(repo_id, project_id, reason)
                 _log.warning("Projects %s/%s: no se pudieron leer las tarjetas "
-                             "de %s; se conserva el tablero", owner, repo,
-                             project_id)
+                             "de %s (%s); se conserva el tablero", owner, repo,
+                             project_id, reason)
                 continue
 
             # prune=True removes cards taken off this board (E19 change 1);
             # timeline history lives in github_issue_events and is untouched.
             self._store.upsert_project_items(
                 repo_id, all_items, prune=True, project_ids=[project_id])
+            self._record_project_success(repo_id, project_id)
 
         if all_projects_ok and repo_list_ok:
             removed = self._store.prune_unassigned_project_items(repo_id)
@@ -970,7 +1159,8 @@ def _merge_status_history(timeline_events: list[dict],
 def fetch_issue_events(store: GitStore, client: GitHubClient, repo_id: int,
                        owner: str, repo: str, numbers: list[int],
                        max_pages: int | None = None, *,
-                       repo_accessible: bool | None = None) -> tuple[int, int]:
+                       repo_accessible: bool | None = None,
+                       pause: float = 0.0) -> tuple[int, int]:
     """Read and store the timeline of ``numbers`` (backfill or poll).
 
     Returns ``(synced_elements, failed_elements)``; events are idempotent
@@ -989,6 +1179,8 @@ def fetch_issue_events(store: GitStore, client: GitHubClient, repo_id: int,
     blocked_status = None
     warned = False
     for idx, number in enumerate(numbers):
+        if pause > 0 and idx > 0:
+            time.sleep(pause)
         try:
             result = client.list_issue_timeline(owner, repo, int(number),
                                                 max_pages=max_pages)

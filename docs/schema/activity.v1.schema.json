@@ -106,6 +106,74 @@
                   "string",
                   "null"
                 ]
+              },
+              "boards": {
+                "type": "object",
+                "description": "Present only when one or more board card reads failed; the previous cards are kept and freshness.complete stays as the period coverage",
+                "required": [
+                  "complete",
+                  "failed",
+                  "failures",
+                  "items"
+                ],
+                "properties": {
+                  "complete": {
+                    "type": "boolean"
+                  },
+                  "failed": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "failures": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "project_id",
+                        "project",
+                        "failures",
+                        "last_error",
+                        "last_failed_at",
+                        "last_read_ok_at",
+                        "note"
+                      ],
+                      "properties": {
+                        "project_id": {
+                          "type": "string"
+                        },
+                        "project": {
+                          "type": "string"
+                        },
+                        "failures": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "last_error": {
+                          "type": "string"
+                        },
+                        "last_failed_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "last_read_ok_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "note": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
               }
             }
           },
@@ -474,6 +542,11 @@
                     "diff"
                   ],
                   "description": "Provenance of the event: REST timeline, GraphQL ProjectV2ItemStatusChangedEvent, or poll diff of option fields"
+                },
+                "event_key": {
+                  "type": "string",
+                  "pattern": "^k:[0-9a-f]{40}$",
+                  "description": "Optional stable cross-source key: k: + SHA-1 of the compact JSON array [event_type, field, old_value, new_value, actor, occurred_at, project_id]"
                 }
               }
             }

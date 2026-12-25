@@ -19,9 +19,11 @@ Contract version: `schema_version` `"1.1"` (`schema: "activity.v1"`,
 or rename the major. `1.1` is additive on top of `1.0`: board cards gain
 `content_repo` and are unique document-wide by `(project_id, item_id)` (all
 cards of the exported boards, no `content_number` filter; `content_number` is
-`null` for a DraftIssue); events gain `project_id`, `project` and `source`;
-and `--reference-sources` filters reference origins. Existing keys, shapes and
-semantics of `elements` and references are unchanged.
+`null` for a DraftIssue); events gain `project_id`, `project`, `source` and
+the optional stable `event_key`; `freshness` gains the optional `boards`
+object when a board read failed; and `--reference-sources` filters reference
+origins. Existing keys, shapes and semantics of `elements` and references are
+unchanged.
 
 ```
 mool activity export --since YYYY-MM-DD --until YYYY-MM-DD \
@@ -109,6 +111,7 @@ unregistered ones.
       ],
       "events": [
         {"item_number": 10, "event_id": "PVTE_12345",
+         "event_key": "k:0123456789abcdef0123456789abcdef01234567",
          "event_type": "status_changed", "field": "Status",
          "old_value": "In progress", "new_value": "In review",
          "actor": "alice", "occurred_at": "2026-11-02T15:00:00Z",
@@ -138,12 +141,27 @@ unregistered ones.
 |---|---|---|
 | `repo` | object | `id` (numeric GitHub id or `null`), `label` (`owner/name`), `kind` (`code` or `board`; a clone-less `remote` code repo is `code`). |
 | `org` | string | Client alias of the owner (`client_owner_aliases` / registry), else the owner, same rule as `snapshot.v1`'s `org`. |
-| `freshness` | object | `complete: true` when the repo's last successful GitHub sync happened after the end of `until`; otherwise `complete: false` plus `last_github_sync_at` (UTC or `null`) and a note. Without `--allow-incomplete` an incomplete repo is refused (exit 3). |
+| `freshness` | object | `complete: true` when the repo's last successful GitHub sync happened after the end of `until`; otherwise `complete: false` plus `last_github_sync_at` (UTC or `null`) and a note. Without `--allow-incomplete` an incomplete repo is refused (exit 3). When a board card read failed, the optional `boards` object (below) reports it without changing `complete`. |
 | `elements` | array | Issues and PRs active in the period, sorted by `number`. |
 | `board` | array | Current Projects v2 cards of the repo's boards (change 1), unique document-wide by `(project_id, item_id)`, sorted by `(project_id, item_id)`. |
 | `references` | array | References whose `source_number` is an element of this export (change 2), sorted by the tuple below. |
 | `events` | array | Status history of the exported elements (change 3), oldest first by `(item_number, occurred_at, event_id)`, with provenance in `source`. |
 | `notes` | array of strings | Automatic notes (e.g. an incomplete period allowed with `--allow-incomplete`). |
+
+### `freshness.boards` (optional, `1.1`)
+
+Present only when one or more Projects v2 board reads failed (for example a
+GraphQL rate limit). The previous cards are kept in `board`, an equal note is
+added to the repo's `notes`, and `freshness.complete` stays as the period
+coverage: a board failure does not mark the whole repo incomplete or force
+`--allow-incomplete`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `complete` | boolean | `false` while any board read is failing. |
+| `failed` | integer | Number of boards with failures (rows with `read_failures > 0`). |
+| `failures` | integer | Sum of the consecutive failure counts across those boards. |
+| `items` | array | One object per failed board, sorted by `project_id`: `project_id`, `project` (title), `failures` (consecutive failed reads), `last_error` (short reason, e.g. a GraphQL `RATE_LIMIT` message or `HTTP 500`), `last_failed_at` (UTC or `null`), `last_read_ok_at` (UTC or `null`), `note` (human-readable summary). |
 
 ### Element selection
 
@@ -215,7 +233,8 @@ origins are exported.
 | Field | Type | Meaning |
 |---|---|---|
 | `item_number` | integer | Element number. |
-| `event_id` | string | GitHub/GraphQL event id, deterministic `h:<sha1>` for a synthetic timeline event or `diff:<sha1>` for a poll diff. |
+| `event_id` | string | Source-specific event id. `closed`/`reopened` from the REST timeline keep GitHub's numeric REST event id (a decimal string); GraphQL status events keep the GraphQL node id (`PVTE_…`); a synthetic event without an id is `h:<sha1>` (timeline) or `g:<sha1>` (GraphQL), and a poll diff is `diff:<sha1>`. The same `closed`/`reopened` event read from REST and from GraphQL therefore has a different `event_id` even when all its content matches; use `event_key` to match across sources. |
+| `event_key` | string (optional, `1.1`) | Stable key across sources: `k:` + SHA-1 hex of the UTF-8 compact JSON array `[event_type, field, old_value, new_value, actor, occurred_at, project_id]` (`json.dumps(..., ensure_ascii=False, separators=(",", ":"))`; missing values are `null`, absent strings are `""`). Two sources that observed the same event (same type, field, values, actor, UTC second and project) compute the same key; `event_id` is unchanged. |
 | `event_type` | string | `closed`, `reopened` or `status_changed`. |
 | `field` | string | Project field name for `status_changed` (usually `Status`, or any option field captured by a poll diff); empty for closed/reopened. |
 | `old_value`, `new_value` | string or `null` | Previous/new value (`open`→`closed`, `closed`→`open`, or the Project option values). |
@@ -263,7 +282,8 @@ arguments over the same
 newline, and there is no generation time. A repo with
 `freshness.complete = false` (`--allow-incomplete`) includes its last sync time
 and is therefore not reproducible by nature, like an incomplete
-`snapshot.v1`.
+`snapshot.v1`; the same applies to `freshness.boards` and its note while a
+board read is failing.
 
 ## Exit codes
 

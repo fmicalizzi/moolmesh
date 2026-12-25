@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from hub.activity import ActivityError, build_activity, dumps
+from hub.activity import ActivityError, build_activity, dumps, event_key
 from hub.cache.git_store import (
     GitStore, _PR_STATS_SCHEMA, _SCHEMA, _to_local_naive,
 )
@@ -202,6 +202,21 @@ class TestDocument:
             "Status", "Todo", "Doing", "carol")
         assert st["occurred_at"] == "2026-11-02T15:00:00Z"
 
+    def test_event_key_is_stable_and_event_id_is_unchanged(self, seeded):
+        r = _build(seeded)["repos"][0]
+        by_ev = {(e["item_number"], e["event_type"]): e for e in r["events"]}
+        closed = by_ev[(1, "closed")]
+        assert closed["event_id"] == "e1"
+        expected = event_key("closed", "", "open", "closed", "alice",
+                             "2026-11-02T12:00:00Z", "")
+        assert closed["event_key"] == expected
+        # Same content with another source-specific id gives the same key.
+        assert event_key("closed", "", "open", "closed", "alice",
+                         "2026-11-02T12:00:00Z", "") == expected
+        assert event_key("closed", "", "open", "closed", "bob",
+                         "2026-11-02T12:00:00Z", "") != expected
+        assert closed["event_key"].startswith("k:")
+
     def test_schema_document_mentions_contract(self):
         root = Path(__file__).resolve().parent.parent
         import json as _json
@@ -270,6 +285,34 @@ class TestRefusals:
         assert r["freshness"]["complete"] is False
         assert r["freshness"]["last_github_sync_at"]
         assert any("does not cover" in n for n in r["notes"])
+
+
+class TestBoardReadFailuresFreshness:
+    def test_failed_board_is_noted_without_marking_repo_incomplete(
+            self, seeded):
+        store = GitStore(db_path=seeded)
+        store.record_project_read_failure(1, "P1", "RATE_LIMIT: quota")
+        store.record_project_read_failure(1, "P1", "RATE_LIMIT: quota")
+        store.close()
+        doc = _build(seeded)
+        r = doc["repos"][0]
+        assert r["freshness"]["complete"] is True
+        boards = r["freshness"]["boards"]
+        assert boards["complete"] is False
+        assert boards["failed"] == 1 and boards["failures"] == 2
+        item = boards["items"][0]
+        assert item["project_id"] == "P1" and item["project"] == "Board"
+        assert item["failures"] == 2
+        assert "RATE_LIMIT" in item["last_error"]
+        assert "2 failed read" in item["note"]
+        assert any("P1" in n and "2 failed read" in n for n in r["notes"])
+        # Export still works without --allow-incomplete.
+        store = GitStore(db_path=seeded)
+        store.record_project_read_success(1, "P1")
+        store.close()
+        r2 = _build(seeded)["repos"][0]
+        assert r2["freshness"] == {"complete": True}
+        assert r2["notes"] == []
 
 
 class TestLegacyDatabase:

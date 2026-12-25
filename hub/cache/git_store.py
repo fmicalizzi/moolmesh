@@ -455,6 +455,40 @@ def _mig_12_coordination_history(conn: sqlite3.Connection) -> int:
     return changed
 
 
+def _mig_13_project_read_errors(conn: sqlite3.Connection) -> int:
+    """Migration 13: board read failure state on ``github_projects``.
+
+    Additive and idempotent: ``read_failures`` (consecutive failed card
+    reads), ``last_read_error`` (short reason), ``last_failure_at`` and
+    ``last_read_ok_at``. Successful reads reset the counter and error; the
+    previous cards are kept on failure. No existing column or row is
+    rewritten.
+    """
+    cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_projects)")}
+    changed = 0
+    if "read_failures" not in cols:
+        conn.execute(
+            "ALTER TABLE github_projects ADD COLUMN read_failures"
+            " INTEGER NOT NULL DEFAULT 0")
+        changed += 1
+    if "last_read_error" not in cols:
+        conn.execute(
+            "ALTER TABLE github_projects ADD COLUMN last_read_error"
+            " TEXT NOT NULL DEFAULT ''")
+        changed += 1
+    if "last_failure_at" not in cols:
+        conn.execute(
+            "ALTER TABLE github_projects ADD COLUMN last_failure_at TEXT")
+        changed += 1
+    if "last_read_ok_at" not in cols:
+        conn.execute(
+            "ALTER TABLE github_projects ADD COLUMN last_read_ok_at TEXT")
+        changed += 1
+    conn.commit()
+    return changed
+
+
 # Register migrations
 _MIGRATIONS = [
     (1, "normalize_timestamps", _mig_1_normalize_timestamps),
@@ -469,6 +503,7 @@ _MIGRATIONS = [
     (10, "coordination_sync", _mig_10_coordination_sync),
     (11, "gone_context", _mig_11_gone_context),
     (12, "coordination_history", _mig_12_coordination_history),
+    (13, "project_read_errors", _mig_13_project_read_errors),
 ]
 
 
@@ -1463,7 +1498,10 @@ class GitStore:
             return max(cur.rowcount, 0)
 
     def upsert_projects(self, repo_id: int, projects: list[dict]) -> None:
-        """Store the Projects v2 linked to a repo (id, owner, number, title)."""
+        """Store the Projects v2 linked to a repo (id, owner, number, title).
+
+        Preserves the read-failure state (migration 13) of existing rows.
+        """
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
             conn = self._get_conn()
@@ -1472,13 +1510,88 @@ class GitStore:
                 if not pid:
                     continue
                 conn.execute(
-                    """INSERT OR REPLACE INTO github_projects
+                    """INSERT INTO github_projects
                        (repo_id, project_id, owner, number, title, synced_at)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(repo_id, project_id) DO UPDATE SET
+                         owner = excluded.owner,
+                         number = excluded.number,
+                         title = excluded.title,
+                         synced_at = excluded.synced_at""",
                     (repo_id, str(pid), project.get("owner", "") or "",
                      project.get("number"), project.get("title", "") or "", now),
                 )
             conn.commit()
+
+    def record_project_read_failure(self, repo_id: int, project_id: str,
+                                    error: str = "") -> None:
+        """Count a failed Projects v2 card read (previous cards are kept).
+
+        A project can be stored under several linked repos; the failure is
+        recorded on every row of that project so whichever repo exports the
+        board reflects it.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                """UPDATE github_projects
+                   SET read_failures = read_failures + 1,
+                       last_read_error = ?,
+                       last_failure_at = ?
+                   WHERE project_id = ?""",
+                (str(error or "")[:300], now, str(project_id)),
+            )
+            conn.commit()
+
+    def record_project_read_success(self, repo_id: int,
+                                    project_id: str) -> None:
+        """Clear a project's failure count after a complete card read."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                """UPDATE github_projects
+                   SET read_failures = 0, last_read_error = '',
+                       last_read_ok_at = ?
+                   WHERE project_id = ?""",
+                (now, str(project_id)),
+            )
+            conn.commit()
+
+    def get_project_read_state(self, repo_id: int,
+                               project_id: str) -> dict | None:
+        """Board read-failure state of one project row (None if unknown)."""
+        with self._lock:
+            row = self._get_conn().execute(
+                """SELECT read_failures, last_read_error, last_failure_at,
+                          last_read_ok_at
+                   FROM github_projects
+                   WHERE repo_id = ? AND project_id = ?""",
+                (repo_id, str(project_id))).fetchone()
+        if row is None:
+            return None
+        return {"failures": int(row[0] or 0), "last_error": row[1] or "",
+                "last_failed_at": row[2], "last_read_ok_at": row[3]}
+
+    def list_failed_projects(self, repo_id: int | None = None) -> list[dict]:
+        """Projects whose last card read failed (consecutive failures > 0)."""
+        sql = """SELECT repo_id, project_id, title, read_failures,
+                        last_read_error, last_failure_at, last_read_ok_at
+                 FROM github_projects WHERE read_failures > 0"""
+        params: list[Any] = []
+        if repo_id is not None:
+            sql += " AND repo_id = ?"
+            params.append(int(repo_id))
+        sql += " ORDER BY repo_id, project_id"
+        with self._lock:
+            rows = self._get_conn().execute(sql, params).fetchall()
+        return [
+            {"repo_id": r[0], "project_id": r[1], "title": r[2] or "",
+             "failures": int(r[3] or 0), "last_error": r[4] or "",
+             "last_failed_at": r[5], "last_read_ok_at": r[6]}
+            for r in rows
+        ]
 
     def find_project_by_owner_number(self, owner: str,
                                      number: int) -> dict | None:
@@ -1797,7 +1910,13 @@ class GitStore:
 
     def list_issues_missing_events(self, repo_id: int,
                                    limit: int | None = None) -> list[int]:
-        """Cached elements whose timeline was never read, newest first."""
+        """Cached elements whose timeline/status history is pending.
+
+        Elements with Projects movement captured as a poll diff come first
+        (newest movement first), then the rest newest first: the report window
+        needs the exact history of a card that moved even when the issue's
+        ``updated_at`` did not change.
+        """
         sql = """SELECT i.number FROM github_issues i
                  LEFT JOIN github_issue_event_sync s
                    ON s.repo_id = i.repo_id AND s.item_number = i.number
@@ -1805,7 +1924,72 @@ class GitStore:
                    AND (s.item_number IS NULL
                         OR (s.status = 'synced'
                             AND s.status_fetched_at IS NULL))
-                 ORDER BY i.number DESC"""
+                 ORDER BY CASE WHEN EXISTS (
+                            SELECT 1 FROM github_issue_events e
+                            WHERE e.repo_id = i.repo_id
+                              AND e.item_number = i.number
+                              AND e.source = 'diff') THEN 0 ELSE 1 END,
+                          i.updated_at DESC, i.number DESC"""
+        params: list[Any] = [repo_id]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        with self._lock:
+            rows = self._get_conn().execute(sql, params).fetchall()
+        return [r[0] for r in rows]
+
+    def list_project_moved_missing_events(
+            self, repo_id: int, limit: int | None = None) -> list[int]:
+        """Elements whose exact history is pending after a Projects movement.
+
+        A poll-diff event newer than the element's last successful GraphQL
+        status read (or an element never status-read) needs its exact history
+        read, even when the issue's ``updated_at`` did not change. Once
+        ``mark_issue_events_synced`` records a newer ``status_fetched_at`` the
+        element leaves this list (a non-Status option-field diff that GraphQL
+        cannot replace stays in the history but is not retried forever).
+        """
+        sql = """SELECT i.number FROM github_issues i
+                 LEFT JOIN github_issue_event_sync s
+                   ON s.repo_id = i.repo_id AND s.item_number = i.number
+                 WHERE i.repo_id = ?
+                   AND (s.item_number IS NULL OR s.status != 'gone')
+                   AND EXISTS (
+                     SELECT 1 FROM github_issue_events e
+                     WHERE e.repo_id = i.repo_id
+                       AND e.item_number = i.number
+                       AND e.source = 'diff'
+                       AND (s.item_number IS NULL
+                            OR s.status_fetched_at IS NULL
+                            OR e.fetched_at > s.status_fetched_at))
+                 ORDER BY (SELECT MAX(e.fetched_at)
+                           FROM github_issue_events e
+                           WHERE e.repo_id = i.repo_id
+                             AND e.item_number = i.number
+                             AND e.source = 'diff') DESC,
+                          i.number DESC"""
+        params: list[Any] = [repo_id]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        with self._lock:
+            rows = self._get_conn().execute(sql, params).fetchall()
+        return [r[0] for r in rows]
+
+    def list_all_issue_numbers(self, repo_id: int,
+                               limit: int | None = None) -> list[int]:
+        """Every cached element, least recently read first (``--all``).
+
+        Elements with no sync marker come first, then the oldest
+        ``fetched_at``; rerunning rotates over the whole cache.
+        """
+        sql = """SELECT i.number FROM github_issues i
+                 LEFT JOIN github_issue_event_sync s
+                   ON s.repo_id = i.repo_id AND s.item_number = i.number
+                 WHERE i.repo_id = ?
+                   AND (s.item_number IS NULL OR s.status != 'gone')
+                 ORDER BY CASE WHEN s.fetched_at IS NULL THEN 0 ELSE 1 END,
+                          s.fetched_at ASC, i.number DESC"""
         params: list[Any] = [repo_id]
         if limit is not None:
             sql += " LIMIT ?"

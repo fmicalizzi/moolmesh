@@ -21,9 +21,11 @@ o renombre la major. `1.1` es aditiva sobre `1.0`: las tarjetas del tablero
 suman `content_repo` y son únicas en todo el documento por `(project_id,
 item_id)` (todas las tarjetas de los tableros exportados, sin filtro por
 `content_number`; `content_number` es `null` en un DraftIssue); los eventos
-suman `project_id`, `project` y `source`; y `--reference-sources` filtra los
-orígenes de las referencias. Las claves, formas y semánticas existentes de
-`elements` y de las referencias no cambian.
+suman `project_id`, `project`, `source` y el opcional estable `event_key`; la
+`freshness` suma el objeto opcional `boards` cuando falló la lectura de un
+tablero; y `--reference-sources` filtra los orígenes de las referencias. Las
+claves, formas y semánticas existentes de `elements` y de las referencias no
+cambian.
 
 ```
 mool activity export --since AAAA-MM-DD --until AAAA-MM-DD \
@@ -111,6 +113,7 @@ responden igual que uno no registrado.
       ],
       "events": [
         {"item_number": 10, "event_id": "PVTE_12345",
+         "event_key": "k:0123456789abcdef0123456789abcdef01234567",
          "event_type": "status_changed", "field": "Status",
          "old_value": "In progress", "new_value": "In review",
          "actor": "alice", "occurred_at": "2026-11-02T15:00:00Z",
@@ -140,12 +143,27 @@ responden igual que uno no registrado.
 |---|---|---|
 | `repo` | object | `id` (id numérico de GitHub o `null`), `label` (`owner/name`), `kind` (`code` o `board`; un repo remoto sin clon es `code`). |
 | `org` | string | Alias de cliente del dueño (`client_owner_aliases` / registro), si no el dueño, misma regla que `org` de `snapshot.v1`. |
-| `freshness` | object | `complete: true` cuando el último sync exitoso de GitHub del repo ocurrió después del fin de `until`; si no `complete: false` más `last_github_sync_at` (UTC o `null`) y una nota. Sin `--allow-incomplete` un repo incompleto se rechaza (exit 3). |
+| `freshness` | object | `complete: true` cuando el último sync exitoso de GitHub del repo ocurrió después del fin de `until`; si no `complete: false` más `last_github_sync_at` (UTC o `null`) y una nota. Sin `--allow-incomplete` un repo incompleto se rechaza (exit 3). Cuando falló la lectura de las tarjetas de un tablero, el objeto opcional `boards` (abajo) lo informa sin cambiar `complete`. |
 | `elements` | array | Issues y PRs activos en el período, ordenados por `number`. |
 | `board` | array | Tarjetas actuales de Projects v2 de los tableros del repo (cambio 1), únicas en todo el documento por `(project_id, item_id)`, ordenadas por `(project_id, item_id)`. |
 | `references` | array | Referencias cuyo `source_number` es un elemento de este export (cambio 2), ordenadas por la tupla de abajo. |
 | `events` | array | Historial de estados de los elementos exportados (cambio 3), primero los más viejos por `(item_number, occurred_at, event_id)`, con procedencia en `source`. |
 | `notes` | array de strings | Notas automáticas (p. ej. un período incompleto permitido con `--allow-incomplete`). |
+
+### `freshness.boards` (opcional, `1.1`)
+
+Presente sólo cuando falló la lectura de uno o más tableros Projects v2 (por
+ejemplo un límite de GraphQL). Las tarjetas anteriores se conservan en
+`board`, se agrega la misma nota a `notes` del repo y `freshness.complete`
+sigue indicando la cobertura del período: un fallo de tablero no marca todo el
+repo como incompleto ni obliga a `--allow-incomplete`.
+
+| Campo | Tipo | Significado |
+|---|---|---|
+| `complete` | boolean | `false` mientras alguna lectura del tablero está fallando. |
+| `failed` | integer | Cantidad de tableros con fallos (filas con `read_failures > 0`). |
+| `failures` | integer | Suma de los fallos consecutivos de esos tableros. |
+| `items` | array | Un objeto por tablero fallido, ordenado por `project_id`: `project_id`, `project` (título), `failures` (lecturas fallidas consecutivas), `last_error` (motivo corto, p. ej. un mensaje `RATE_LIMIT` de GraphQL o `HTTP 500`), `last_failed_at` (UTC o `null`), `last_read_ok_at` (UTC o `null`), `note` (resumen legible). |
 
 ### Selección de elementos
 
@@ -218,7 +236,8 @@ exportan todos los orígenes.
 | Campo | Tipo | Significado |
 |---|---|---|
 | `item_number` | integer | Número del elemento. |
-| `event_id` | string | Id de evento de GitHub/GraphQL, `h:<sha1>` determinístico para un evento sintetizado del timeline o `diff:<sha1>` para un diff de poll. |
+| `event_id` | string | Id de evento propio de la fuente. Los `closed`/`reopened` del timeline REST conservan el id numérico REST de GitHub (string decimal); los eventos de estado de GraphQL conservan el id de nodo GraphQL (`PVTE_…`); un evento sintetizado sin id es `h:<sha1>` (timeline) o `g:<sha1>` (GraphQL), y un diff de poll es `diff:<sha1>`. El mismo `closed`/`reopened` leído por REST y por GraphQL tiene por eso `event_id` distinto aunque todo su contenido coincida; para emparejar entre fuentes usá `event_key`. |
+| `event_key` | string (opcional, `1.1`) | Clave estable entre fuentes: `k:` + SHA-1 hex del array JSON compacto UTF-8 `[event_type, field, old_value, new_value, actor, occurred_at, project_id]` (`json.dumps(..., ensure_ascii=False, separators=(",", ":"))`; los ausentes van como `null`, los strings vacíos como `""`). Dos fuentes que observaron el mismo evento (mismo tipo, campo, valores, actor, segundo UTC y proyecto) calculan la misma clave; `event_id` no cambia. |
 | `event_type` | string | `closed`, `reopened` o `status_changed`. |
 | `field` | string | Nombre del campo de Project para `status_changed` (normalmente `Status`, o cualquier campo de opción capturado por un diff de poll); vacío para closed/reopened. |
 | `old_value`, `new_value` | string o `null` | Valor anterior/nuevo (`open`→`closed`, `closed`→`open`, o los valores de opción del tablero). |
@@ -266,7 +285,8 @@ fijo, `json.dumps(..., sort_keys=True, indent=2, ensure_ascii=False)` más un
 salto de línea final, y no hay hora de generación. Un repo con
 `freshness.complete = false` (`--allow-incomplete`) incluye su último sync y
 por eso no es reproducible por naturaleza, igual que un `snapshot.v1`
-incompleto.
+incompleto; lo mismo aplica a `freshness.boards` y su nota mientras falla la
+lectura de un tablero.
 
 ## Códigos de salida
 

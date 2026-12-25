@@ -2270,9 +2270,21 @@ def main() -> None:
     repo_ev.add_argument("--all-registered", dest="all_registered",
                          action="store_true",
                          help="Every registered GitHub-enabled repo")
+    mode_ev = repo_ev.add_mutually_exclusive_group()
+    mode_ev.add_argument("--missing", dest="missing_only",
+                         action="store_true",
+                         help="Only elements whose timeline/status history is "
+                              "still pending, Projects movement first "
+                              "(default)")
+    mode_ev.add_argument("--all", dest="all_items", action="store_true",
+                         help="Every cached element, least recently read first "
+                              "(a rolling full re-read; resumable over runs)")
     repo_ev.add_argument("--limit", type=int, default=100, metavar="N",
                          help="Max elements to read in this run, across repos "
                               "(default: 100; rerun to continue)")
+    repo_ev.add_argument("--pause", type=float, default=0.0, metavar="SECONDS",
+                         help="Pause between elements to pace the API calls "
+                              "(seconds; default: 0)")
 
     # snapshot (versioned export, #82)
     snap_parser = subparsers.add_parser(
@@ -3729,6 +3741,11 @@ def cmd_repo_backfill_issue_events(args: argparse.Namespace) -> None:
     if args.limit < 1:
         print(red("--limit must be >= 1"))
         sys.exit(2)
+    pause = float(getattr(args, "pause", 0.0) or 0.0)
+    if pause < 0:
+        print(red("--pause must be >= 0"))
+        sys.exit(2)
+    all_mode = bool(getattr(args, "all_items", False))
     client = _github_client_for(config, False)
     if client is None:
         sys.exit(1)
@@ -3746,7 +3763,8 @@ def cmd_repo_backfill_issue_events(args: argparse.Namespace) -> None:
             continue
         access = None
         retryable = store.list_issue_events_gone(repo_id, retryable_only=True)
-        missing = store.list_issues_missing_events(repo_id)
+        missing = (store.list_all_issue_numbers(repo_id) if all_mode
+                   else store.list_issues_missing_events(repo_id))
         if missing or retryable:
             access = repo_access_status(client, r.owner, r.repo)
             if access in (403, 404):
@@ -3770,20 +3788,23 @@ def cmd_repo_backfill_issue_events(args: argparse.Namespace) -> None:
                 continue
             if retryable and (access is None or access in (200, 304)):
                 store.reset_issue_events_gone(repo_id)
-                missing = store.list_issues_missing_events(repo_id)
+                missing = (store.list_all_issue_numbers(repo_id) if all_mode
+                           else store.list_issues_missing_events(repo_id))
         todo = missing[:budget]
         synced = failed = 0
         if todo:
             synced, failed = fetch_issue_events(
                 store, client, repo_id, r.owner, r.repo, todo,
                 max_pages=None,
-                repo_accessible=True if access in (200, 304) else None)
+                repo_accessible=True if access in (200, 304) else None,
+                pause=pause)
         budget -= len(todo)
         total_synced += synced
         left = len(store.list_issues_missing_events(repo_id))
-        remaining += left
+        if not all_mode:
+            remaining += left
         line = f"  {name}  {green(f'{synced} elements')}"
-        if left:
+        if left and not all_mode:
             line += dim(f" ({left} pendientes)")
         if failed:
             failed_repos.append(f"{name}: {failed} element(s) failed")
@@ -3793,7 +3814,11 @@ def cmd_repo_backfill_issue_events(args: argparse.Namespace) -> None:
             break
     store.close()
     print(green(f"\nIssue timeline: {total_synced} elements stored."))
-    if remaining or budget <= 0:
+    if all_mode:
+        if budget <= 0:
+            print(dim("  Rerun to continue — --all rotates from the least "
+                      "recently read elements."))
+    elif remaining or budget <= 0:
         print(dim("  Rerun to continue — only elements without a timeline "
                   "sync are fetched."))
     if failed_repos:

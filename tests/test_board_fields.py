@@ -369,6 +369,6 @@ class TestMigration9:
                 "github_issue_event_sync",
                 "github_issue_hierarchy_sync"} <= tables
         assert "project_id" in cols
-        assert versions == list(range(1, 13))
+        assert versions == list(range(1, 14))
         assert after_issues == before_issues
         assert after_items == before_items

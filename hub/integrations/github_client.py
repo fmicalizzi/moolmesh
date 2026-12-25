@@ -87,6 +87,10 @@ class GitHubClient:
         self._item_owners: dict[str, str] = {}
         self._rate_remaining: int = 5000
         self._rate_reset: float = 0
+        # GraphQL quota per token: remaining/reset from the response headers,
+        # the timestamp until which the quota is exhausted, and a short
+        # description of the last error (never the token or its value).
+        self._graphql_limits: dict[str, dict[str, Any]] = {}
 
     def token_for_owner(self, owner: str | None = None) -> str:
         """The token used for ``owner`` (falls back to the global token)."""
@@ -212,6 +216,108 @@ class GitHubClient:
 
         return status, None, None
 
+    @staticmethod
+    def _header(headers: dict | None, name: str) -> str | None:
+        target = name.lower()
+        for key, value in (headers or {}).items():
+            if str(key).lower() == target:
+                return None if value is None else str(value)
+        return None
+
+    def _gql_state(self, token: str) -> dict[str, Any]:
+        state = self._graphql_limits.get(token)
+        if state is None:
+            state = {"remaining": None, "reset": 0.0,
+                     "limited_until": 0.0, "last_error": ""}
+            self._graphql_limits[token] = state
+        return state
+
+    def _update_gql_headers(self, state: dict[str, Any],
+                            headers: dict | None) -> None:
+        if not headers:
+            return
+        remaining = self._header(headers, "X-RateLimit-Remaining")
+        if remaining is not None:
+            try:
+                state["remaining"] = int(remaining)
+            except (TypeError, ValueError):
+                pass
+        reset = self._header(headers, "X-RateLimit-Reset")
+        if reset is not None:
+            try:
+                state["reset"] = float(reset)
+            except (TypeError, ValueError):
+                pass
+        now = time.time()
+        if state.get("remaining") == 0 and state.get("reset", 0.0) > now:
+            state["limited_until"] = max(state.get("limited_until", 0.0),
+                                         float(state["reset"]))
+
+    @staticmethod
+    def _graphql_error_text(errors: list) -> str:
+        parts: list[str] = []
+        for err in errors or []:
+            if not isinstance(err, dict):
+                continue
+            msg = str(err.get("message") or "").strip()
+            kind = str(err.get("type") or err.get("code") or "").strip()
+            if kind and msg:
+                parts.append(f"{kind}: {msg}")
+            elif msg or kind:
+                parts.append(msg or kind)
+        text = "; ".join(parts)
+        return text[:300]
+
+    @staticmethod
+    def _is_rate_limit_error(errors: list) -> bool:
+        for err in errors or []:
+            if not isinstance(err, dict):
+                continue
+            kind = str(err.get("type") or "").upper()
+            code = str(err.get("code") or "").lower()
+            msg = str(err.get("message") or "").lower()
+            if (kind == "RATE_LIMIT" or code == "graphql_rate_limit"
+                    or "rate limit" in msg
+                    or "api rate limit exceeded" in msg):
+                return True
+        return False
+
+    def graphql_blocked_seconds(self, owner: str | None = None) -> float:
+        """Seconds left before the GraphQL quota window resets (0 if usable).
+
+        With ``owner`` it looks at that owner's token; without it, at every
+        token this client can use. Exhaustion is remembered from the response
+        headers and from GraphQL ``RATE_LIMIT`` errors, so a caller can wait
+        instead of retrying every poll.
+        """
+        if owner is not None:
+            tokens = [self.token_for_owner(owner)]
+        else:
+            tokens = [self._token, *self._owner_tokens.values()]
+        now = time.time()
+        wait = 0.0
+        for token in tokens:
+            state = self._graphql_limits.get(token)
+            if not state:
+                continue
+            until = float(state.get("limited_until") or 0.0)
+            if state.get("remaining") == 0:
+                until = max(until, float(state.get("reset") or 0.0))
+            wait = max(wait, until - now)
+        return max(0.0, wait)
+
+    def graphql_remaining(self, owner: str | None = None) -> int | None:
+        """Last GraphQL ``remaining`` seen for the owner's token (or None)."""
+        token = self.token_for_owner(owner) if owner else self._token
+        state = self._graphql_limits.get(token)
+        return state.get("remaining") if state else None
+
+    def graphql_last_error(self, owner: str | None = None) -> str:
+        """Short description of the last GraphQL failure, empty on success."""
+        token = self.token_for_owner(owner) if owner else self._token
+        state = self._graphql_limits.get(token)
+        return str(state.get("last_error") or "") if state else ""
+
     def graphql(self, query: str, variables: dict | None = None,
                 allow_partial: bool = False,
                 owner: str | None = None) -> dict | None:
@@ -222,6 +328,11 @@ class GitHubClient:
         field NOT_FOUND) returns the data; the failed fields come back null.
         The token is chosen from ``owner``, or the ``owner``/``login`` query
         variable when present (per-owner tokens, E20 change 4).
+
+        A ``RATE_LIMIT`` error (or a ``remaining: 0`` header) is remembered
+        per token until the quota resets (``graphql_blocked_seconds``), and
+        the error reason is kept in ``graphql_last_error`` without including
+        the token.
         """
         payload = {"query": query}
         if variables:
@@ -233,22 +344,56 @@ class GitHubClient:
         if owner is None and isinstance(variables, dict):
             owner = variables.get("owner") or variables.get("login")
         token = self.token_for_owner(owner) if owner else self._token
-        status, _, resp_body = self._request(
+        state = self._gql_state(token)
+        now = time.time()
+        if (float(state.get("limited_until") or 0.0) > now
+                or (state.get("remaining") == 0
+                    and float(state.get("reset") or 0.0) > now)):
+            if not state.get("last_error"):
+                state["last_error"] = "GraphQL rate limit (waiting for reset)"
+            return None
+        status, resp_headers, resp_body = self._request(
             "POST", self.GRAPHQL_URL, body=body, headers=headers, token=token
         )
+        self._update_gql_headers(state, resp_headers)
 
-        if status == 200 and resp_body:
-            try:
-                result = json.loads(resp_body)
-            except json.JSONDecodeError as e:
-                _log.debug("GitHub GraphQL JSON inválido: %s", e)
+        if status != 200 or not resp_body:
+            state["last_error"] = (f"HTTP {status}" if status
+                                   else "network error")
+            return None
+        try:
+            result = json.loads(resp_body)
+        except json.JSONDecodeError as e:
+            state["last_error"] = "invalid JSON"
+            _log.debug("GitHub GraphQL JSON inválido: %s", e)
+            return None
+        errors = result.get("errors") if isinstance(result, dict) else None
+        if errors:
+            state["last_error"] = self._graphql_error_text(errors) or (
+                "GraphQL error")
+            if self._is_rate_limit_error(errors):
+                now = time.time()
+                until = float(state.get("reset") or 0.0)
+                if until <= now:
+                    until = now + 60.0
+                if float(state.get("limited_until") or 0.0) <= now:
+                    _log.warning("GitHub GraphQL rate limit agotado "
+                                 "(reset %s): %s",
+                                 time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                               time.gmtime(until)),
+                                 state["last_error"])
+                state["limited_until"] = max(
+                    float(state.get("limited_until") or 0.0), until)
+                state["remaining"] = 0
                 return None
-            if "errors" in result:
-                if allow_partial and isinstance(result.get("data"), dict):
-                    return result["data"]
-                return None  # GraphQL error
-            return result.get("data")
-        return None
+            if allow_partial and isinstance(result.get("data"), dict):
+                state["last_error"] = ""
+                return result["data"]
+            _log.debug("GitHub GraphQL error: %s", state["last_error"])
+            return None
+        state["last_error"] = ""
+        data = result.get("data") if isinstance(result, dict) else None
+        return data
 
     # --- High-level REST ---
 

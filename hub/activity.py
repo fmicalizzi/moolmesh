@@ -19,6 +19,7 @@ migration. ``snapshot.v1`` is untouched. Contract:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -113,6 +114,27 @@ def _org_of(owner: str, config: Any) -> str:
     return norm.get(owner.lower(), owner)
 
 
+def event_key(event_type: Any, field: Any, old_value: Any, new_value: Any,
+              actor: Any, occurred_at: Any, project_id: Any) -> str:
+    """Stable id across sources: ``k:<sha1>`` of the canonical event fields.
+
+    The same event read from GitHub's REST timeline (numeric ``event_id``)
+    and from GraphQL (node id) produces the same key, so two sources can
+    match/dedupe without depending on the source-specific ``event_id``.
+    """
+    payload = [
+        str(event_type or ""),
+        str(field or ""),
+        None if old_value is None else str(old_value),
+        None if new_value is None else str(new_value),
+        None if actor is None else str(actor),
+        str(occurred_at or ""),
+        str(project_id or ""),
+    ]
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return "k:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
 def _json_list(raw: Any) -> list[str]:
     if not raw:
         return []
@@ -176,14 +198,62 @@ def _load_repo(conn: sqlite3.Connection, row: sqlite3.Row,
                 ORDER BY item_number, occurred_at, event_id""",
             (repo_id,)).fetchall()
     project_titles: dict[str, str] = {}
+    failed_boards: list[dict[str, Any]] = []
     if "github_projects" in tables:
         try:
+            pcols = {r[1] for r in conn.execute(
+                "PRAGMA table_info(github_projects)")}
             for pr in conn.execute(
                     """SELECT project_id, title FROM github_projects
                        ORDER BY repo_id, project_id"""):
                 project_titles.setdefault(str(pr[0]), pr[1] or "")
+            if "read_failures" in pcols:
+                fail_cols = {
+                    "last_read_error": (
+                        "last_read_error" if "last_read_error" in pcols
+                        else "''"),
+                    "last_failure_at": (
+                        "last_failure_at" if "last_failure_at" in pcols
+                        else "NULL"),
+                    "last_read_ok_at": (
+                        "last_read_ok_at" if "last_read_ok_at" in pcols
+                        else "NULL"),
+                }
+                for fp in conn.execute(
+                        f"""SELECT project_id, title, read_failures,
+                                   {fail_cols['last_read_error']},
+                                   {fail_cols['last_failure_at']},
+                                   {fail_cols['last_read_ok_at']}
+                            FROM github_projects
+                            WHERE repo_id = ? AND read_failures > 0
+                            ORDER BY project_id""", (repo_id,)):
+                    failed_boards.append({
+                        "project_id": str(fp[0]),
+                        "project": fp[1] or "",
+                        "failures": int(fp[2] or 0),
+                        "last_error": fp[3] or "",
+                        "last_failed_at": _utc_z(fp[4]) if fp[4] else None,
+                        "last_read_ok_at": _utc_z(fp[5]) if fp[5] else None,
+                    })
         except sqlite3.Error:
             project_titles = {}
+            failed_boards = []
+
+    if failed_boards:
+        items = []
+        for fb in failed_boards:
+            note = (f"board {fb['project'] or fb['project_id']} "
+                    f"({fb['project_id']}): {fb['failures']} failed read(s)"
+                    f" (last: {fb['last_error'] or 'unknown'} at "
+                    f"{fb['last_failed_at'] or 'unknown'}); previous cards kept")
+            items.append({**fb, "note": note})
+            notes.append(note)
+        freshness["boards"] = {
+            "complete": False,
+            "failed": len(items),
+            "failures": sum(i["failures"] for i in items),
+            "items": items,
+        }
 
     def in_period(ts: Any) -> bool:
         day = localtime.local_day(ts, zone) if ts else None
@@ -355,15 +425,19 @@ def _load_repo(conn: sqlite3.Connection, row: sqlite3.Row,
         if int(ev["item_number"]) not in wanted_events:
             continue
         project_id = ev["project_id"] or ""
+        occurred_at = _utc_z(ev["occurred_at"])
         events.append({
             "item_number": int(ev["item_number"]),
             "event_id": ev["event_id"],
+            "event_key": event_key(
+                ev["event_type"], ev["field"] or "", ev["old_value"],
+                ev["new_value"], ev["actor"], occurred_at, project_id),
             "event_type": ev["event_type"],
             "field": ev["field"] or "",
             "old_value": ev["old_value"],
             "new_value": ev["new_value"],
             "actor": ev["actor"],
-            "occurred_at": _utc_z(ev["occurred_at"]),
+            "occurred_at": occurred_at,
             "project_id": project_id,
             "project": project_titles.get(project_id, "") if project_id else "",
             "source": ev["source"] or "timeline",

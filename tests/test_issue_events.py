@@ -149,6 +149,59 @@ class TestStoreEvents:
         assert conn.execute(
             "SELECT COUNT(*) FROM github_issue_event_sync").fetchone()[0] == 0
 
+    def test_missing_events_prioritize_projects_movement(self, store):
+        store.upsert_issues(1, [
+            {"number": n, "title": f"Issue {n}", "state": "open",
+             "created_at": "2026-10-01T00:00:00Z",
+             "updated_at": "2026-10-01T00:00:00Z"} for n in (5, 7, 9)])
+        store.upsert_issue_events(1, 5, [{
+            "event_id": "diff:x", "event_type": "status_changed",
+            "field": "Status", "old_value": "Todo", "new_value": "Doing",
+            "actor": None, "occurred_at": "2026-10-02T00:00:00Z",
+            "project_id": "P1", "source": "diff"}])
+        assert store.list_issues_missing_events(1) == [5, 9, 7]
+        assert store.list_project_moved_missing_events(1) == [5]
+        # Once its exact history is read it is no longer pending.
+        store.mark_issue_events_synced(1, 5, 1)
+        assert store.list_project_moved_missing_events(1) == []
+        assert store.list_issues_missing_events(1) == [9, 7]
+
+    def test_new_project_movement_after_status_read_is_picked_again(
+            self, store):
+        store.upsert_issues(1, [{
+            "number": 12, "title": "Issue 12", "state": "open",
+            "created_at": "2026-10-01T00:00:00Z",
+            "updated_at": "2026-10-01T00:00:00Z"}])
+        store.mark_issue_events_synced(1, 12, 0)
+        store.upsert_issue_events(1, 12, [{
+            "event_id": "diff:new", "event_type": "status_changed",
+            "field": "Status", "old_value": "Todo", "new_value": "Doing",
+            "actor": None, "occurred_at": "2026-10-02T00:00:00Z",
+            "project_id": "P1", "source": "diff"}])
+        conn = store._get_conn()
+        conn.execute("UPDATE github_issue_events SET fetched_at ="
+                     " '2099-01-01T00:00:00+00:00'")
+        conn.commit()
+        assert store.list_project_moved_missing_events(1) == [12]
+        # After the exact history is read later, the movement is not retried.
+        store.mark_issue_events_synced(1, 12, 1)
+        conn.execute("UPDATE github_issue_event_sync SET status_fetched_at ="
+                     " '2099-01-02T00:00:00+00:00' WHERE repo_id = 1"
+                     " AND item_number = 12")
+        conn.commit()
+        assert store.list_project_moved_missing_events(1) == []
+
+    def test_all_issue_numbers_rotates_and_skips_gone(self, store):
+        store.upsert_issues(1, [
+            {"number": n, "title": f"Issue {n}", "state": "open",
+             "created_at": "2026-10-01T00:00:00Z",
+             "updated_at": "2026-10-01T00:00:00Z"} for n in (5, 7, 9)])
+        store.mark_issue_events_synced(1, 9, 0)
+        assert store.list_all_issue_numbers(1) == [7, 5, 9]
+        assert store.list_all_issue_numbers(1, limit=2) == [7, 5]
+        store.mark_issue_events_gone(1, 7, reason="not_found")
+        assert store.list_all_issue_numbers(1) == [5, 9]
+
 
 class _TimelineClient:
     def __init__(self, timelines):
@@ -193,6 +246,17 @@ class TestFetchHelper:
                                             "widget", [5])
         assert (synced, failed) == (0, 1)
         assert store.list_issues_missing_events(1) == [5]
+
+    def test_pause_between_elements(self, store):
+        store.upsert_issues(1, [
+            {"number": n, "title": f"Issue {n}", "state": "open",
+             "created_at": "2026-10-01T00:00:00Z",
+             "updated_at": "2026-10-01T00:00:00Z"} for n in (5, 6)])
+        client = _TimelineClient({5: (200, []), 6: (200, [])})
+        with patch("hub.harvesters.github_harvester.time.sleep") as sleep:
+            assert fetch_issue_events(store, client, 1, "acme", "widget",
+                                      [5, 6], pause=0.25) == (2, 0)
+        sleep.assert_called_once_with(0.25)
 
 
 class _PollClient:
@@ -242,6 +306,28 @@ class TestHarvesterTimeline:
         assert [r["event_type"] for r in store.get_issue_events(1, 12)] == [
             "closed", "reopened"]
 
+    def test_reads_project_moved_pending_item_on_304(self, store):
+        store.upsert_issues(1, [{
+            "number": 12, "title": "Issue 12", "state": "open",
+            "created_at": "2026-10-01T00:00:00Z",
+            "updated_at": "2026-10-01T00:00:00Z"}])
+        store.upsert_issue_events(1, 12, [{
+            "event_id": "diff:moved", "event_type": "status_changed",
+            "field": "Status", "old_value": "Todo", "new_value": "Doing",
+            "actor": None, "occurred_at": "2026-10-20T12:00:00Z",
+            "project_id": "P1", "source": "diff"}])
+
+        class _NotModifiedClient(_PollClient):
+            def list_issues(self, owner, repo, state="all", etag=None):
+                return 304, None, etag
+
+        client = _NotModifiedClient([])
+        h = GitHubHarvester(store, client)
+        h._poll_issues_prs(1, "acme", "widget")
+        assert client.timeline_calls == [12]
+        assert store.get_issue_event_sync(1, 12)["status_fetched_at"]
+        assert store.list_project_moved_missing_events(1) == []
+
 
 class TestBackfillCommand:
     def _seed(self, store, numbers):
@@ -255,7 +341,9 @@ class TestBackfillCommand:
         cfg = type("C", (), {"repos": [_repo_cfg()], "reference_patterns": []})()
         args = argparse.Namespace(path="/Users/u/work/acme/widget",
                                   all_registered=kw.get("all_registered", True),
-                                  limit=kw.get("limit", 100))
+                                  limit=kw.get("limit", 100),
+                                  pause=kw.get("pause", 0.0),
+                                  all_items=kw.get("all_items", False))
         with patch("hub.config.load_config", return_value=cfg), \
                 patch.object(cli, "_github_client_for", return_value=client), \
                 patch.object(GitStore, "DEFAULT_DB_PATH", store.db_path):
@@ -282,7 +370,26 @@ class TestBackfillCommand:
             cli.main()
         out = capsys.readouterr().out
         assert "--limit" in out and "--all-registered" in out
+        assert "--missing" in out and "--all" in out and "--pause" in out
         assert "Idempotent" in out
+
+    def test_all_re_reads_every_element_and_pause(self, store, capsys):
+        self._seed(store, range(1, 5))
+        client = _TimelineClient({
+            n: (200, [{"id": n, "event": "closed",
+                       "actor": {"login": "ownerhandle"},
+                       "created_at": "2026-10-02T00:00:00Z"}])
+            for n in range(1, 5)})
+        # Pre-mark 1..3 as synced: --missing would skip them, --all reads all.
+        for n in (1, 2, 3):
+            store.mark_issue_events_synced(1, n, 1)
+        self._run(store, client, all_items=True, limit=10, pause=0.01)
+        assert sorted(client.calls) == [1, 2, 3, 4]
+        # A second --all run rotates over cached elements again.
+        client.calls.clear()
+        self._run(store, client, all_items=True, limit=2)
+        assert len(client.calls) == 2
+        assert store.list_issues_missing_events(1) == []
 
     def test_failure_exits_nonzero_and_keeps_missing(self, store, capsys):
         self._seed(store, [1, 2])

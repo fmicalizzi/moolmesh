@@ -630,7 +630,7 @@ class TestActivityContentRepoAndDedupe:
         assert {"content_repo"} <= item_cols
         assert {"project_id", "source"} <= event_cols
         assert "status_fetched_at" in sync_cols
-        assert versions == list(range(1, 13))
+        assert versions == list(range(1, 14))
         assert row == ("item-5", "P1", "")
         assert event == ("e1", "", "timeline")
 
