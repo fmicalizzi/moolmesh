@@ -14,6 +14,7 @@ _IS_WINDOWS = sys.platform.startswith("win")
 
 CONFIG_DIR = Path.home() / ".moolmesh"
 PID_FILE = CONFIG_DIR / "moolmesh.pid"
+ENDPOINT_FILE = CONFIG_DIR / "daemon.endpoint.json"
 # Names the PID a stop was requested for (#111): a live PID that does not
 # answer /health is shutting down when this names it, starting otherwise.
 STOPPING_FILE = CONFIG_DIR / "moolmesh.stopping"
@@ -101,6 +102,7 @@ def _clear_pidfile(pid: int) -> None:
         return
     if current == pid:
         PID_FILE.unlink(missing_ok=True)
+        clear_endpoint(pid)
     clear_stop_requested(pid)
 
 
@@ -165,6 +167,52 @@ def write_pid(pid: int) -> None:
     os.replace(tmp, PID_FILE)
     # A reused PID must not inherit a marker left by a daemon killed hard.
     clear_stop_requested(pid)
+
+
+def write_endpoint(pid: int, host: str, port: int) -> None:
+    """Record the daemon's real host/port next to the pidfile, atomically."""
+    import json
+    ENDPOINT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"pid": int(pid), "host": host or "localhost", "port": int(port)}
+    tmp = ENDPOINT_FILE.with_name(f"{ENDPOINT_FILE.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(tmp, ENDPOINT_FILE)
+
+
+def read_endpoint(pid: int | None = None) -> dict | None:
+    """The recorded endpoint for ``pid`` (None when absent, invalid or another pid)."""
+    import json
+    try:
+        data = json.loads(ENDPOINT_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        recorded_pid = int(data.get("pid"))
+        port = int(data.get("port"))
+    except (TypeError, ValueError):
+        return None
+    if pid is not None and recorded_pid != pid:
+        return None
+    host = data.get("host")
+    return {"pid": recorded_pid, "host": host if isinstance(host, str) and host else "localhost",
+            "port": port}
+
+
+def clear_endpoint(pid: int) -> None:
+    """Remove the endpoint file only when it names ``pid``."""
+    import json
+    try:
+        data = json.loads(ENDPOINT_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    try:
+        recorded_pid = int(data.get("pid"))
+    except (TypeError, ValueError, AttributeError):
+        return
+    if recorded_pid == pid:
+        ENDPOINT_FILE.unlink(missing_ok=True)
 
 
 def _is_supervised() -> bool:
@@ -609,6 +657,7 @@ def _daemonize_windows(host: str, port: int, project_filter: str | None, provide
         env=env,
     )
     write_pid(proc.pid)
+    write_endpoint(proc.pid, host, port)
     return proc.pid
 
 
@@ -648,6 +697,7 @@ def _daemonize_unix(
 
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     write_pid(os.getpid())
+    write_endpoint(os.getpid(), host, port)
     try:
         os.write(write_fd, f"{os.getpid()}\n".encode("ascii"))
     finally:
@@ -699,6 +749,7 @@ def _run_foreground(
         if sys.stderr is None:
             sys.stderr = log_fh
     write_pid(os.getpid())
+    write_endpoint(os.getpid(), host, port)
     _run_server(host, port, project_filter, providers, fixed_port=fixed_port)
     return os.getpid()
 

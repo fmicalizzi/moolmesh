@@ -202,6 +202,48 @@ def local_day(value: Any, tz: Any = CONFIGURED) -> str | None:
     return local.date().isoformat()
 
 
+def hours_cutoff(hours: float, now: datetime | None = None) -> datetime:
+    """Aware UTC instant ``hours`` before ``now`` — a real elapsed-time window."""
+    base = now if now is not None else datetime.now(timezone.utc)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    return base.astimezone(timezone.utc) - timedelta(hours=float(hours))
+
+
+def parse_stored_instant(value: Any) -> datetime | None:
+    """Stored DB timestamp → aware UTC instant (``None`` if unreadable).
+
+    Accepts ``Z``, an explicit offset, the naive space form (events.db and
+    sessions store UTC, so a naive value is UTC here), epochs and ms epochs.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return _from_epoch(float(value))
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return _from_epoch(float(text))
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def within_hours(value: Any, hours: float, now: datetime | None = None) -> bool:
+    """True when ``value`` is at or after ``hours_cutoff(hours, now)``."""
+    dt = parse_stored_instant(value)
+    if dt is None:
+        return False
+    return dt >= hours_cutoff(hours, now)
+
+
 def today(tz: Any = CONFIGURED, now: datetime | None = None) -> str:
     """Today's local day in ``tz``."""
     return local_day(now or datetime.now(timezone.utc), tz) or ""

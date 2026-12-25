@@ -685,18 +685,23 @@ def _print_daemon_status() -> int:
     code = 0
     # Query the running daemon for live stats + watcher health (#65)
     try:
-        port = _status_port()
-        with urlopen(f"http://localhost:{port}/health", timeout=2) as resp:
+        host, port = _daemon_endpoint(info["pid"])
+        with urlopen(f"http://{host}:{port}/health", timeout=2) as resp:
             health = json.loads(resp.read())
         print(f"  Port:   {port}")
-        print(f"  Events: {health.get('events_count', 0):,}")
-        status = health.get("status", "healthy")
-        if status == "degraded":
-            print(f"  Status: {red('degraded')} (a watcher is dead or stalled)")
-            code = 1
+        health_pid = health.get("pid")
+        if health_pid is not None and health_pid != info["pid"]:
+            print(yellow(f"  Health: port {port} answers for PID {health_pid}, "
+                         f"not pidfile PID {info['pid']}"))
         else:
-            print(f"  Status: {green('healthy')}")
-        _print_watcher_status(health.get("watchers") or {})
+            print(f"  Events: {health.get('events_count', 0):,}")
+            status = health.get("status", "healthy")
+            if status == "degraded":
+                print(f"  Status: {red('degraded')} (a watcher is dead or stalled)")
+                code = 1
+            else:
+                print(f"  Status: {green('healthy')}")
+            _print_watcher_status(health.get("watchers") or {})
     except Exception:
         pass
 
@@ -723,14 +728,27 @@ def _print_daemon_status() -> int:
     return code
 
 
-def _status_port() -> int:
-    """The port to probe: the autostart's registered one, else 5200 (#76)."""
-    from hub import autostart
+def _status_port(pid: int | None = None) -> int:
+    """The port to probe: the daemon's endpoint file, else autostart, else 5200."""
+    from hub import autostart, daemon
+    if pid is not None:
+        endpoint = daemon.read_endpoint(pid)
+        if endpoint is not None:
+            return int(endpoint["port"])
     try:
         state = autostart.managed_state()
     except OSError:
         state = None
     return (state.port if state is not None else None) or 5200
+
+
+def _daemon_endpoint(pid: int) -> tuple[str, int]:
+    """(probe host, port) of the running daemon: endpoint file, else fallback."""
+    from hub import daemon
+    endpoint = daemon.read_endpoint(pid)
+    if endpoint is not None:
+        return daemon._probe_host(endpoint["host"]), int(endpoint["port"])
+    return "localhost", _status_port()
 
 
 def _autostart_summary() -> dict | None:
@@ -828,16 +846,21 @@ def _print_daemon_status_json() -> int:
 
     code = 0
     try:
-        port = _status_port()
-        with urlopen(f"http://localhost:{port}/health", timeout=2) as resp:
+        host, port = _daemon_endpoint(info["pid"])
+        with urlopen(f"http://{host}:{port}/health", timeout=2) as resp:
             health = _json.loads(resp.read())
         result["port"] = port
-        result["events_count"] = health.get("events_count", 0)
-        result["version"] = health.get("version")
-        result["status"] = health.get("status", "healthy")
-        result["watchers"] = health.get("watchers") or {}
-        if result["status"] == "degraded":
-            code = 1
+        health_pid = health.get("pid")
+        if health_pid is not None and health_pid != info["pid"]:
+            result["pid_match"] = False
+            result["health_pid"] = health_pid
+        else:
+            result["events_count"] = health.get("events_count", 0)
+            result["version"] = health.get("version")
+            result["status"] = health.get("status", "healthy")
+            result["watchers"] = health.get("watchers") or {}
+            if result["status"] == "degraded":
+                code = 1
     except Exception:
         pass
 
@@ -1342,8 +1365,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         print(yellow("  ~ GitHub token: not available (optional)"))
 
-    # Port 5200
-    port = 5200
+    # Port of the running daemon (endpoint file, else autostart port / 5200)
+    from hub.daemon import read_pid, _fetch_health
+    daemon_pid = read_pid()
+    if daemon_pid:
+        probe_host, port = _daemon_endpoint(daemon_pid)
+    else:
+        probe_host, port = "localhost", _status_port()
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.bind(("localhost", port))
@@ -1351,11 +1379,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(green(f"  ✓ Port {port}: available"))
         checks_ok += 1
     except OSError:
-        from hub.daemon import read_pid
-        pid = read_pid()
-        if pid:
-            print(green(f"  ✓ Port {port}: in use by MoolMesh daemon (PID {pid})"))
+        health = _fetch_health(probe_host, port) if daemon_pid else None
+        health_pid = health.get("pid") if isinstance(health, dict) else None
+        if daemon_pid and health is not None and (health_pid is None
+                                                  or health_pid == daemon_pid):
+            print(green(f"  ✓ Port {port}: in use by MoolMesh daemon (PID {daemon_pid})"))
             checks_ok += 1
+        elif daemon_pid and health is not None and health_pid != daemon_pid:
+            print(yellow(f"  ~ Port {port}: answers as MoolMesh PID {health_pid}, "
+                         f"pidfile says {daemon_pid}"))
+            checks_fail += 1
         else:
             print(yellow(f"  ~ Port {port}: in use by another process"))
             checks_fail += 1
