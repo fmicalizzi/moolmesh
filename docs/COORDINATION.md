@@ -34,7 +34,8 @@ written only when non-empty; a config without it does not change on save.
 - `projectsV2` is queried with `first: 100` and paginated until
   `pageInfo.hasNextPage` is false (it was capped at 10 projects).
 - Each card's `fieldValues` is queried with `first: 100` and paginated per item
-  with `ProjectV2ItemFieldValue(first: 100, after:)` when `hasNextPage` is true.
+  (`node(id:) { ... on ProjectV2Item { fieldValues(first: 100, after:) } }`)
+  when `hasNextPage` is true.
 - Every field value is kept with its type: `single_select` (name, the
   `Status` field is mirrored as the card's `status`), `iteration` (title,
   iteration id, start date, duration), `date` (ISO date), `number` (number) and
@@ -66,6 +67,9 @@ project_ids=[project_id])`: cards that were on the board before and are absent
 from this read are deleted from `github_project_items` (and their field rows).
 The existing dashboard/MCP board therefore stops showing them. **History is
 not deleted**: `github_issue_events` (section 3) is an independent table.
+Pruning only happens after a complete read of that project's cards: if any
+page of items or of an item's `fieldValues` fails, the previous board is kept
+as is.
 
 ## 2. References extracted before truncating the body
 
@@ -107,11 +111,12 @@ edited body/comment drops references it no longer contains. The primary key is
 `(repo_id, source_number, source_field, source_id, ref_type, target_repo,
 target_number, target_code)`.
 
-The poll extracts title/body/hierarchy references for new or updated items
-(hierarchy capped at 50 issues per poll) and polls comments with an ETag; the
-full sync (`mool repo sync --all`) extracts references for every fetched issue
-and comment. `GitStore.get_references(repo_id, source_number=None)` reads them
-back.
+The poll extracts title/body references for every item fetched by the issues
+poll; it fetches hierarchy links (parent/sub-issues, API) only for new or
+updated issues (capped at 50 issues per poll) and polls comments with an ETag.
+The full sync (`mool repo sync --all`) extracts references for every fetched
+issue and comment and fetches the hierarchy of every issue.
+`GitStore.get_references(repo_id, source_number=None)` reads them back.
 
 ## 3. Status history from GitHub timeline events
 

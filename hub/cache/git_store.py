@@ -256,7 +256,7 @@ def _mig_8_repo_github_id(conn: sqlite3.Connection) -> int:
 
 
 # Coordination data (E19 changes 1-3). Additive: one nullable column on
-# github_project_items and four side tables. Existing readers (dashboard,
+# github_project_items and five side tables. Existing readers (dashboard,
 # MCP, snapshot export) keep the old columns and tables untouched.
 COORDINATION_CONTRACT_VERSION = "1.0"
 
@@ -335,9 +335,9 @@ def _mig_9_coordination(conn: sqlite3.Connection) -> int:
     """Migration 9: full boards, references and status history (E19).
 
     Additive and idempotent: one nullable column (``project_id``) on
-    ``github_project_items`` plus four new tables (project item fields,
-    references, issue events, timeline sync marker). No existing column is
-    dropped or renamed and no existing row is rewritten.
+    ``github_project_items`` plus five new tables (projects, project item
+    fields, references, issue events, timeline sync marker). No existing
+    column is dropped or renamed and no existing row is rewritten.
     """
     cols = {r[1] for r in conn.execute("PRAGMA table_info(github_project_items)")}
     changed = 0

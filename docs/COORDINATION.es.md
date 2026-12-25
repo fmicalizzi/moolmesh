@@ -35,8 +35,8 @@ escribe sólo si tiene contenido; un config sin ella no cambia al guardarse.
 - `projectsV2` se consulta con `first: 100` y se pagina hasta que
   `pageInfo.hasNextPage` es falso (antes tenía un tope de 10 proyectos).
 - Los `fieldValues` de cada tarjeta se consultan con `first: 100` y se paginan
-  por ítem con `ProjectV2ItemFieldValue(first: 100, after:)` cuando
-  `hasNextPage` es verdadero.
+  por ítem (`node(id:) { ... on ProjectV2Item { fieldValues(first: 100,
+  after:) } }`) cuando `hasNextPage` es verdadero.
 - Cada valor de campo se guarda con su tipo: `single_select` (nombre; el campo
   `Status` se refleja en el `status` de la tarjeta), `iteration` (título, id de
   iteración, fecha de inicio, duración), `date` (fecha ISO), `number` (número)
@@ -67,7 +67,10 @@ Cada poll de un proyecto llama a `upsert_project_items(..., prune=True,
 project_ids=[project_id])`: las tarjetas que estaban en el tablero antes y no
 aparecen en esta lectura se borran de `github_project_items` (y sus filas de
 campos). El tablero del dashboard/MCP deja de mostrarlas. **La historia no se
-borra**: `github_issue_events` (sección 3) es una tabla independiente.
+borra**: `github_issue_events` (sección 3) es una tabla independiente. El
+borrado ocurre sólo tras una lectura completa de las tarjetas de ese proyecto:
+si falla alguna página de ítems o de `fieldValues` de un ítem, el tablero
+anterior queda tal cual.
 
 ## 2. Referencias extraídas antes de recortar el cuerpo
 
@@ -108,11 +111,13 @@ un cuerpo/comentario editado elimina las referencias que ya no contiene. La
 clave primaria es `(repo_id, source_number, source_field, source_id, ref_type,
 target_repo, target_number, target_code)`.
 
-El poll extrae las referencias de título/cuerpo/jerarquía de ítems nuevos o
-actualizados (jerarquía con tope de 50 issues por poll) y consulta comentarios
-con ETag; el sync completo (`mool repo sync --all`) extrae referencias de todas
-las issues y comentarios que trae. `GitStore.get_references(repo_id,
-source_number=None)` las lee de vuelta.
+El poll extrae las referencias de título/cuerpo de todos los ítems que trae el
+poll de issues; pide los vínculos de jerarquía (padre/sub-issues, por API)
+sólo para issues nuevas o actualizadas (con tope de 50 issues por poll) y
+consulta comentarios con ETag. El sync completo (`mool repo sync --all`) extrae
+referencias de todas las issues y comentarios que trae y pide la jerarquía de
+todas las issues. `GitStore.get_references(repo_id, source_number=None)` las
+lee de vuelta.
 
 ## 3. Historial de estados desde el timeline de GitHub
 

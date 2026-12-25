@@ -262,6 +262,40 @@ class TestProjectReadFailure:
             1, "acme", "widget")
         assert [i["item_id"] for i in store.list_project_items(1)] == ["a"]
 
+    def test_partial_field_values_read_keeps_existing_cards(self, store):
+        store.upsert_project_items(1, [
+            {"item_id": "a", "project_id": "P1", "title": "A",
+             "status": "Todo", "fields": []},
+        ])
+        client = GitHubClient("t")
+        first = _graphql_response({"node": {"items": {
+            "nodes": [{
+                "id": "a",
+                "fieldValues": {
+                    "pageInfo": {"hasNextPage": True, "endCursor": "fv1"},
+                    "nodes": [],
+                },
+                "content": {"title": "A", "number": 1, "state": "OPEN",
+                            "assignees": {"nodes": []}},
+            }],
+            "pageInfo": {"hasNextPage": False, "endCursor": "it1"},
+        }}})
+
+        class PartialClient:
+            def get_repo_projects_v2(self, owner, repo):
+                return [{"id": "P1", "title": "Board", "number": 4}]
+
+            def get_project_items(self, project_id, after=None):
+                return client.get_project_items(project_id, after=after)
+
+        with patch.object(client, "_request",
+                          side_effect=[first, (500, {}, b"")]):
+            items, _, _ = client.get_project_items("P1")
+        assert items is None
+        GitHubHarvester(store, PartialClient())._poll_projects(
+            1, "acme", "widget")
+        assert [i["item_id"] for i in store.list_project_items(1)] == ["a"]
+
 
 class TestHarvesterProjects:
     def test_poll_prunes_removed_cards_and_sets_project_id(self, store):
