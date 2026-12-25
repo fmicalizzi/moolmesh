@@ -77,11 +77,12 @@ from this read are deleted from `github_project_items` (and their field rows).
 The existing dashboard/MCP board therefore stops showing them. **History is
 not deleted**: `github_issue_events` (section 3) is an independent table.
 Pruning only happens after a complete read of that project's cards: if any
-page of items or of an item's `fieldValues` fails, if pagination cannot
-continue, or if any project of the repo fails, the previous board is kept as
-is. Legacy cards with `project_id IS NULL` (from before migration 9) are
-pruned once every project of the repo was read completely and correctly; a
-partial read keeps them too.
+page of items or of an item's `fieldValues` fails, or if pagination cannot
+continue, that project's previous cards are kept as is (an incomplete project
+is never pruned). Legacy cards with `project_id IS NULL` (from before
+migration 9) are pruned only once every project of the repo was read
+completely and correctly; if any project of the repo fails, a partial read
+keeps them too.
 
 ## 2. References extracted before truncating the body
 

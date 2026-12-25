@@ -78,11 +78,12 @@ aparecen en esta lectura se borran de `github_project_items` (y sus filas de
 campos). El tablero del dashboard/MCP deja de mostrarlas. **La historia no se
 borra**: `github_issue_events` (sección 3) es una tabla independiente. El
 borrado ocurre sólo tras una lectura completa de las tarjetas de ese proyecto:
-si falla alguna página de ítems o de `fieldValues` de un ítem, si la
-paginación no puede continuar o si falla algún proyecto del repo, el tablero
-anterior queda tal cual. Las tarjetas viejas con `project_id IS NULL` (de antes
-de la migración 9) se podan recién cuando todos los proyectos del repo se
-leyeron completos y bien; una lectura parcial también las conserva.
+si falla alguna página de ítems o de `fieldValues` de un ítem, o si la
+paginación no puede continuar, las tarjetas anteriores de ese proyecto quedan
+tal cual (un proyecto incompleto nunca se poda). Las tarjetas viejas con
+`project_id IS NULL` (de antes de la migración 9) se podan recién cuando todos
+los proyectos del repo se leyeron completos y bien; si falla algún proyecto del
+repo, una lectura parcial también las conserva.
 
 ## 2. Referencias extraídas antes de recortar el cuerpo
 

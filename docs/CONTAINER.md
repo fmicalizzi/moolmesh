@@ -43,6 +43,23 @@ docker run -d --name moolmesh -v moolmesh_data:/data moolmesh:local   # same vol
 `docker logs moolmesh` shows the foreground output; the same log is rotated in
 `/data/.moolmesh/daemon.log`.
 
+## Dashboard and the Host check
+
+The dashboard rejects any `Host` header that is not local (`localhost`,
+`127.0.0.1`, `::1`, the bind host or the machine name) with **421**, so the
+`/health` probe from inside the container (`127.0.0.1`) works, but requesting
+the dashboard from another container or a reverse proxy by service name (for
+example `http://moolmesh:5200`) answers 421 until that name is allowed:
+
+```toml
+# /data/.moolmesh/config.toml
+[dashboard]
+allowed_hosts = ["moolmesh"]
+```
+
+Add the proxy or service name you actually use (the same `[dashboard]
+allowed_hosts` key documented in the README for non-local names).
+
 ## Container detection and clean stop
 
 `mool daemon start` normally double-forks into the background. In a container

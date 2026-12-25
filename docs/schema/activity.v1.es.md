@@ -123,7 +123,7 @@ igual que uno no registrado.
 | `board` | array | Tarjetas actuales de Projects v2 de esos elementos (cambio 1), ordenadas por `(project_id, item_id)`. |
 | `references` | array | Referencias cuyo `source_number` es un elemento de este export (cambio 2), ordenadas por la tupla de abajo. |
 | `events` | array | Historial de estados del timeline de los elementos exportados (cambio 3), primero los más viejos por `(item_number, occurred_at, event_id)`. |
-| `notes` | array de strings | Notas automáticas (p. ej. período incompleto permitido, base vieja sin las tablas de coordinación). |
+| `notes` | array de strings | Notas automáticas (p. ej. un período incompleto permitido con `--allow-incomplete`). |
 
 ### Selección de elementos
 

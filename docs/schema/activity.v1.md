@@ -122,7 +122,7 @@ unregistered ones.
 | `board` | array | Current Projects v2 cards of those elements (change 1), sorted by `(project_id, item_id)`. |
 | `references` | array | References whose `source_number` is an element of this export (change 2), sorted by the tuple below. |
 | `events` | array | Timeline status history of the exported elements (change 3), oldest first by `(item_number, occurred_at, event_id)`. |
-| `notes` | array of strings | Automatic notes (e.g. incomplete period allowed, legacy DB without the coordination tables). |
+| `notes` | array of strings | Automatic notes (e.g. an incomplete period allowed with `--allow-incomplete`). |
 
 ### Element selection
 
