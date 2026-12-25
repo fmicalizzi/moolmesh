@@ -1995,7 +1995,7 @@ def _get_tmux_overview(db_path: str | Path, only_attention: bool = False,
     keeps only red/amber panes and prunes windows/sessions left empty; hosts
     stay. ``now`` is injectable for tests (default: current time).
     """
-    from hub.tmux.model import LIGHTS, LIGHT_AMBER, LIGHT_RED, api_document
+    from hub.tmux.model import LIGHTS, api_document
     from hub.tmux.store import TmuxStore
 
     path = Path(db_path)
@@ -2051,26 +2051,9 @@ def _get_tmux_overview(db_path: str | Path, only_attention: bool = False,
     if not only_attention:
         return document
 
-    kept_counts = {light: 0 for light in LIGHTS}
-    kept_hosts = []
-    for host in document.get("hosts", []):
-        kept_sessions = []
-        for session in host.get("sessions", []):
-            kept_windows = []
-            for window in session.get("windows", []):
-                panes = [pane for pane in window.get("panes", [])
-                         if pane.get("light") in (LIGHT_RED, LIGHT_AMBER)]
-                if not panes:
-                    continue
-                for pane in panes:
-                    light = pane.get("light")
-                    if light in kept_counts:
-                        kept_counts[light] += 1
-                kept_windows.append({**window, "panes": panes})
-            if kept_windows:
-                kept_sessions.append({**session, "windows": kept_windows})
-        kept_hosts.append({**host, "sessions": kept_sessions})
-    return {**document, "hosts": kept_hosts, "counts": kept_counts}
+    from hub.tmux.filters import filter_document
+    return filter_document(document, attention=True, prune_hosts=False,
+                           recount=True)
 
 
 # ── MCP layer (guarded — only loads when mcp SDK is available) ──────

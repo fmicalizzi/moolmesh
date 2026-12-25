@@ -764,11 +764,20 @@ class DashboardServer:
                             self.send_error(404)
                         else:
                             self._serve_file(static_dir / "tmux.html", "text/html")
-                    case "/api/tmux":
+                    case _ if (self.path == "/api/tmux"
+                               or self.path.startswith("/api/tmux?")):
                         if server_ref.tmux_service is None:
                             self.send_error(404)
                         else:
-                            self._serve_json(server_ref.tmux_service.document())
+                            from urllib.parse import urlparse
+                            from hub.tmux.http import api_tmux_payload
+                            status, data = api_tmux_payload(
+                                server_ref.tmux_service,
+                                urlparse(self.path).query)
+                            self._serve_json_status(status, data)
+                    # /api/tmux/schema (JSON Schema) is served next to this
+                    # route; the raw path match above only takes /api/tmux
+                    # with an optional query string.
                     case _ if self.path.startswith("/api/tmux/activity"):
                         if server_ref.tmux_service is None:
                             self.send_error(404)
