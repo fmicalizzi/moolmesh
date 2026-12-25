@@ -72,6 +72,9 @@ class GitHubHarvester:
         self._config_cache_ttl: float = 60.0  # 60 segundos
         # Excluded repos already logged as skipped (#95), logged once each.
         self._excluded_logged: set[str] = set()
+        # E20 change 6: ETag and default branch per clone-less repo.
+        self._remote_commit_etags: dict[int, str] = {}
+        self._remote_branches: dict[int, str] = {}
 
     def start(self) -> None:
         self._running = True
@@ -106,6 +109,10 @@ class GitHubHarvester:
                 self._poll_identities()
             except Exception:
                 _log.warning("Error checking repo identities", exc_info=True)
+            try:
+                self._poll_remote_commits()
+            except Exception:
+                _log.warning("Error polling remote commits", exc_info=True)
             try:
                 self._poll_all_repos(self._poll_milestones)
             except Exception:
@@ -404,6 +411,62 @@ class GitHubHarvester:
             return
         self._store.mark_github_sync(repo_id)
         self._sync_recorded[repo_id] = now
+
+    def _poll_remote_commits(self) -> None:
+        """Fetch default-branch commits for clone-less repos (E20 change 6).
+
+        Off unless ``[github] remote_commits = true`` (default false). Only
+        ``kind == "remote"`` repos (no local clone) are read: cloned repos
+        keep coming from git, so their commits are never duplicated. Stored
+        in the existing ``git_commits`` table (``INSERT OR IGNORE`` on
+        ``(repo_id, sha)``), in the same poll cadence as milestones.
+        """
+        try:
+            config = self._get_cached_config()
+        except Exception:
+            return
+        if not getattr(config, "github_remote_commits", False):
+            return
+        excl = exclusions_of(config)
+        for repo_config in getattr(config, "repos", []) or []:
+            if not getattr(repo_config, "github_enabled", True):
+                continue
+            if getattr(repo_config, "kind", "code") != "remote":
+                continue  # cloned repos come from git: never duplicate
+            if self._excluded(excl, repo_config):
+                continue
+            repo_id = self._store.get_repo_id(repo_config.path)
+            if repo_id is None:
+                continue
+            name = f"{repo_config.owner}/{repo_config.repo}"
+            try:
+                self._sync_remote_commits(
+                    repo_id, repo_config.owner, repo_config.repo)
+            except Exception as e:
+                self._log_repo_error(f"remote_commits:{name}", name, e)
+
+    def _sync_remote_commits(self, repo_id: int, owner: str,
+                             repo: str) -> int:
+        branch = self._remote_branches.get(repo_id)
+        if branch is None:
+            branch = ""
+            try:
+                info = self._client.get_repo(owner, repo)
+                if (isinstance(info, tuple) and len(info) == 3
+                        and info[0] == 200 and isinstance(info[1], dict)):
+                    branch = str(info[1].get("default_branch") or "")
+                    self._remote_branches[repo_id] = branch
+            except Exception:
+                branch = ""
+        stored, etag, status = fetch_remote_commits(
+            self._store, self._client, repo_id, owner, repo,
+            etag=self._remote_commit_etags.get(repo_id), branch=branch)
+        if etag:
+            self._remote_commit_etags[repo_id] = etag
+        if stored:
+            _log.info("%s/%s: %d commits from the default branch (API)",
+                      owner, repo, stored)
+        return stored
 
     def _poll_milestones(self, repo_id: int, owner: str, repo: str) -> None:
         """Fetch milestones via REST."""
@@ -735,6 +798,83 @@ def fetch_issue_events(store: GitStore, client: GitHubClient, repo_id: int,
             continue
         synced += 1
     return synced, failed
+
+
+def parse_api_commits(items: list[dict], branch: str = "") -> list[dict]:
+    """Map GitHub REST ``/commits`` items to ``git_commits`` rows.
+
+    Mirrors the local git harvester's fields: sha, author name/email,
+    normalized local-naive timestamp, subject, merge flag, branch, issue
+    refs and Co-Authored-By detection (never the full message body).
+    """
+    out: list[dict] = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        sha = item.get("sha")
+        commit = item.get("commit") if isinstance(item.get("commit"), dict) else {}
+        if not sha or not commit:
+            continue
+        author = commit.get("author") if isinstance(commit.get("author"), dict) else {}
+        committer = commit.get("committer") if isinstance(commit.get("committer"), dict) else {}
+        message = str(commit.get("message") or "")
+        subject = message.splitlines()[0] if message else ""
+        timestamp = author.get("date") or committer.get("date") or ""
+        parents = item.get("parents") if isinstance(item.get("parents"), list) else []
+        from hub.harvesters.git_harvester import GitHarvester
+        issue_refs = GitHarvester._extract_issue_refs(message)
+        ai_assisted, co_authors = GitHarvester._detect_ai_coauthor(message)
+        stats = item.get("stats") if isinstance(item.get("stats"), dict) else {}
+        # The REST list response usually has no per-file data; keep what the
+        # payload gives (stats when present) and 0 otherwise.
+        files_changed = len(item.get("files") or []) if isinstance(
+            item.get("files"), list) else 0
+        out.append({
+            "sha": str(sha),
+            "author_name": str(author.get("name") or ""),
+            "author_email": str(author.get("email") or ""),
+            "timestamp": GitHarvester._normalize_timestamp(str(timestamp)),
+            "message": subject,
+            "is_merge": len(parents) > 1,
+            "branch": branch,
+            "issue_refs": issue_refs,
+            "co_authors": co_authors,
+            "ai_assisted": ai_assisted,
+            "files_changed": files_changed,
+            "insertions": int(stats.get("additions") or 0),
+            "deletions": int(stats.get("deletions") or 0),
+        })
+    return out
+
+
+def fetch_remote_commits(store: GitStore, client: GitHubClient, repo_id: int,
+                         owner: str, repo: str, *, etag: str | None = None,
+                         branch: str = "", max_pages: int = 10,
+                         ) -> tuple[int, str | None, int]:
+    """Fetch default-branch commits via the API and store them idempotently.
+
+    Returns ``(stored_new, etag, status)``; ``status`` 304 means unchanged.
+    Null/None returns 0 stored and do not raise: commits are best effort.
+    """
+    if not hasattr(client, "list_commits"):
+        return 0, etag, 0
+    try:
+        result = client.list_commits(owner, repo, etag=etag,
+                                     max_pages=max_pages)
+    except Exception:
+        _log.warning("Remote commits %s/%s: error inesperado", owner, repo,
+                     exc_info=True)
+        return 0, etag, 0
+    if not (isinstance(result, tuple) and len(result) == 3):
+        return 0, etag, 0
+    status, data, new_etag = result
+    if status == 304:
+        return 0, etag or new_etag, 304
+    if status != 200 or not isinstance(data, list):
+        return 0, etag, status
+    commits = parse_api_commits(data, branch)
+    stored = store.store_commits(repo_id, commits) if commits else 0
+    return stored, new_etag or etag, status
 
 
 def sync_repo_identity(store: GitStore, client: GitHubClient, repo_id: int,

@@ -73,28 +73,49 @@ class GitHubClient:
     MAX_RETRIES = 2
     RETRY_BACKOFF = 1.0  # segundos; escala linealmente por intento
 
-    def __init__(self, token: str | None = None):
-        self._token = token
+    def __init__(self, token: str | None = None,
+                 owner_tokens: dict[str, str] | None = None):
+        self._token = token or ""
+        # E20 change 4: per-owner tokens (owner case-insensitive). An owner
+        # without an entry falls back to the single global token.
+        self._owner_tokens: dict[str, str] = {
+            str(k).strip().lower(): str(v)
+            for k, v in (owner_tokens or {}).items()
+            if str(k).strip() and v
+        }
+        self._project_owners: dict[str, str] = {}
+        self._item_owners: dict[str, str] = {}
         self._rate_remaining: int = 5000
         self._rate_reset: float = 0
+
+    def token_for_owner(self, owner: str | None = None) -> str:
+        """The token used for ``owner`` (falls back to the global token)."""
+        if owner:
+            token = self._owner_tokens.get(str(owner).strip().lower())
+            if token:
+                return token
+        return self._token
 
     # --- Low-level ---
 
     def _request(self, method: str, url: str,
                  body: bytes | None = None,
                  headers: dict | None = None,
-                 timeout: int = 15) -> tuple[int, dict, bytes]:
+                 timeout: int = 15,
+                 token: str | None = None) -> tuple[int, dict, bytes]:
         """Raw HTTP request via urllib.request.
 
         Returns (status_code, response_headers_dict, response_body_bytes).
-        Maneja rate limit headers automáticamente.
+        Maneja rate limit headers automáticamente. ``token`` selects the
+        Authorization header for this request (default: the global token).
         """
         hdrs = {
             "Accept": "application/vnd.github+json",
             "User-Agent": USER_AGENT,
         }
-        if self._token:
-            hdrs["Authorization"] = f"Bearer {self._token}"
+        auth_token = self._token if token is None else token
+        if auth_token:
+            hdrs["Authorization"] = f"Bearer {auth_token}"
         if headers:
             hdrs.update(headers)
 
@@ -143,14 +164,25 @@ class GitHubClient:
 
         return status, resp_headers, resp_body
 
+    @staticmethod
+    def _owner_from_path(path: str) -> str | None:
+        parts = [p for p in path.split("?", 1)[0].split("/") if p]
+        if len(parts) >= 2 and parts[0] in ("repos", "orgs", "users"):
+            return parts[1]
+        return None
+
     def rest_get(self, path: str, params: dict | None = None,
-                 etag: str | None = None) -> tuple[int, Any, str | None]:
+                 etag: str | None = None,
+                 owner: str | None = None) -> tuple[int, Any, str | None]:
         """GET con ETag support.
 
         Returns (status, parsed_json_or_None, new_etag_or_None).
         - 200 = data changed, new ETag
         - 304 = not modified (no cuenta contra rate limit)
         - 0   = network error
+
+        The owner is read from ``/repos/<owner>/...``, ``/orgs/<owner>/...``
+        or ``/users/<owner>/...`` to pick that owner's token when configured.
         """
         url = f"{self.BASE_URL}{path}"
         if params:
@@ -160,7 +192,10 @@ class GitHubClient:
         if etag:
             headers["If-None-Match"] = etag
 
-        status, resp_headers, body = self._request("GET", url, headers=headers)
+        owner = owner or self._owner_from_path(path)
+        token = self.token_for_owner(owner) if owner else self._token
+        status, resp_headers, body = self._request(
+            "GET", url, headers=headers, token=token)
 
         if status == 304:
             return 304, None, etag
@@ -178,12 +213,15 @@ class GitHubClient:
         return status, None, None
 
     def graphql(self, query: str, variables: dict | None = None,
-                allow_partial: bool = False) -> dict | None:
+                allow_partial: bool = False,
+                owner: str | None = None) -> dict | None:
         """Execute GraphQL query.
 
         Returns parsed response dict or None on error. With ``allow_partial``
         a response carrying both ``data`` and ``errors`` (e.g. one aliased
         field NOT_FOUND) returns the data; the failed fields come back null.
+        The token is chosen from ``owner``, or the ``owner``/``login`` query
+        variable when present (per-owner tokens, E20 change 4).
         """
         payload = {"query": query}
         if variables:
@@ -192,8 +230,11 @@ class GitHubClient:
         body = json.dumps(payload).encode("utf-8")
         headers = {"Content-Type": "application/json"}
 
+        if owner is None and isinstance(variables, dict):
+            owner = variables.get("owner") or variables.get("login")
+        token = self.token_for_owner(owner) if owner else self._token
         status, _, resp_body = self._request(
-            "POST", self.GRAPHQL_URL, body=body, headers=headers
+            "POST", self.GRAPHQL_URL, body=body, headers=headers, token=token
         )
 
         if status == 200 and resp_body:
@@ -248,6 +289,39 @@ class GitHubClient:
             all_items.extend(data)
             page += 1
 
+        return 200, all_items, new_etag
+
+    def list_commits(self, owner: str, repo: str, sha: str | None = None,
+                     since: str | None = None, per_page: int = 100,
+                     etag: str | None = None,
+                     max_pages: int | None = 10,
+                     ) -> tuple[int, list[dict] | None, str | None]:
+        """GET /repos/{owner}/{repo}/commits — default branch unless ``sha``.
+
+        Requires the Contents read permission on the token. Paginated like
+        ``list_issues`` (ETag on the first page; ``max_pages=None`` reads all
+        pages). Used only when ``[github] remote_commits`` is enabled and
+        only for clone-less ``remote`` repos (E20 change 6).
+        """
+        path = f"/repos/{owner}/{repo}/commits"
+        params: dict[str, Any] = {"per_page": per_page}
+        if sha:
+            params["sha"] = sha
+        if since:
+            params["since"] = since
+        status, data, new_etag = self.rest_get(path, params, etag)
+        if status != 200 or not isinstance(data, list):
+            return status, data if isinstance(data, list) else None, new_etag
+        all_items = list(data)
+        page = 2
+        while len(data) == per_page and (max_pages is None or page <= max_pages):
+            page_params = dict(params)
+            page_params["page"] = page
+            page_status, data, _ = self.rest_get(path, page_params)
+            if page_status != 200 or not isinstance(data, list) or not data:
+                break
+            all_items.extend(data)
+            page += 1
         return 200, all_items, new_etag
 
     def get_repo(self, owner: str, repo: str,
@@ -447,6 +521,8 @@ class GitHubClient:
             for node in conn.get("nodes") or []:
                 if isinstance(node, dict):
                     nodes_all.append(node)
+                    if node.get("id"):
+                        self._project_owners[str(node["id"])] = owner
             page_info = conn.get("pageInfo") or {}
             cursor = page_info.get("endCursor")
             if not page_info.get("hasNextPage") or not cursor or cursor in seen:
@@ -483,6 +559,7 @@ class GitHubClient:
             if isinstance(holder, dict):
                 project = holder.get("projectV2")
                 if isinstance(project, dict) and project.get("id"):
+                    self._project_owners[str(project["id"])] = owner
                     return project
         return None
 
@@ -516,6 +593,7 @@ class GitHubClient:
 
     def get_project_item_field_values(
         self, item_id: str, after: str | None = None,
+        owner: str | None = None,
     ) -> tuple[list[dict] | None, str | None, bool]:
         """Next page of one item's ``fieldValues`` connection."""
         query = f"""
@@ -532,7 +610,8 @@ class GitHubClient:
         variables: dict[str, Any] = {"itemId": item_id}
         if after:
             variables["after"] = after
-        data = self.graphql(query, variables)
+        owner = owner or self._item_owners.get(str(item_id))
+        data = self.graphql(query, variables, owner=owner)
         if not data or not isinstance(data.get("node"), dict):
             return None, None, False
         conn = data["node"].get("fieldValues") or {}
@@ -540,8 +619,9 @@ class GitHubClient:
         return list(conn.get("nodes") or []), page_info.get("endCursor"), bool(
             page_info.get("hasNextPage"))
 
-    def get_project_items(self, project_id: str,
-                          after: str | None = None) -> tuple[list[dict] | None, str | None, bool]:
+    def get_project_items(self, project_id: str, after: str | None = None,
+                          owner: str | None = None
+                          ) -> tuple[list[dict] | None, str | None, bool]:
         """Obtiene items de un Project v2 con todos sus campos y tipos.
 
         Paginates both the items connection (caller passes ``after``) and each
@@ -556,7 +636,9 @@ class GitHubClient:
         if after:
             variables["after"] = after
 
-        data = self.graphql(self._project_items_query(), variables)
+        owner = owner or self._project_owners.get(str(project_id))
+        data = self.graphql(self._project_items_query(), variables,
+                            owner=owner)
         if not data or "node" not in data:
             return None, None, False  # read failed: caller must not prune
 
@@ -579,8 +661,10 @@ class GitHubClient:
                 if not cursor or cursor in seen_cursors:
                     break
                 seen_cursors.add(cursor)
+                if node.get("id"):
+                    self._item_owners[str(node["id"])] = owner or ""
                 more, end, has_more = self.get_project_item_field_values(
-                    node.get("id", ""), after=cursor)
+                    node.get("id", ""), after=cursor, owner=owner)
                 if more is None:
                     return None, None, False  # partial fields: keep the old board
                 raw_fields.extend(more)
@@ -726,7 +810,8 @@ class GitHubClient:
             url = (f"{self.BASE_URL}{path}?"
                    + urllib.parse.urlencode({"per_page": per_page, "page": page}))
             status, _headers, body = self._request(
-                "GET", url, headers={"Accept": "application/vnd.github+json"})
+                "GET", url, headers={"Accept": "application/vnd.github+json"},
+                token=self.token_for_owner(owner))
             if status != 200:
                 return status if status else 0, None
             try:

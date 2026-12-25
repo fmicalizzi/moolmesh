@@ -80,9 +80,13 @@ def read_key(path: str, var: str) -> str:
 
 
 def resolve_key(server: LLMServer) -> str:
-    """Key for ``server``: ``key_env`` first, then ``key_file``/``key_var``."""
+    """Key for ``server``: ``key_env`` first, then ``key_file``/``key_var``.
+
+    ``key_env`` also honors the ``<NAME>_FILE`` convention (E20 change 7).
+    """
     if server.key_env:
-        value = os.environ.get(server.key_env, "").strip()
+        from hub.secrets import env_secret
+        value = env_secret(server.key_env)
         if value:
             return value
     return read_key(server.key_file, server.key_var)

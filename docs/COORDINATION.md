@@ -152,6 +152,51 @@ default `--limit 100`) and exits non-zero when any element fails; a failed
 element stays in the pending list for the next run. `GitStore.get_issue_events`
 reads the history and `list_issues_missing_events` lists the pending ones.
 
+## 4. GitHub tokens per owner (E20 change 4)
+
+```toml
+# ~/.moolmesh/config.toml
+[github.tokens]
+acme = "file:/run/secrets/acme"      # read from a file
+globex = "env:GLOBEX_GITHUB_TOKEN"   # read from an environment variable
+```
+
+`[github.tokens]` maps a GitHub owner (organization **or** user, compared
+case-insensitively) to its token. Each value is `file:PATH` (the file content,
+stripped), `env:VAR` (the variable value) or a literal. The client chooses the
+token by the repo owner for every REST path and GraphQL variable
+(`/repos/<owner>/...`, `/orgs/<owner>/...`, `/users/<owner>/...`, `owner` /
+`login` variables, and Projects v2 ids remembered from their repo).
+**Fallback:** an owner without an entry — or whose entry is empty/unreadable —
+uses the single global token exactly as before (`[github] token`,
+`GITHUB_TOKEN_FILE`/`GITHUB_TOKEN`, `gh auth token`). No configuration is
+rewritten. Values are never logged or printed; an unreadable entry logs only
+the owner's name. `mool doctor` prints `GitHub tokens by owner: acme, globex`
+(names only, only for owners that resolve) next to the global token line.
+
+## 5. Commits of clone-less repos (E20 change 6)
+
+```toml
+[github]
+remote_commits = true
+```
+
+Opt-in, **off by default**. When enabled, the GitHub harvester reads the
+commits of the **default branch** for repos of kind `remote` (followed through
+the API, no local clone) with `GET /repos/{owner}/{repo}/commits` (paginated,
+100 per page, ETag on the first page; the default branch name is read once
+with `GET /repos/{owner}/{repo}`). The token needs the **Contents: read**
+permission; without it GitHub answers 403/404 and the sync simply leaves
+those repos without API commits.
+
+The commits are stored in the existing `git_commits` table (no new migration):
+sha, author name/email, normalized local-naive timestamp, subject, merge flag,
+default branch name, issue refs and Co-Authored-By detection, same fields as a
+local clone. `UNIQUE(repo_id, sha)` + `INSERT OR IGNORE` makes repeated polls
+idempotent. Cloned repos (`kind` `code`, or any repo with a local clone) are
+never fetched through the API, so their commits are not duplicated; the poll
+runs in the milestone loop (every 60 s) behind the flag.
+
 ## Compatibility
 
 - `mool snapshot export` / `snapshot.v1` is unchanged: same schema version

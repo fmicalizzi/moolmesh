@@ -1332,14 +1332,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(red(f"  ✗ Repo: {r.owner}/{r.repo} (not found: {r.path})"))
             checks_fail += 1
 
-    # GitHub token
-    from hub.config import get_github_token
+    # GitHub token(s) — names of owners only, never a value (E20 change 4)
+    from hub.config import get_github_token, get_github_tokens
     token = get_github_token(config)
+    owner_tokens = get_github_tokens(config)
     if token:
         source = "config" if config.github_token else "gh auth / env"
         print(green(f"  ✓ GitHub token: {source}"))
         checks_ok += 1
-    else:
+    if owner_tokens:
+        owners = ", ".join(sorted(owner_tokens))
+        print(green(f"  ✓ GitHub tokens by owner: {owners}"))
+        if not token:
+            checks_ok += 1
+    elif not token:
         print(yellow("  ~ GitHub token: not available (optional)"))
 
     # Port 5200
@@ -2286,6 +2292,34 @@ def main() -> None:
                              help="Export a range the last sync does not cover "
                                   "(marked freshness.complete = false)")
 
+    # activity export (E20 change 5)
+    activity_parser = subparsers.add_parser(
+        "activity", help="Versioned activity export (issues, PRs, boards, links, history)")
+    activity_sub = activity_parser.add_subparsers(dest="activity_command")
+    act_export = activity_sub.add_parser(
+        "export",
+        help="Export activity for a range of local days (activity.v1)",
+        description="Deterministic JSON with the issues and PRs active in a "
+                    "range of local days ([user] timezone), their Projects v2 "
+                    "fields, extracted references and timeline status history "
+                    "(docs/schema/activity.v1.md). Read-only over github.db; "
+                    "no GitHub API calls.")
+    act_export.add_argument("--since", required=True, metavar="YYYY-MM-DD",
+                            help="First local day (inclusive)")
+    act_export.add_argument("--until", required=True, metavar="YYYY-MM-DD",
+                            help="Last local day (inclusive)")
+    act_export.add_argument("--repo", action="append", default=[],
+                            metavar="OWNER/NAME",
+                            help="Repo to export (repeatable); default: "
+                                 "every registered repo")
+    act_export.add_argument("--format", choices=["json"], default="json")
+    act_export.add_argument("--output", "-o", metavar="FILE",
+                            help="Write to FILE atomically instead of stdout")
+    act_export.add_argument("--allow-incomplete", dest="allow_incomplete",
+                            action="store_true",
+                            help="Export a range the last sync does not cover "
+                                 "(marked freshness.complete = false)")
+
     # device identity + effort export (#140)
     dev_parser = subparsers.add_parser(
         "device", help="Opt-in device identity for the effort export")
@@ -2543,6 +2577,10 @@ def main() -> None:
             if getattr(args, "snapshot_command", None) == "export":
                 sys.exit(cmd_snapshot_export(args))
             snap_parser.print_help()
+        case "activity":
+            if getattr(args, "activity_command", None) == "export":
+                sys.exit(cmd_activity_export(args))
+            activity_parser.print_help()
         case "device":
             if getattr(args, "device_command", None) in ("init", "show"):
                 sys.exit(cmd_device(args))
@@ -2604,6 +2642,32 @@ def cmd_snapshot_export(args: argparse.Namespace) -> int:
     if not snap["freshness"]["complete"]:
         print("warning: the last sync does not cover the period "
               "(freshness.complete = false)", file=sys.stderr)
+    return 0
+
+
+def cmd_activity_export(args: argparse.Namespace) -> int:
+    """``mool activity export`` (E20 change 5): stdout or atomic --output."""
+    from hub.activity import ActivityError, build_activity, dumps
+    from hub.snapshot import write_atomic
+
+    github_db = Path.home() / ".moolmesh" / "github.db"
+    try:
+        doc = build_activity(
+            github_db, args.since, args.until, repos=args.repo or None,
+            allow_incomplete=getattr(args, "allow_incomplete", False))
+    except ActivityError as exc:
+        print(f"mool activity export: {exc}", file=sys.stderr)
+        return exc.exit_code
+    text = dumps(doc)
+    if args.output:
+        write_atomic(args.output, text)
+    else:
+        sys.stdout.write(text)
+    for repo in doc.get("repos", []):
+        if not repo.get("freshness", {}).get("complete", True):
+            print(f"warning: {repo['repo']['label']}: the last sync does not "
+                  "cover the period (freshness.complete = false)",
+                  file=sys.stderr)
     return 0
 
 
@@ -3701,14 +3765,15 @@ def _github_client_for(config, no_github: bool):
     """
     if no_github:
         return None
-    from hub.config import get_github_token
+    from hub.config import get_github_token, get_github_tokens
     token = get_github_token(config)
-    if not isinstance(token, str) or not token:
+    owner_tokens = get_github_tokens(config)
+    if not token and not owner_tokens:
         print(yellow("No GitHub token (config / GITHUB_TOKEN / gh auth) — "
                      "skipping the issues/PRs history backfill."))
         return None
     from hub.integrations.github_client import GitHubClient
-    return GitHubClient(token)
+    return GitHubClient(token, owner_tokens=owner_tokens)
 
 
 def _full_history_ingest(

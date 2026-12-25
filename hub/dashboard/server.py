@@ -221,10 +221,17 @@ class DashboardServer:
         self.tracker = SessionTracker()
         self.event_store = EventStore()
 
-        # Determine which providers to harvest
-        active = set(providers) if providers else {
-            "claude", "codex", "qwen", "opencode", "cursor", "pi", "antigravity"
-        }
+        from hub.config import github_only_enabled, load_config
+        config = load_config()
+        self.config = config
+        # Determine which providers to harvest. In explicit GitHub-only mode
+        # (container, E20 change 7) no local agent watcher starts, so /health
+        # is healthy without ~/.claude, ~/.codex, etc.
+        active: set[str] = set()
+        if not github_only_enabled(config):
+            active = set(providers) if providers else {
+                "claude", "codex", "qwen", "opencode", "cursor", "pi", "antigravity"
+            }
 
         # Harvesters — write directly to SQLite, push to sse_buffer
         self.watchers: list = []
@@ -271,9 +278,6 @@ class DashboardServer:
         self.github_client: Any | None = None
         self.digest_engine: Any | None = None
         self.ollama_client: Any | None = None
-        from hub.config import load_config
-        config = load_config()
-        self.config = config
         self.tmux_service: Any | None = None
         if config.tmux_enabled:
             from hub.tmux.service import TmuxService
@@ -292,12 +296,14 @@ class DashboardServer:
             from hub.harvesters.git_harvester import GitHarvester
             self.git_harvester = GitHarvester(self.git_store, self.sse_buffer)
             # GitHub API harvester (requires token)
-            from hub.config import get_github_token
+            from hub.config import get_github_token, get_github_tokens
             token = get_github_token(config)
-            if token:
+            owner_tokens = get_github_tokens(config)
+            if token or owner_tokens:
                 from hub.integrations.github_client import GitHubClient
                 from hub.harvesters.github_harvester import GitHubHarvester
-                self.github_client = GitHubClient(token)
+                self.github_client = GitHubClient(
+                    token, owner_tokens=owner_tokens)
                 self.github_harvester = GitHubHarvester(
                     self.git_store, self.github_client, self.github_sse_buffer
                 )
@@ -364,10 +370,17 @@ class DashboardServer:
 
     @staticmethod
     def _resolve_llm_key(config) -> str:
-        """Resuelve API key: config > LLM_API_KEY > provider-specific env."""
+        """Resuelve API key: config > LLM_API_KEY > provider-specific env.
+
+        ``[llm] api_key`` accepts ``file:``/``env:`` and every environment
+        variable follows the ``<NAME>_FILE`` convention (E20 change 7).
+        """
+        from hub.secrets import env_secret, resolve_secret
         if config.llm_api_key:
-            return config.llm_api_key
-        if key := os.getenv("LLM_API_KEY"):
+            key = resolve_secret(config.llm_api_key)
+            if key:
+                return key
+        if key := env_secret("LLM_API_KEY"):
             return key
         provider_env = {
             "openrouter": "OPENROUTER_API_KEY",
@@ -378,7 +391,7 @@ class DashboardServer:
         }
         env_name = provider_env.get(config.llm_provider, "")
         if env_name:
-            return os.getenv(env_name, "")
+            return env_secret(env_name)
         return ""
 
     def start(self) -> None:

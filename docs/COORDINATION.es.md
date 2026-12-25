@@ -154,6 +154,53 @@ falla; un elemento fallido queda pendiente para la próxima corrida.
 `GitStore.get_issue_events` lee la historia y `list_issues_missing_events`
 lista los pendientes.
 
+## 4. Un token de GitHub por dueño (cambio 4 de E20)
+
+```toml
+# ~/.moolmesh/config.toml
+[github.tokens]
+acme = "file:/run/secrets/acme"      # se lee de un archivo
+globex = "env:GLOBEX_GITHUB_TOKEN"   # se lee de una variable de entorno
+```
+
+`[github.tokens]` asocia un dueño de GitHub (organización **o** usuario,
+comparado sin distinguir mayúsculas) con su token. Cada valor es `file:RUTA`
+(contenido del archivo, sin espacios), `env:VAR` (valor de la variable) o un
+literal. El cliente elige el token según el dueño del repo en cada ruta REST y
+variable GraphQL (`/repos/<owner>/...`, `/orgs/<owner>/...`,
+`/users/<owner>/...`, variables `owner` / `login`, e ids de Projects v2
+recordados desde su repo). **Fallback:** un dueño sin entrada — o cuya entrada
+está vacía/ilegible — usa el token único global exactamente como antes
+(`[github] token`, `GITHUB_TOKEN_FILE`/`GITHUB_TOKEN`, `gh auth token`). No se
+reescribe ninguna configuración. Los valores nunca se loguean ni se imprimen;
+una entrada ilegible loguea sólo el nombre del dueño. `mool doctor` imprime
+`GitHub tokens by owner: acme, globex` (sólo nombres, sólo dueños que
+resuelven) junto a la línea del token global.
+
+## 5. Commits de repos seguidos sin clonar (cambio 6 de E20)
+
+```toml
+[github]
+remote_commits = true
+```
+
+Opt-in, **apagado por defecto**. Cuando se enciende, el harvester de GitHub
+lee los commits de la **rama por defecto** de los repos `kind = "remote"`
+(seguidos por API, sin clon local) con `GET /repos/{owner}/{repo}/commits`
+(paginado, 100 por página, ETag en la primera página; el nombre de la rama por
+defecto se lee una vez con `GET /repos/{owner}/{repo}`). El token necesita el
+permiso **Contents: read**; sin él GitHub responde 403/404 y el sync
+simplemente deja esos repos sin commits de API.
+
+Los commits se guardan en la tabla existente `git_commits` (sin migración
+nueva): sha, nombre/email del autor, timestamp local-naive normalizado,
+asunto, flag de merge, nombre de la rama por defecto, referencias a issues y
+detección de Co-Authored-By, mismos campos que un clon local.
+`UNIQUE(repo_id, sha)` + `INSERT OR IGNORE` hace idempotentes los polls
+repetidos. Los repos clonados (`kind` `code`, o cualquier repo con clon local)
+nunca se piden por API, así que sus commits no se duplican; el poll corre en el
+loop de milestones (cada 60 s) detrás del flag.
+
 ## Compatibilidad
 
 - `mool snapshot export` / `snapshot.v1` no cambia: misma versión de esquema

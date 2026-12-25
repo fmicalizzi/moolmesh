@@ -167,17 +167,46 @@ def write_pid(pid: int) -> None:
     clear_stop_requested(pid)
 
 
+# Container markers checked by _in_container() (E20 change 7). Docker does not
+# set systemd's INVOCATION_ID: these markers (or the explicit
+# MOOLMESH_FOREGROUND=1) make `mool daemon start` stay in the foreground so
+# SIGTERM from `docker stop` is handled cleanly.
+_CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")
+
+
+def _truthy(value: str | None) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _in_container() -> bool:
+    """True inside a container (Docker/Podman/…) or with MOOLMESH_FOREGROUND=1."""
+    if _truthy(os.environ.get("MOOLMESH_FOREGROUND")):
+        return True
+    if (os.environ.get("container") or "").strip():
+        return True
+    return any(os.path.exists(marker) for marker in _CONTAINER_MARKERS)
+
+
 def _is_supervised() -> bool:
-    """Detect if running under a process supervisor (systemd, launchd, Docker)."""
-    return bool(os.environ.get("INVOCATION_ID") or os.environ.get("NOTIFY_SOCKET"))
+    """Detect if running under a supervisor (systemd, launchd, Docker).
+
+    Besides systemd/launchd markers, container detection (``/.dockerenv``,
+    ``/run/.containerenv``, ``container=`` in the environment) and the
+    explicit ``MOOLMESH_FOREGROUND=1`` make the daemon run in the foreground
+    and exit cleanly on SIGTERM (E20 change 7).
+    """
+    return bool(os.environ.get("INVOCATION_ID")
+                or os.environ.get("NOTIFY_SOCKET")
+                or _in_container())
 
 
 def _pid_is_supervised(pid: int) -> bool:
-    """Best-effort: was ``pid`` started by a supervisor?
+    """Best-effort: was ``pid`` started by a supervisor or in a container?
 
-    Linux: the process environment carries INVOCATION_ID (systemd) or
-    NOTIFY_SOCKET. Other platforms expose no reliable portable marker, so
-    this returns False there — callers use it only to warn, never to block.
+    Linux: the process environment carries INVOCATION_ID/NOTIFY_SOCKET
+    (systemd), MOOLMESH_FOREGROUND=1 or container= (container mode). Other
+    platforms expose no reliable portable marker, so this returns False there —
+    callers use it only to warn, never to block.
     """
     if not sys.platform.startswith("linux"):
         return False
@@ -185,7 +214,9 @@ def _pid_is_supervised(pid: int) -> bool:
         environ = Path(f"/proc/{pid}/environ").read_bytes()
     except OSError:
         return False
-    return b"INVOCATION_ID=" in environ or b"NOTIFY_SOCKET=" in environ
+    return any(marker in environ for marker in (
+        b"INVOCATION_ID=", b"NOTIFY_SOCKET=", b"MOOLMESH_FOREGROUND=",
+        b"container="))
 
 
 def _probe_host(host: str) -> str:

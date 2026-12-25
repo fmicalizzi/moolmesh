@@ -396,6 +396,22 @@ systemctl --user status moolmesh
 >
 > **Note:** `mool daemon start` auto-detects systemd (`$INVOCATION_ID`) and stays in the foreground, so `Type=simple` works correctly. Outside systemd, it double-forks as usual; `--foreground` forces the same behavior without the environment marker. When managed by systemd, use `systemctl --user stop/restart moolmesh` instead of `mool daemon stop/restart` — MoolMesh warns, but it cannot restart the unit for you.
 
+### Container (Docker)
+
+A small official image is included (`Dockerfile` + `.dockerignore`, base
+`python:3.12-slim`, non-root user, `HOME=/data` as a volume, `EXPOSE 5200` as
+documentation only). It installs MoolMesh from source with no dependencies and
+runs `mool daemon start --host 0.0.0.0 --port 5200` in the foreground; container
+detection (`/.dockerenv`, `/run/.containerenv`, `container=`, or
+`MOOLMESH_FOREGROUND=1`) makes `docker stop` a clean SIGTERM exit in under a
+second. `/health` is `healthy` without local agent folders; set
+`MOOLMESH_GITHUB_ONLY=1` (or `[daemon] github_only = true`) to skip local
+provider watchers explicitly. Secrets can come from files with the `*_FILE`
+convention (`GITHUB_TOKEN_FILE`, `LLM_API_KEY_FILE`, …) and are never logged.
+Build, run without publishing ports, persistence and a neutral Compose example
+are in [`docs/CONTAINER.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/CONTAINER.md)
+(español: [`docs/CONTAINER.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/CONTAINER.es.md)).
+
 ---
 
 ## Supported Agents
@@ -441,6 +457,8 @@ All `repo` subcommands default to the current directory when no path is given.
 
 **Coordination data ([`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md), contract `coordination.v1`, github.db migration 9, additive):** every Projects v2 card now stores all its fields with their types — single select, iteration, date, number and text — with date values kept separately; `projectsV2` and `fieldValues` are paginated, cards removed from a board disappear on the next read, and a project can be found by owner (organization or user) and number. Issues, PRs and comments are scanned for references **before** the body is truncated to 500 characters: `#n`, `owner/repo#n`, issue/PR URLs, closing keywords (`closes`, `fixes`, `resolves` and their forms), configured external codes (`[github] reference_patterns = ["TKT#\\d+", "ACME-\\d+"]` — nothing hardcoded) and parent/sub-issue links from the API; they live in `github_references` with their type and source (title, body, comment, api). Timeline events (closed, reopened and Project status/column changes) are stored in `github_issue_events` with previous/new value, actor and date, idempotently; `mool repo backfill-issue-events [PATH | --all-registered] [--limit N]` fills older cached issues and PRs, resumable. Dashboard, MCP and `mool snapshot export` keep their exact shape and bytes.
 
+**Activity export (`activity.v1`):** `mool activity export --since YYYY-MM-DD --until YYYY-MM-DD [--repo OWNER/REPO ...] [--output FILE] [--allow-incomplete]` prints a deterministic JSON document with the issues and PRs active in the range of local days (`[user] timezone`): state, dates, author, labels, milestone, PR stats/closes; their current Projects v2 board cards with every typed field (change 1); extracted references (change 2); and timeline status history (change 3), per repo with freshness. Exit codes `0` ok, `1` unknown repo/no data, `2` bad arguments, `3` period not covered by the last sync (override with `--allow-incomplete`). Contract: [`docs/schema/activity.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/activity.v1.md) (español: [`activity.v1.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/activity.v1.es.md)). Read-only over `github.db`, no GitHub API calls; `mool snapshot export`/`snapshot.v1` is unchanged.
+
 **Versioned snapshot export:** `mool snapshot export --repo OWNER/REPO --since YYYY-MM-DD --until YYYY-MM-DD [--format json] [--output FILE]` prints one repo's snapshot for a range of local days (`[user] timezone`): issues opened and closed in the period, totals at the cut, merged PRs with their stats (+/-, files, `closes` as `owner/repo#n`) and a `freshness` field — a stable, documented contract ([`docs/schema/snapshot.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/snapshot.v1.md), `schema_version` `1.0`) for tools that build on MoolMesh. Two exports of the same range are byte-identical (no generation time in the body); `--output` writes atomically. A range the repo's last GitHub sync does not cover (e.g. one that includes today) is refused with exit 3 unless `--allow-incomplete`, which marks it `freshness.complete = false`. Agents get the same payload from the MCP tool `get_snapshot(repo, since, until, allow_incomplete)`. It reads only `github.db` (no new API calls) and excluded repos answer as unregistered.
 
 **Per-device effort export (opt-in):** `mool device init [--label TEXT]` creates `~/.moolmesh/device.json` (mode 600: a random secret that never leaves the machine, your label, and a hash of the machine id — keep it out of dotfile sync). Then `mool effort export --org ORG --timezone IANA --since YYYY-MM-DD --until YYYY-MM-DD --repo OWNER/NAME [--repo …] | --repos-from FILE [--output FILE]` writes, for the **listed repos only**, one row per `(repo, local day, provider)` with `sessions` and `touches` ([`docs/schema/effort.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/effort.v1.md), `kind` `moolmesh.effort`). Without a repo list or without `device.json` it refuses; a `device.json` copied from another machine is refused until `mool device init --reset`. The device id in the file is `HMAC(secret, org)` — a different id per organization. Unlisted repos, `exclude_repos`/`exclude_owners` and folders without a remote add nothing (no row, no count, no total). `day` is the local day in `--timezone` (the organization's zone, not this machine's); `repo_id` is the numeric GitHub id, so a transferred repo keeps its series. The primary measure is days worked (distinct `day`s); `sessions`/`touches` are not additive across repos. The header carries `generated_at`, `data_through` and `stale` (the daemon's own record does not cover the period); re-exporting a period replaces it. Same data and arguments give identical `rows`. Read-only, no GitHub API calls, no author identities. `mool device show [--org ORG]` prints the label, the per-org id and whether the file belongs to this machine (never the secret).
@@ -474,6 +492,12 @@ token = "ghp_xxxxxxxxxxxxxxxxxxxx"
 ```
 
 Without a valid token, `mool repo add` still works — it ingests local git history, but Project Pulse (issues, PRs, milestones) won't have GitHub data.
+
+**Tokens per owner (opt-in):** in `config.toml`, `[github.tokens]` maps an owner (organization or user) to its own token, e.g. `acme = "file:/run/secrets/acme"` or `globex = "env:GLOBEX_TOKEN"`; each value can be `file:PATH`, `env:VAR` or a literal. The client picks the token by the repo owner for REST and GraphQL calls and falls back to the single global token above for owners without one, so existing configurations keep working. Values are never printed or logged; `mool doctor` lists only the owner names that have a token.
+
+**Secrets by file:** every secret environment variable accepts a `*_FILE` companion (`GITHUB_TOKEN_FILE`, `LLM_API_KEY_FILE`, `OPENAI_API_KEY_FILE`, …, and `<NAME>_FILE` for a tmux `key_env`); `[llm] api_key` and `[github] token` also accept `file:`/`env:`. Values are read at run time and never logged.
+
+**Remote commits (opt-in, off by default):** set `[github] remote_commits = true` to read the default branch's commits for clone-less `remote` repos through `GET /repos/{owner}/{repo}/commits` (needs the Contents read permission on the token). Commits are stored in the existing `git_commits` table, idempotently (`UNIQUE(repo_id, sha)` + `INSERT OR IGNORE`), and cloned repos are never fetched this way, so nothing is duplicated; without the flag or the permission those repos simply have no commits. Details in [`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md).
 
 ---
 
@@ -825,6 +849,7 @@ Commands:
   repo backfill-pr-stats Fetch +/-, files and closed issues of cached PRs
   repo backfill-issue-events Fetch timeline status history of cached issues and PRs
   snapshot export        Versioned JSON snapshot of a repo for a range of days
+  activity export        Versioned activity JSON: issues, PRs, board fields, links, history
   device init|show       Opt-in device identity for the effort export
   effort export          Per-device effort (listed repos, local days) as JSON
   workspace ...          Workspace axis: backfill, list, session, sessions, touches,

@@ -408,6 +408,23 @@ systemctl --user status moolmesh
 >
 > **Nota:** `mool daemon start` auto-detecta systemd (`$INVOCATION_ID`) y se queda en primer plano, así `Type=simple` funciona correctamente. Fuera de systemd hace double-fork como siempre; `--foreground` fuerza el mismo comportamiento sin la marca de entorno. Bajo systemd, usá `systemctl --user stop/restart moolmesh` en lugar de `mool daemon stop/restart` — MoolMesh avisa, pero no puede reiniciar la unit por vos.
 
+### Contenedor (Docker)
+
+Se incluye una imagen oficial chica (`Dockerfile` + `.dockerignore`, base
+`python:3.12-slim`, usuario sin privilegios, `HOME=/data` como volumen,
+`EXPOSE 5200` sólo como documentación). Instala MoolMesh desde el código fuente
+sin dependencias y corre `mool daemon start --host 0.0.0.0 --port 5200` en
+primer plano; la detección de contenedor (`/.dockerenv`, `/run/.containerenv`,
+`container=`, o `MOOLMESH_FOREGROUND=1`) hace que `docker stop` sea un SIGTERM
+limpio en menos de un segundo. `/health` es `healthy` sin carpetas locales de
+agentes; poné `MOOLMESH_GITHUB_ONLY=1` (o `[daemon] github_only = true`) para
+saltear explícitamente los watchers locales. Los secretos pueden venir de
+archivos con la convención `*_FILE` (`GITHUB_TOKEN_FILE`, `LLM_API_KEY_FILE`,
+…) y nunca se loguean. Construcción, ejecución sin publicar puertos,
+persistencia y un ejemplo de Compose neutro están en
+[`docs/CONTAINER.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/CONTAINER.es.md)
+(English: [`docs/CONTAINER.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/CONTAINER.md)).
+
 ---
 
 ## Agentes soportados
@@ -453,6 +470,8 @@ Todos los subcomandos de `repo` usan el directorio actual cuando no se especific
 
 **Datos de coordinación ([`docs/COORDINATION.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.es.md), contrato `coordination.v1`, migración 9 de github.db, aditiva):** cada tarjeta de Projects v2 guarda ahora todos sus campos con su tipo — single select, iteration, date, number y text — con las fechas aparte; `projectsV2` y `fieldValues` se paginan, las tarjetas quitadas de un tablero desaparecen en la lectura siguiente, y un proyecto se puede buscar por dueño (organización o usuario) y número. Las issues, PRs y comentarios se escanean buscando referencias **antes** de recortar el cuerpo a 500 caracteres: `#n`, `owner/repo#n`, URLs de issues/PR, palabras de cierre (`closes`, `fixes`, `resolves` y sus variantes), códigos externos configurables (`[github] reference_patterns = ["TKT#\\d+", "ACME-\\d+"]` — nada hardcodeado) y vínculos de padre/sub-issue desde la API; viven en `github_references` con su tipo y origen (título, cuerpo, comentario, api). Los eventos del timeline (cerrado, reabierto y cambios de estado/columna de Project) se guardan en `github_issue_events` con valor anterior/nuevo, actor y fecha, de forma idempotente; `mool repo backfill-issue-events [PATH | --all-registered] [--limit N]` completa issues y PRs viejas ya cacheadas, reanudable. El dashboard, el MCP y `mool snapshot export` conservan su forma y sus bytes exactos.
 
+**Export de actividad (`activity.v1`):** `mool activity export --since AAAA-MM-DD --until AAAA-MM-DD [--repo OWNER/REPO ...] [--output ARCHIVO] [--allow-incomplete]` imprime un JSON determinístico con las issues y PRs activas en el rango de días locales (`[user] timezone`): estado, fechas, autor, labels, milestone, stats/cierre de PRs; sus tarjetas actuales de Projects v2 con todos los campos tipados (cambio 1); referencias extraídas (cambio 2); e historial de estados del timeline (cambio 3), por repo con frescura. Códigos de salida `0` ok, `1` repo desconocido/sin datos, `2` argumentos inválidos, `3` período no cubierto por el último sync (se permite con `--allow-incomplete`). Contrato: [`docs/schema/activity.v1.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/activity.v1.es.md) (English: [`activity.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/activity.v1.md)). Sólo lectura de `github.db`, sin llamadas a la API de GitHub; `mool snapshot export`/`snapshot.v1` no cambia.
+
 **Export versionado de snapshots:** `mool snapshot export --repo OWNER/REPO --since AAAA-MM-DD --until AAAA-MM-DD [--format json] [--output ARCHIVO]` imprime el snapshot de un repo para un rango de días locales (`[user] timezone`): issues abiertas y cerradas en el período, totales al corte, PRs mergeadas con sus stats (+/-, archivos, `closes` como `owner/repo#n`) y un campo `freshness` — un contrato estable y documentado ([`docs/schema/snapshot.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/snapshot.v1.md), `schema_version` `1.0`) para herramientas que se apoyan en MoolMesh. Dos exports del mismo rango son idénticos byte a byte (sin hora de generación en el cuerpo); `--output` escribe de forma atómica. Un rango que el último sync de GitHub del repo no cubre (p. ej. uno que incluye hoy) se rechaza con exit 3 salvo `--allow-incomplete`, que lo marca `freshness.complete = false`. Los agentes obtienen el mismo payload con la herramienta MCP `get_snapshot(repo, since, until, allow_incomplete)`. Sólo lee `github.db` (ninguna llamada nueva a la API) y los repos excluidos responden como no registrados.
 
 **Export de esfuerzo por dispositivo (opt-in):** `mool device init [--label TEXTO]` crea `~/.moolmesh/device.json` (permisos 600: un secreto aleatorio que nunca sale de la máquina, tu etiqueta y un hash del id de la máquina — dejalo fuera de la sincronización de dotfiles). Después `mool effort export --org ORG --timezone IANA --since AAAA-MM-DD --until AAAA-MM-DD --repo OWNER/NAME [--repo …] | --repos-from ARCHIVO [--output ARCHIVO]` escribe, **sólo para los repos listados**, una fila por `(repo, día local, proveedor)` con `sessions` y `touches` ([`docs/schema/effort.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/effort.v1.md), `kind` `moolmesh.effort`). Sin lista de repos o sin `device.json` se rechaza; un `device.json` copiado de otra máquina se rechaza hasta `mool device init --reset`. El id de dispositivo del archivo es `HMAC(secreto, org)` — un id distinto por organización. Los repos no listados, `exclude_repos`/`exclude_owners` y las carpetas sin remote no aportan nada (ni fila, ni conteo, ni total). `day` es el día local en `--timezone` (la zona de la organización, no la de esta máquina); `repo_id` es el id numérico de GitHub, así un repo transferido conserva su serie. La medida principal son los días trabajados (`day` distintos); `sessions`/`touches` no se suman entre repos. El encabezado trae `generated_at`, `data_through` y `stale` (el registro del propio daemon no cubre el período); re-exportar un período lo reemplaza. Mismos datos y argumentos dan `rows` idénticas. Sólo lectura, sin llamadas a la API de GitHub, sin identidades de autor. `mool device show [--org ORG]` muestra la etiqueta, el id por org y si el archivo pertenece a esta máquina (nunca el secreto).
@@ -486,6 +505,12 @@ token = "ghp_xxxxxxxxxxxxxxxxxxxx"
 ```
 
 Sin un token válido, `mool repo add` funciona igual — ingesta el historial local de git, pero Project Pulse (issues, PRs, milestones) no tendrá datos de GitHub.
+
+**Tokens por dueño (opt-in):** en `config.toml`, `[github.tokens]` asocia un dueño (organización o usuario) con su propio token, p. ej. `acme = "file:/run/secrets/acme"` o `globex = "env:GLOBEX_TOKEN"`; cada valor puede ser `file:RUTA`, `env:VAR` o un literal. El cliente elige el token según el dueño del repo para las llamadas REST y GraphQL y, si el dueño no tiene uno, cae al token único global de arriba, así que las configuraciones existentes siguen funcionando. Los valores nunca se imprimen ni se loguean; `mool doctor` lista sólo los nombres de dueños que tienen token.
+
+**Secretos por archivo:** toda variable de entorno de secreto acepta una compañera `*_FILE` (`GITHUB_TOKEN_FILE`, `LLM_API_KEY_FILE`, `OPENAI_API_KEY_FILE`, …, y `<NAME>_FILE` para un `key_env` de tmux); `[llm] api_key` y `[github] token` también aceptan `file:`/`env:`. Los valores se leen al ejecutar y nunca se loguean.
+
+**Commits remotos (opt-in, apagado por defecto):** poné `[github] remote_commits = true` para leer los commits de la rama por defecto de los repos `remote` sin clon mediante `GET /repos/{owner}/{repo}/commits` (requiere permiso Contents de lectura en el token). Los commits se guardan en la tabla existente `git_commits`, de forma idempotente (`UNIQUE(repo_id, sha)` + `INSERT OR IGNORE`), y los repos clonados nunca se piden así, por lo que no se duplica nada; sin el flag o el permiso esos repos simplemente no tienen commits. Detalle en [`docs/COORDINATION.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.es.md).
 
 ---
 
@@ -837,6 +862,7 @@ Comandos:
   repo backfill-pr-stats Traer +/-, archivos e issues cerradas de PRs cacheadas
   repo backfill-issue-events Traer el historial de estados del timeline de issues y PRs cacheadas
   snapshot export        Snapshot JSON versionado de un repo para un rango de días
+  activity export        Export JSON de actividad versionado: issues, PRs, tablero, enlaces, historial
   device init|show       Identidad de dispositivo opt-in para el export de esfuerzo
   effort export          Esfuerzo por dispositivo (repos listados, días locales) en JSON
   workspace ...          Eje Workspace: backfill, list, session, sessions, touches,
