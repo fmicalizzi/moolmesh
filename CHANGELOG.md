@@ -8,6 +8,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ## [Unreleased]
 
+## [1.39.1] — 2026-12-25
+
 ### Fixed
 - **GitHub REST quota** — `GET /repos/{owner}/{repo}/milestones` now sends `If-None-Match` and the harvester stores its ETag (`_etags["owner/repo/milestones"]`): an unchanged repo answers `304`, spends no REST quota and skips the upsert (before, 53 repos polled every 60 s were 3,180 uncached requests/h). The ETags live in memory, so the first poll after a restart is a `200` per repo and then `304`s. The issues/PRs poll stops paging as soon as a full page reaches items strictly older than the newest `updated_at` already seen (the list is sorted `updated` desc); the full backfill (`max_pages=None`, `repo sync --all`) still reads every page.
 
