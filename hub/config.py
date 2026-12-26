@@ -131,6 +131,16 @@ class HubConfig:
     # Patrones regex de códigos externos que se extraen de issues/PRs (E19,
     # cambio 2). Configurable en [github] reference_patterns; nada hardcodeado.
     reference_patterns: list[str] = field(default_factory=list)
+    # Coordination data opt-ins ([github], all default false): everything
+    # that spends extra quota or disk is off by default (criterion B).
+    # board_fields: complete Projects v2 boards (typed fields, owner-level
+    # boards, content_repo, pruning, unchanged-board skip) and diffs.
+    github_board_fields: bool = False
+    # references: references from title/body/comments, comments poll and
+    # parent/sub-issue hierarchy (including repo sync --all backfill).
+    github_references: bool = False
+    # status_history: REST timeline + GraphQL status history + backfill.
+    github_status_history: bool = False
     # Emails de commit del owner (issue #36, decisión 1A). Un commit es "propio"
     # si su email de autor está en esta lista (comparación sin mayúsculas);
     # vacía → no se marca nada (comportamiento previo). NUNCA se exponen los
@@ -468,6 +478,12 @@ def _serialize_toml(config: HubConfig) -> str:
             lines.append(f'reference_patterns = [{pats}]')
     if config.github_remote_commits:
         lines.append("remote_commits = true")
+    if config.github_board_fields:
+        lines.append("board_fields = true")
+    if config.github_status_history:
+        lines.append("status_history = true")
+    if config.github_references:
+        lines.append("references = true")
     if config.github_project_interval_seconds != 60:
         lines.append("project_interval_seconds = "
                      f"{config.github_project_interval_seconds}")
@@ -856,6 +872,14 @@ def load_config() -> HubConfig:
         remote_commits = github.get("remote_commits", False)
         if isinstance(remote_commits, bool):
             config.github_remote_commits = remote_commits
+        for attr, key in (
+            ("github_board_fields", "board_fields"),
+            ("github_status_history", "status_history"),
+            ("github_references", "references"),
+        ):
+            value = github.get(key, False)
+            if isinstance(value, bool):
+                setattr(config, attr, value)
         raw_interval = github.get("project_interval_seconds")
         if (not isinstance(raw_interval, bool)
                 and isinstance(raw_interval, (int, float))

@@ -349,19 +349,21 @@ class GitHubHarvester:
             # sync. Recorded for the stale-data flag (#76).
             self._record_sync(repo_id)
         if status == 304:
-            try:
-                self._sync_issue_hierarchy(repo_id, owner, repo)
-            except Exception:
-                _log.warning("Issue hierarchy %s/%s: error inesperado", owner,
-                             repo, exc_info=True)
-            try:
-                # A card can move in Projects without changing the issue's
-                # updated_at; read the exact history of those elements even
-                # when the issues list is unchanged.
-                self._sync_issue_events(repo_id, owner, repo, [], {})
-            except Exception:
-                _log.warning("Issue events %s/%s: error inesperado", owner,
-                             repo, exc_info=True)
+            if self._references_enabled():
+                try:
+                    self._sync_issue_hierarchy(repo_id, owner, repo)
+                except Exception:
+                    _log.warning("Issue hierarchy %s/%s: error inesperado",
+                                 owner, repo, exc_info=True)
+            if self._status_history_enabled():
+                try:
+                    # A card can move in Projects without changing the issue's
+                    # updated_at; read the exact history of those elements even
+                    # when the issues list is unchanged.
+                    self._sync_issue_events(repo_id, owner, repo, [], {})
+                except Exception:
+                    _log.warning("Issue events %s/%s: error inesperado", owner,
+                                 repo, exc_info=True)
             return  # Sin cambios
         if data is None:
             return
@@ -382,30 +384,35 @@ class GitHubHarvester:
             _log.warning("PR stats %s/%s: error inesperado", owner, repo,
                          exc_info=True)
 
-        # E19 change 2: references from the FULL title/body before truncation
-        patterns = self._reference_patterns()
-        try:
-            store_issue_references(self._store, repo_id, owner, repo, data,
-                                   patterns)
-        except Exception:
-            _log.warning("References %s/%s: error inesperado", owner, repo,
-                         exc_info=True)
-        try:
-            self._sync_issue_hierarchy(repo_id, owner, repo)
-        except Exception:
-            _log.warning("Issue hierarchy %s/%s: error inesperado", owner, repo,
-                         exc_info=True)
-        try:
-            self._sync_comments(repo_id, owner, repo, patterns)
-        except Exception:
-            _log.warning("Comments %s/%s: error inesperado", owner, repo,
-                         exc_info=True)
-        # E19 change 3: timeline events (closed/reopened/project status)
-        try:
-            self._sync_issue_events(repo_id, owner, repo, data, prev_issues)
-        except Exception:
-            _log.warning("Issue events %s/%s: error inesperado", owner, repo,
-                         exc_info=True)
+        # E19 change 2: references from the FULL title/body before truncation.
+        # Gated by [github] references (default false): off, nothing extra is
+        # requested or stored.
+        if self._references_enabled():
+            patterns = self._reference_patterns()
+            try:
+                store_issue_references(self._store, repo_id, owner, repo, data,
+                                       patterns)
+            except Exception:
+                _log.warning("References %s/%s: error inesperado", owner, repo,
+                             exc_info=True)
+            try:
+                self._sync_issue_hierarchy(repo_id, owner, repo)
+            except Exception:
+                _log.warning("Issue hierarchy %s/%s: error inesperado", owner,
+                             repo, exc_info=True)
+            try:
+                self._sync_comments(repo_id, owner, repo, patterns)
+            except Exception:
+                _log.warning("Comments %s/%s: error inesperado", owner, repo,
+                             exc_info=True)
+        # E19 change 3: timeline events (closed/reopened/project status),
+        # gated by [github] status_history (default false).
+        if self._status_history_enabled():
+            try:
+                self._sync_issue_events(repo_id, owner, repo, data, prev_issues)
+            except Exception:
+                _log.warning("Issue events %s/%s: error inesperado", owner, repo,
+                             exc_info=True)
 
         # Push cambios significativos a SSE
         if self._sse_buffer is not None and issues:
@@ -424,6 +431,26 @@ class GitHubHarvester:
         raw = getattr(cfg, "reference_patterns", None) or []
         return [str(p) for p in raw if str(p).strip()]
 
+    def _config_flag(self, attr: str) -> bool:
+        """Read a boolean [github] option (missing/unreadable config = off)."""
+        try:
+            cfg = self._get_cached_config()
+        except Exception:
+            return False
+        return bool(getattr(cfg, attr, False))
+
+    def _board_fields_enabled(self) -> bool:
+        """Full Projects v2 boards ([github] board_fields, default false)."""
+        return self._config_flag("github_board_fields")
+
+    def _references_enabled(self) -> bool:
+        """References, comments and hierarchy ([github] references, default false)."""
+        return self._config_flag("github_references")
+
+    def _status_history_enabled(self) -> bool:
+        """Timeline/GraphQL status history and diffs ([github] status_history, default false)."""
+        return self._config_flag("github_status_history")
+
     def _sync_issue_hierarchy(self, repo_id: int, owner: str,
                               repo: str) -> None:
         """Fetch parent/sub-issue links for pending cached issues.
@@ -432,7 +459,10 @@ class GitHubHarvester:
         ``updated_at``: a burst larger than ``MAX_HIERARCHY_PER_POLL`` drains
         over the next polls (including 304 polls), and cached issues from
         before the marker existed are filled without waiting for an edit.
+        Only with ``[github] references = true`` (default off).
         """
+        if not self._references_enabled():
+            return
         try:
             pending = list(self._store.list_issues_missing_hierarchy(repo_id))
         except (AttributeError, TypeError):
@@ -451,7 +481,12 @@ class GitHubHarvester:
 
     def _sync_comments(self, repo_id: int, owner: str, repo: str,
                        patterns: list[str]) -> None:
-        """Poll issue/PR comments (ETag) and extract their references."""
+        """Poll issue/PR comments (ETag) and extract their references.
+
+        Only with ``[github] references = true`` (default off).
+        """
+        if not self._references_enabled():
+            return
         etag_key = f"{owner}/{repo}/comments"
         etag = self._etags.get(etag_key)
         result = self._client.list_issue_comments(owner, repo, etag=etag)
@@ -473,7 +508,10 @@ class GitHubHarvester:
         Elements with Projects movement captured as a poll diff whose exact
         history is still pending come first, so a column change is covered in
         the report window even when the issue's ``updated_at`` did not change.
+        Only with ``[github] status_history = true`` (default off).
         """
+        if not self._status_history_enabled():
+            return
         todo: list[int] = []
         seen: set[int] = set()
         getter = getattr(self._store,
@@ -798,15 +836,22 @@ class GitHubHarvester:
             self._mark_stored_projects_failed(repo_id, "GraphQL rate limit")
             cycle["repo_list_ok"][repo_id] = False
             return
+        board_fields = self._board_fields_enabled()
         repo_projects = self._get_repo_projects(repo_id, owner, repo)
         repo_list_ok = isinstance(repo_projects, list)
         projects: list[dict] = list(repo_projects) if repo_list_ok else []
         linked_ids = {str(p.get("id")) for p in projects
                       if isinstance(p, dict) and p.get("id")}
-        owner_projects = self._get_owner_projects(owner)
-        owner_list_ok = isinstance(owner_projects, list)
+        # Owner-level discovery is opt-in with [github] board_fields (default
+        # off): the default lite read only sees boards linked to the repo.
+        if board_fields:
+            owner_projects = self._get_owner_projects(owner)
+            owner_list_ok = isinstance(owner_projects, list)
+        else:
+            owner_projects = []
+            owner_list_ok = True
         extra: list[dict] = []
-        if owner_list_ok:
+        if board_fields and owner_list_ok:
             for project in owner_projects:
                 if not isinstance(project, dict):
                     continue
@@ -838,7 +883,7 @@ class GitHubHarvester:
         if not combined:
             cycle["repo_list_ok"][repo_id] = repo_list_ok
             cycle["repo_projects"][repo_id] = set()
-            if repo_list_ok:
+            if repo_list_ok and board_fields:
                 removed = self._store.prune_unassigned_project_items(repo_id)
                 if removed:
                     _log.info("Projects %s/%s: %d tarjetas viejas sin proyecto "
@@ -872,20 +917,32 @@ class GitHubHarvester:
         cycle["repo_list_ok"][repo_id] = repo_list_ok
         cycle["repo_names"][repo_id] = f"{owner}/{repo}"
 
-    def _fetch_project_items(self, project_id: str,
-                             project_title: str) -> list[dict] | None:
-        """Read every card page of one board once (None on failed read)."""
+    def _fetch_project_items(self, project_id: str, project_title: str,
+                             lite: bool = False) -> list[dict] | None:
+        """Read every card page of one board once (None on failed read).
+
+        With ``lite=True`` (default config, ``board_fields = false``) it asks
+        for the 1.39.1-shaped read (Status among the first 10 field values,
+        no typed fields, no content_repo) and strips any extra keys a stub
+        client might return, so nothing beyond the lite model is stored.
+        """
+        if lite and hasattr(type(self._client), "get_project_items_lite"):
+            getter = self._client.get_project_items_lite
+        else:
+            getter = self._client.get_project_items
         all_items: list[dict] = []
         cursor = None
         seen_cursors: set[str] = set()
         while True:
-            items, next_cursor, has_next = self._client.get_project_items(
-                project_id, after=cursor)
+            items, next_cursor, has_next = getter(project_id, after=cursor)
             if items is None:
                 return None
             for item in items:
                 item["project_title"] = project_title
                 item["project_id"] = project_id
+                if lite:
+                    item["fields"] = []
+                    item.pop("content_repo", None)
             all_items.extend(items)
             if not has_next:
                 break
@@ -967,7 +1024,14 @@ class GitHubHarvester:
         plans = cycle.get("plans") or {}
         if not plans:
             return
-        updates = self._fetch_projects_updated_at(plans)
+        board_fields = self._board_fields_enabled()
+        status_history = self._status_history_enabled()
+        # The batched updatedAt check only exists for the full board read
+        # (board_fields = true). With the default lite read every board is
+        # read once per cycle with the 1.39.1-shaped query — never more
+        # requests than 1.39.1 (lists are cached, reads deduped by project).
+        updates = (self._fetch_projects_updated_at(plans)
+                   if board_fields else None)
         refresh_seconds = self._project_full_refresh_seconds()
         now = time.time()
         success_pids: set[str] = set()
@@ -985,42 +1049,45 @@ class GitHubHarvester:
             repo_ids = [int(link["repo_id"]) for link in links]
             if not repo_ids:
                 continue
-            failures = max((int(link.get("failures") or 0)
-                            for link in links), default=0)
-            last_ok = [link.get("last_read_ok_at") for link in links]
-            new_link = any(not value for value in last_ok)
-            stored_updated = next(
-                (str(link.get("project_updated_at") or "")
-                 for link in links if link.get("project_updated_at")), "")
-            refresh_due = False
-            if refresh_seconds > 0:
-                parsed: list[datetime] = []
-                bad = False
-                for value in last_ok:
-                    if not value:
-                        continue
-                    try:
-                        parsed.append(datetime.fromisoformat(str(value)))
-                    except (TypeError, ValueError):
-                        bad = True
-                if bad or not parsed:
-                    refresh_due = True
-                else:
-                    try:
-                        oldest = min(parsed)
-                        refresh_due = (
-                            now - oldest.timestamp()) >= refresh_seconds
-                    except (TypeError, ValueError, OverflowError):
+            fetched = None
+            if board_fields:
+                failures = max((int(link.get("failures") or 0)
+                                for link in links), default=0)
+                last_ok = [link.get("last_read_ok_at") for link in links]
+                new_link = any(not value for value in last_ok)
+                stored_updated = next(
+                    (str(link.get("project_updated_at") or "")
+                     for link in links if link.get("project_updated_at")), "")
+                refresh_due = False
+                if refresh_seconds > 0:
+                    parsed: list[datetime] = []
+                    bad = False
+                    for value in last_ok:
+                        if not value:
+                            continue
+                        try:
+                            parsed.append(datetime.fromisoformat(str(value)))
+                        except (TypeError, ValueError):
+                            bad = True
+                    if bad or not parsed:
                         refresh_due = True
-            read_due = (new_link or failures > 0 or not stored_updated
-                        or refresh_due)
-            fetched = (None if updates is None else updates.get(pid))
-            changed = not fetched or fetched != stored_updated
-            if not read_due and not changed:
-                self._ensure_project_copies(pid, repo_ids)
-                success_pids.add(pid)
-                continue
-            items = self._fetch_project_items(pid, title)
+                    else:
+                        try:
+                            oldest = min(parsed)
+                            refresh_due = (
+                                now - oldest.timestamp()) >= refresh_seconds
+                        except (TypeError, ValueError, OverflowError):
+                            refresh_due = True
+                read_due = (new_link or failures > 0 or not stored_updated
+                            or refresh_due)
+                fetched = (None if updates is None else updates.get(pid))
+                changed = not fetched or fetched != stored_updated
+                if not read_due and not changed:
+                    self._ensure_project_copies(pid, repo_ids)
+                    success_pids.add(pid)
+                    continue
+            items = self._fetch_project_items(pid, title,
+                                              lite=not board_fields)
             if items is None:
                 reason = self._graphql_last_error(owner) or "incomplete read"
                 self._record_project_failure(repo_ids[0], pid, reason)
@@ -1031,11 +1098,14 @@ class GitHubHarvester:
                 continue
             for rid in repo_ids:
                 self._store.upsert_project_items(
-                    rid, items, prune=True, project_ids=[pid])
+                    rid, items, prune=board_fields, project_ids=[pid],
+                    record_diffs=status_history and board_fields)
             self._record_project_success(repo_ids[0], pid,
                                          updated_at=fetched)
             success_pids.add(pid)
 
+        if not board_fields:
+            return
         for repo_id, pids in (cycle.get("repo_projects") or {}).items():
             if not cycle.get("repo_list_ok", {}).get(repo_id):
                 continue

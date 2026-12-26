@@ -2107,6 +2107,23 @@ _VIDEO_EXTS = frozenset({
 _DELIVERABLE_EXTS = _IMAGE_EXTS | _VIDEO_EXTS
 
 
+def _sqlite_has_tables(db_path: str) -> bool:
+    """True when ``db_path`` is a readable SQLite file with at least one table."""
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error:
+        return False
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table'"
+            " AND name NOT LIKE 'sqlite_%' LIMIT 1").fetchone()
+        return row is not None
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
 def _github_followed_projects(
     github_db: str, workspace_db: str, tz: Any,
 ) -> dict[str, dict[str, str]]:
@@ -2485,11 +2502,12 @@ def _portfolio_production(
             workspace_db, github_db, window=(start, today), tz=tz,
             team=team if team.per_contributor else None,
             fallback_repo_key=True)
-        if os.path.exists(workspace_db):
+        if os.path.exists(workspace_db) and _sqlite_has_tables(workspace_db):
             # Reuse the fallback map computed above (empty when every edge
             # carried its own clock): the state layer would need the SAME scan,
             # so hand it in and events.db is read once, not twice (hot-path
-            # invariant).
+            # invariant). An empty/table-less file is skipped so a read never
+            # creates the schema (E20b).
             store = WorkspaceStore(Path(workspace_db))
             try:
                 try:
@@ -2546,7 +2564,11 @@ def _portfolio_production(
     # effort 0, its real outcome and an explicit no-local-sessions mark — never
     # a silent zero. Rows for projects that already have sessions are untouched.
     try:
-        github_rows = _github_followed_projects(github_db, workspace_db, tz)
+        # Privacy guard (change 9): under hide_project_names no GitHub-only
+        # row is added — it would reveal the existence, count and outcome of
+        # repos with no local sessions beyond what 1.39.1 showed.
+        github_rows = ({} if hide else
+                       _github_followed_projects(github_db, workspace_db, tz))
     except Exception:
         _log.exception("followed GitHub repos failed; rows omitted")
         github_rows = {}

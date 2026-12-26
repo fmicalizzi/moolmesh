@@ -63,6 +63,32 @@ class TestMilestoneEtag:
                 "acme", "widget", etag='"prev"')
         assert status == 304 and data is None and etag == '"prev"'
 
+    def test_real_weak_etag_roundtrip(self):
+        client = GitHubClient("t")
+        resp = _response([], etag='W/"weak-1"')
+        with patch("urllib.request.urlopen", return_value=resp):
+            status, data, etag = client.list_milestones("acme", "widget")
+        assert status == 200 and data == [] and etag == 'W/"weak-1"'
+        with patch("urllib.request.urlopen",
+                   side_effect=_not_modified('W/"weak-1"')) as mock_urlopen:
+            status, data, etag = client.list_milestones(
+                "acme", "widget", etag=etag)
+        assert status == 304 and data is None and etag == 'W/"weak-1"'
+        request = mock_urlopen.call_args[0][0]
+        assert request.get_header("If-none-match") == 'W/"weak-1"'
+
+    def test_etag_and_rate_headers_are_case_insensitive(self):
+        client = GitHubClient("t")
+        resp = _response([], etag='W/"lower"')
+        resp.headers = {"etag": 'W/"lower"',
+                        "x-ratelimit-remaining": "4321",
+                        "x-ratelimit-reset": "2000"}
+        with patch("urllib.request.urlopen", return_value=resp):
+            status, data, etag = client.list_milestones("acme", "widget")
+        assert status == 200 and etag == 'W/"lower"'
+        assert client._rest_limits["t"]["remaining"] == 4321
+        assert client._rate_remaining == 4321
+
     def test_harvester_stores_etag_and_skips_upsert_on_304(self, tmp_path):
         store = GitStore(db_path=tmp_path / "github.db")
         store.register_repo(_repo_cfg())

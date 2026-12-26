@@ -15,7 +15,7 @@ import pytest
 from hub.cache.git_store import (
     GitStore, _COORDINATION_SCHEMA, _PR_STATS_SCHEMA, _SCHEMA,
 )
-from hub.config import RepoConfig
+from hub.config import HubConfig, RepoConfig
 from hub.harvesters.github_harvester import GitHubHarvester
 from hub.integrations.github_client import GitHubClient
 
@@ -166,7 +166,9 @@ class TestBoardFailuresHarvester:
         client.get_owner_projects_v2 = lambda owner: None
         client.last_error = "HTTP 500"
         h = GitHubHarvester(store, client)
-        h._poll_projects(1, "acme", "widget")
+        with patch.object(h, "_get_cached_config",
+                          return_value=HubConfig(github_board_fields=True)):
+            h._poll_projects(1, "acme", "widget")
         failed = store.list_failed_projects(1)
         assert failed and failed[0]["project_id"] == "P1"
         assert failed[0]["failures"] == 1
@@ -175,7 +177,9 @@ class TestBoardFailuresHarvester:
         client.get_owner_projects_v2 = lambda owner: [
             {"id": "P1", "title": "Board", "number": 4}]
         h2 = GitHubHarvester(store, client)
-        h2._poll_projects(1, "acme", "widget")
+        with patch.object(h2, "_get_cached_config",
+                          return_value=HubConfig(github_board_fields=True)):
+            h2._poll_projects(1, "acme", "widget")
         assert store.list_failed_projects(1) == []
 
     def test_repo_linked_projects_discovered_once_per_ttl(self, store):

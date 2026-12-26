@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from hub.cache.git_store import GitStore, _SCHEMA
-from hub.config import RepoConfig
+from hub.config import HubConfig, RepoConfig
 from hub.harvesters.github_harvester import GitHubHarvester
 from hub.integrations.github_client import GitHubClient
 
@@ -307,14 +307,16 @@ class TestHarvesterProjects:
              "title": "B", "status": "Done", "fields": []},
         ])
         h = GitHubHarvester(store, client)
-        h._poll_projects(1, "acme", "widget")
-        items = store.list_project_items(1)
-        assert {i["item_id"] for i in items} == {"a", "b"}
-        assert all(i["project_id"] == "P1" for i in items)
-        assert store.find_project_by_owner_number("acme", 4)["project_id"] == "P1"
-        # A card taken off the board vanishes on the next read.
-        client.items = [client.items[0]]
-        h._poll_projects(1, "acme", "widget")
+        cfg = HubConfig(github_board_fields=True)
+        with patch.object(h, "_get_cached_config", return_value=cfg):
+            h._poll_projects(1, "acme", "widget")
+            items = store.list_project_items(1)
+            assert {i["item_id"] for i in items} == {"a", "b"}
+            assert all(i["project_id"] == "P1" for i in items)
+            assert store.find_project_by_owner_number("acme", 4)["project_id"] == "P1"
+            # A card taken off the board vanishes on the next read.
+            client.items = [client.items[0]]
+            h._poll_projects(1, "acme", "widget")
         assert [i["item_id"] for i in store.list_project_items(1)] == ["a"]
         assert store.get_project_board(1)["Todo"][0]["item_id"] == "a"
 

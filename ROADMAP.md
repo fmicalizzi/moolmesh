@@ -308,6 +308,14 @@ Deferred out of the epic:
 
 A coordinator's view of an organization's delivery — what was delivered, by whom and when, across all its repos — proposed from a real multi-repo use case ([`docs/proposals/mool-ops/`](docs/proposals/mool-ops/DECISIONS.md)). The engine (chained snapshots, organization registry, round reports in a private data repo) is a **companion package**, because it needs CI, a GitHub App and writes that MoolMesh core does not do. **The core gaps are all shipped:** stale-data flag + autostart (#76, `v1.27.2`), local day and time windows (#81, `v1.28.0`), per-PR stats (#80, `v1.29.0`), board and remote-only repos and clients spanning several owners (#93, #94, #95, `v1.30.0`), a versioned snapshot export as the engine's contract (#82, `v1.31.0`), an opt-in per-contributor breakdown (#83, `v1.35.0`) and per-device effort export (#140, `v1.36.0`). The engine lives in its own repo (`fmicalizzi/mool-ops`, private until its first release) and reads MoolMesh only through `mool snapshot export` and `mool effort export`, never its SQLite files.
 
+### Coordination data — views (after v1.40)
+
+Coordination data lands in v1.40 as an opt-in, read-only data source (contract `coordination.v1` 1.1, `activity.v1` 1.1); these views come after it.
+
+- **Project Pulse — overdue and epic progress (after v1.40):** show overdue cards and open issues (using the board date field) and epic → sub-issue closed/total progress from the coordination tables, read-only over `github.db`, with the shared filter bar and the single project identity / privacy model (COHERENCIA points 1 and 2). Only when the coordination data options are enabled.
+- **Code Timeline — status changes as events (after v1.40):** surface `github_issue_events` (`closed`/`reopened`/`status_changed`) on the Timeline as dated events with their provenance (`timeline`/`graphql`/`diff`), behind the same shared filter bar.
+- **Coordination views kept private (dev/coordinacion-auditoria):** the `/coordination` audit screen is not shipped in 1.40; revisit it as focused Pulse/Timeline aggregates once the owner decisions on the shared filter bar, project identity and the `hide_project_names` privacy model (P0 (1)) land.
+
 ### Provider pipeline (Breadth — VISION §5)
 
 Low-effort first: **Aider**, **Pi**, **Goose**; autonomous agents (Hermes, Odysseus) after schema confirmation; Copilot CLI once its format is confirmed. Enabler first: a provider template + auto-detection so a provider is only its quartet. The Workspace filesystem floor (Phase B) gives never-seen agents baseline output visibility for free — lowering the cost of every future provider.

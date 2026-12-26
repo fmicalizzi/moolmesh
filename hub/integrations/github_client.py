@@ -213,10 +213,11 @@ class GitHubClient:
                 return 0, {}, b""
             break
 
-        # Track rate limit
-        if "X-RateLimit-Remaining" in resp_headers:
+        # Track rate limit (header names are case-insensitive)
+        remaining = self._header(resp_headers, "X-RateLimit-Remaining")
+        if remaining is not None:
             try:
-                self._rate_remaining = int(resp_headers["X-RateLimit-Remaining"])
+                self._rate_remaining = int(remaining)
             except ValueError:
                 pass
         if rest:
@@ -260,7 +261,7 @@ class GitHubClient:
         if status == 304:
             return 304, None, etag
         if status == 200:
-            new_etag = resp_headers.get("ETag")
+            new_etag = self._header(resp_headers, "ETag")
             data = None
             if body:
                 try:
@@ -1085,6 +1086,100 @@ class GitHubClient:
             })
 
         return items, page_info.get("endCursor"), page_info.get("hasNextPage", False)
+
+    def get_project_items_lite(self, project_id: str,
+                               after: str | None = None,
+                               owner: str | None = None
+                               ) -> tuple[list[dict] | None, str | None, bool]:
+        """Lite read of a board's cards (default when board_fields is off).
+
+        Same scope as 1.39.1: the ``Status`` field among the first 10
+        ``fieldValues``, no typed fields, no ``content_repo``, 100 cards per
+        page. Returns ``(items, end_cursor, has_next)``; ``(None, None,
+        False)`` on a failed/invalid read so the caller keeps the old board.
+        """
+        query = """
+        query($projectId: ID!, $after: String) {
+          node(id: $projectId) {
+            ... on ProjectV2 {
+              items(first: 100, after: $after) {
+                nodes {
+                  id
+                  fieldValues(first: 10) {
+                    nodes {
+                      ... on ProjectV2ItemFieldSingleSelectValue {
+                        name
+                        field { ... on ProjectV2SingleSelectField { name } }
+                      }
+                    }
+                  }
+                  content {
+                    ... on Issue { title number state
+                      assignees(first: 5) { nodes { login } }
+                    }
+                    ... on PullRequest { title number state merged
+                      assignees(first: 5) { nodes { login } }
+                    }
+                    ... on DraftIssue { title id }
+                  }
+                }
+                pageInfo { hasNextPage endCursor }
+              }
+            }
+          }
+        }"""
+        variables: dict[str, Any] = {"projectId": project_id}
+        if after:
+            variables["after"] = after
+        owner = owner or self._project_owners.get(str(project_id))
+        data = self.graphql(query, variables, owner=owner)
+        node = data.get("node") if isinstance(data, dict) else None
+        if not isinstance(node, dict):
+            if data is not None:
+                _log.warning("Project %s: respuesta sin node válido;"
+                             " se conserva el tablero", project_id)
+            return None, None, False
+        items_data = node.get("items")
+        if not isinstance(items_data, dict):
+            _log.warning("Project %s: respuesta sin items válida;"
+                         " se conserva el tablero", project_id)
+            return None, None, False
+        nodes = items_data.get("nodes") or []
+        page_info = items_data.get("pageInfo") or {}
+        items = []
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            content = node.get("content") or {}
+            if not content:
+                continue
+            status = None
+            for fv in (node.get("fieldValues") or {}).get("nodes") or []:
+                if not isinstance(fv, dict):
+                    continue
+                field_info = fv.get("field") or {}
+                if str(field_info.get("name") or "").lower() == "status":
+                    status = fv.get("name")
+                    break
+            if "number" in content and "merged" in content:
+                content_type = "PullRequest"
+            elif "number" in content:
+                content_type = "Issue"
+            else:
+                content_type = "DraftIssue"
+            items.append({
+                "item_id": node.get("id"),
+                "content_type": content_type,
+                "content_number": content.get("number"),
+                "title": content.get("title", ""),
+                "state": content.get("state", ""),
+                "status": status,
+                "assignees": [a["login"] for a in
+                              (content.get("assignees") or {}).get("nodes", [])
+                              if isinstance(a, dict) and "login" in a],
+            })
+        return items, page_info.get("endCursor"), bool(
+            page_info.get("hasNextPage", False))
 
     # --- Issue comments, hierarchy and timeline ---
 

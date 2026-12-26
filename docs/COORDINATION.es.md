@@ -28,38 +28,101 @@ de tarjetas). No se borra ni renombra ninguna columna existente, no se reescribe
 Todo es **observación de solo lectura**: MoolMesh llama a GitHub sólo con GET y
 consultas GraphQL, nunca escribe en GitHub.
 
+**MoolMesh como fuente de datos de coordinación.** MoolMesh puede servir como
+fuente local de sólo lectura de datos de coordinación para un consumidor
+externo (por ejemplo un centinela que corre en otro lado): guarda este dataset
+en `github.db` y lo expone mediante `mool activity export` (`activity.v1` 1.1)
+y las herramientas MCP de sólo lectura de §6, bajo este contrato. Todo lo que
+gasta cuota o disco extra de GitHub está **apagado por defecto**
+(`[github] board_fields`, `status_history`, `references` y `remote_commits`);
+con los defaults el daemon mantiene la lectura lite de Projects de 1.39.1 y
+pide a GitHub lo mismo o menos que en 1.39.1. El dataset completo se prende por
+función (ver Configuración y cada sección).
+
 ## Configuración
 
 ```toml
 # ~/.moolmesh/config.toml
 [github]
+# Datos de coordinación: todo opt-in y apagado por defecto (criterio B)
+board_fields = false                   # tableros Projects v2 completos: campos tipados, por dueño, content_repo, salteo por updatedAt (false por defecto)
+status_history = false                 # timeline REST + historial de estados GraphQL + diffs de campos de opción (false por defecto)
+references = false                     # referencias de título/cuerpo/comentarios + poll de comentarios + jerarquía (false por defecto)
+remote_commits = false                 # commits de la rama por defecto de repos remotos (false por defecto)
 reference_patterns = ["TKT#\\d+", "ACME-\\d+"]
 project_interval_seconds = 60          # cadencia del poll de Projects (60 por defecto)
-project_full_refresh_minutes = 30      # lectura completa de seguridad (30 por defecto; 0 la desactiva)
+project_full_refresh_minutes = 30      # lectura completa de seguridad (30 por defecto; 0 la desactiva; board_fields)
 issues_interval_seconds = 60           # cadencia del poll de issues/PRs (60 por defecto)
 milestones_interval_seconds = 60       # cadencia del poll de milestones (60 por defecto)
 min_remaining = 0                      # pausa REST por debajo de esta cuota (0 = nunca)
 ```
 
+**Opt-in de coordinación (apagado por defecto).** Un usuario con la config por
+defecto pide a GitHub lo mismo o menos que en 1.39.1: con las tres opciones
+apagadas el daemon lee Projects en la forma lite de 1.39.1 (sólo tableros
+vinculados al repo, `Status` entre los primeros 10 `fieldValues`, sin campos
+tipados ni `content_repo`), no pide comentarios, jerarquía, timeline ni
+historial de estados GraphQL, no escribe referencias, eventos ni marcas de
+sync, y `repo sync --all` no rellena referencias ni jerarquía. Los arreglos de
+cuota de §1 y §7 (caché de listas de repos, dedupe por ciclo, ETag/corte de
+paginación, guardia GraphQL) siguen activos. Para el centinela, prender las
+tres:
+
+```toml
+[github]
+board_fields = true     # tableros completos: campos tipados, tableros por dueño, content_repo, diffs, salteo por updatedAt
+status_history = true   # timeline REST + estado GraphQL + diffs; backfill-issue-events sigue siendo manual
+references = true       # referencias de título/cuerpo/comentario + poll de comentarios + jerarquía padre/sub-issue
+```
+
+- `board_fields = true` — tableros Projects v2 completos (§1): cada campo con
+  su tipo, tableros por dueño, `content_repo`, poda de tarjetas quitadas y el
+  salteo en lote por `ProjectV2.updatedAt`. Costo con tableros: ~1 pt/ciclo por
+  el lote `updatedAt` más ~6 pts/h por lista de repo (cacheada 10 min) más las
+  tarjetas que cambian; escenario de 50 repos y 22 tableros: ~586–610 pts/h.
+  Apagado: lectura lite de 1.39.1, una lectura por tablero por ciclo (dedupe
+  entre repos vinculados, listas cacheadas 10 min), sin descubrimiento por
+  dueño ni campos tipados.
+- `status_history = true` — historial de estados (§3): timeline REST por
+  elemento nuevo/editado (tope 20/poll por repo), historial de `Status` por
+  GraphQL, diffs de poll de campos de opción, `github_issue_events` /
+  `github_issue_event_sync`. El comando manual `mool repo
+  backfill-issue-events` nunca corre solo. Apagado: sin lecturas de
+  timeline/status, sin diffs ni eventos; el comando sigue disponible. Los
+  diffs de campos de opción también necesitan `board_fields = true` (la
+  lectura lite no tiene campos tipados); sin eso sólo se registran eventos de
+  timeline/GraphQL.
+- `references = true` — referencias y comentarios (§2): referencias del
+  título/cuerpo completo antes de recortar, poll de comentarios (ETag) y
+  jerarquía padre/sub-issue (50 issues/poll por repo); `repo sync --all` las
+  completa. Apagado: no se piden, guardan ni backfillean referencias,
+  comentarios ni jerarquía.
+- `remote_commits = true` — commits de repos remotos sin clon (§5).
+
 `[github] reference_patterns` es una lista de expresiones regulares de Python
 para códigos externos (tickets de otro tracker, códigos internos, …) que se
-extraen de issues y PRs. Nada está hardcodeado: si la clave falta o está
-vacía, no se generan referencias `external`. Las regex inválidas se ignoran con
-un aviso en el log (`reference_patterns: patrón inválido …`). La clave se
-escribe sólo si tiene contenido; un config sin ella no cambia al guardarse.
+extraen de issues y PRs con `references = true`. Nada está hardcodeado: si la
+clave falta o está vacía, no se generan referencias `external`. Las regex
+inválidas se ignoran con un aviso en el log (`reference_patterns: patrón
+inválido …`). La clave se escribe sólo si tiene contenido; un config sin ella
+no cambia al guardarse.
 
 `[github] project_interval_seconds` fija la cadencia del poll de Projects en
 segundos (`60` por defecto, igual que antes; valores `<= 0` o no numéricos
 vuelven a 60). `[github] project_full_refresh_minutes` fija cada cuántos
 minutos se hace una lectura completa de seguridad de las tarjetas (`30` por
 defecto; `0` desactiva la lectura completa periódica y confía sólo en el
-chequeo de `updatedAt`). `[github] issues_interval_seconds` (`60` por defecto;
-antes `15`) y `[github] milestones_interval_seconds` (`60` por defecto) fijan
-las cadencias de los polls REST. `[github] min_remaining` (`0` por defecto,
-nunca pausa) es el piso de cuota REST de §8. Las cinco claves son opcionales y
-`save_config` las escribe sólo si difieren de su valor por defecto.
+chequeo de `updatedAt`; aplica con `board_fields = true`).
+`[github] issues_interval_seconds` (`60` por defecto; antes `15`) y
+`[github] milestones_interval_seconds` (`60` por defecto) fijan las cadencias
+de los polls REST. `[github] min_remaining` (`0` por defecto, nunca pausa) es
+el piso de cuota REST de §7. Las claves son opcionales y `save_config` las
+escribe sólo si difieren de su valor por defecto (`board_fields`,
+`status_history`, `references` y `remote_commits` sólo si son `true`).
 
 ## 1. Tableros Projects v2 completos
+
+**Opt-in:** se prende con `[github] board_fields = true` (`false` por defecto). Apagado, el daemon mantiene la lectura lite de 1.39.1: sólo tableros vinculados al repo, `Status` entre los primeros 10 `fieldValues`, sin campos tipados ni `content_repo`, sin descubrimiento por dueño ni poda.
 
 ### Qué se lee
 
@@ -204,6 +267,8 @@ repo, una lectura parcial también las conserva.
 
 ## 2. Referencias extraídas antes de recortar el cuerpo
 
+**Opt-in:** se prende con `[github] references = true` (`false` por defecto). Apagado, no se piden ni guardan referencias, comentarios, lectura de jerarquía ni backfill.
+
 La columna `github_issues.body` sigue guardando el cuerpo recortado a 500
 caracteres (sin cambios). Las referencias se extraen del título, cuerpo y
 comentarios **completos** antes de ese recorte (y de la API para
@@ -264,6 +329,8 @@ fallido (`None`) sigue sin marcar. `github_issue_hierarchy_sync` guarda
 `GitStore.get_references(repo_id, source_number=None)` las lee de vuelta.
 
 ## 3. Historial de estados desde el timeline de GitHub, GraphQL y diffs del tablero
+
+**Opt-in:** se prende con `[github] status_history = true` (`false` por defecto). Apagado, no se leen timeline ni historial de estados por GraphQL y no se escriben eventos diff; `mool repo backfill-issue-events` sigue siendo un comando manual que nunca corre solo.
 
 `GET /repos/{owner}/{repo}/issues/{number}/timeline` se pagina
 (`per_page=100`; el poll tiene tope de 10 páginas, el backfill lee todas). Los
@@ -450,70 +517,7 @@ y de la ventana, y la marca explícita `sessions_measurable: false` /
 `sessions_basis: "no_local_sessions"`. Las filas de proyectos con sesiones
 locales conservan exactamente su forma anterior.
 
-## 7. Pantalla de coordinación del dashboard (`/coordination`)
-
-Una pantalla **de solo lectura** y aditiva que muestra los datos de
-coordinación ya guardados en `github.db`: los tableros Projects v2 y cada
-campo de sus tarjetas, vencidos de tarjetas e issues abiertas, avance de
-épica → sub-issues, historial de estados y las referencias extraídas. No
-escribe, no abre `events.db` ni envía SSE, y no cambia ninguna pantalla
-existente (las seis páginas actuales sólo suman un enlace «Coordinación» en
-su barra de navegación).
-
-- **Página:** `GET /coordination` sirve el `hub/dashboard/static/coordination.html`
-  autocontenido.
-- **API JSON:** `GET /api/coordination/overview` (alias `GET
-  /api/coordination`) devuelve todas las secciones; `GET
-  /api/coordination/boards`, `/overdue`, `/history`, `/references`, `/epics`
-  y `/activity` devuelven una sección más filtros, resumen y motivos. Aplica
-  el mismo chequeo de Host que el resto del dashboard (421 con Host rechazado,
-  sin CORS comodín).
-- **Fuente de datos:** la API JSON reutiliza los lectores MCP de solo lectura
-  (`_get_github_projects`, `_get_github_references`,
-  `_get_github_issue_events` y `_get_activity`) en lugar de duplicar SQL. Una
-  `github.db` faltante, sin migrar o vacía devuelve HTTP 200 con listas vacías
-  y un `reason` que explica por qué; los parámetros inválidos devuelven HTTP
-  400 con `error`, `param` y `accepted` (como `/api/tmux`).
-- **Filtros:** `repo` (`owner/name`) **u** `owner` (mutuamente excluyentes;
-  mandar ambos es 400), `board` (id de Project v2) y `days` (1–365, 30 por
-  defecto; ventana de días locales que termina hoy para el historial de
-  estados y `activity.v1`).
-- **Secciones:**
-  - **Tableros** — tableros (`github_projects`) con sus tarjetas
-    (`github_project_items`) y campos tipados (`github_project_item_fields`:
-    fecha, número, iteración, single select, texto).
-  - **Vencidos** — tarjetas con un campo de fecha comprometida anterior a hoy
-    cuyo elemento sigue abierto (estado desde `activity.v1`, si no desde el
-    estado de la tarjeta), más issues abiertas con la fecha límite del
-    milestone pasada. La fecha de la tarjeta sale del campo de vencimiento /
-    fecha comprometida del tablero; los campos de inicio y cierre se ignoran.
-  - **Épicas** — issues padre a partir de referencias API `sub_issue` con cada
-    sub-issue y avance cerradas/total (estado desde `activity.v1`, eventos del
-    timeline y luego estado de la tarjeta; lo desconocido cuenta como
-    abierta).
-  - **Historial de estados** — los `github_issue_events` más nuevos dentro de
-    la ventana de días, con campo, valor anterior/nuevo, actor y hora UTC
-    (hasta 200 mostrados; `history_total` trae el total).
-  - **Referencias** — referencias extraídas con origen, tipo
-    (`closing`/`issue`/`cross_repo`/`url`/`external`/`sub_issue`/`parent`),
-    destino y una pista `relation` (`pr_to_issue`, `issue_to_issue`, `other`).
-    La pantalla muestra las primeras 500 referencias; `references_total` en el
-    resumen trae el total real y un filtro por owner suma el total de cada uno
-    de sus repos.
-- **Privacidad:** todas las secciones se arman con `hide_project_names`
-  aplicado (labels de repo, owner y tablero enmascarados con `masked_label`) y
-  los repos excluidos nunca aparecen. Con `[team] per_contributor` apagado
-  (por defecto) no se exponen personas: los actores del historial y los
-  autores/assignees de `activity.v1` se reemplazan por `persona` (o quedan
-  vacíos). Con `per_contributor = true` conservan su login. La página arma
-  nodos del DOM con `textContent`/`setAttribute` a través de `escapeHtml` y
-  nunca asigna `innerHTML` con datos.
-
-La sección se implementa en `hub/dashboard/coordination.py` y se prueba en
-`tests/test_coordination_dashboard.py` (rutas y chequeo de Host, guardia
-estática sin `innerHTML`, enmascarado, base vacía/sin migrar, filtros y 400).
-
-## 8. Cuota REST y modo sin cosecha
+## 7. Cuota REST y modo sin cosecha
 
 Todo pedido REST recurrente del daemon va a `/repos/{owner}/{repo}/...`; el
 listado `orgs/*` (o `users/*`) sólo lo llama `mool repo add --owner`
@@ -588,6 +592,14 @@ no_harvest = false                  # true = sólo sirve pantallas/API guardadas
 
 ## Compatibilidad
 
+- Las opciones de coordinación que gastan cuota o disco extra están **apagadas
+  por defecto** (`[github] board_fields`, `status_history`, `references`;
+  `remote_commits` también). Con los defaults el daemon mantiene la lectura
+  lite de Projects de 1.39.1 y pide a GitHub lo mismo o menos que en 1.39.1;
+  prender cualquier opción es una acción explícita del usuario.
+- Con `hide_project_names` activo, la vista de producción no agrega filas sólo
+  con GitHub (sin delta respecto de 1.39.1); una lectura sobre un
+  `workspace.db` vacío no crea su esquema.
 - `mool snapshot export` / `snapshot.v1` no cambia: misma versión de esquema
   (`1.0`), mismos campos, mismos bytes para los mismos datos. Las tablas nuevas
   y las columnas de las migraciones 10, 11, 12 y 13 no se leen allí y ninguna
@@ -602,7 +614,7 @@ no_harvest = false                  # true = sólo sirve pantallas/API guardadas
   `1.0` e idéntico byte a byte.
 - Las migraciones 12 y 13 son aditivas; una `github.db` en migraciones 9-11
   todavía exporta (campos nuevos vacíos/`timeline`) sin migrarse.
-- Los endpoints del dashboard y las herramientas MCP conservan sus formas; las herramientas MCP nuevas, la pantalla `/coordination` y sus endpoints `/api/coordination/*`, el enlace «Coordinación» en las seis páginas existentes, y los campos `sessions_measurable`/`sessions_basis` en las filas de producción sólo con GitHub son aditivos.
+- Los endpoints del dashboard y las herramientas MCP conservan sus formas; las herramientas MCP nuevas y los campos `sessions_measurable`/`sessions_basis` en las filas de producción sólo con GitHub son aditivos.
 - `mool-ops` no se ve afectado (sólo consume los exports de snapshot y
   effort).
 - Las tablas nuevas caen en cascada al quitar un repo (`mool repo remove`),

@@ -132,7 +132,8 @@ class TestHierarchyClient:
 class TestHarvesterReferences:
     def _harvester(self, store, client, patterns):
         h = GitHubHarvester(store, client)
-        h._config_cache = HubConfig(reference_patterns=patterns)
+        h._config_cache = HubConfig(reference_patterns=patterns,
+                                    github_references=True)
         h._config_cache_time = time.time()
         return h
 

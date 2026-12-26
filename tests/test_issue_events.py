@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from hub.cache.git_store import GitStore
-from hub.config import RepoConfig
+from hub.config import HubConfig, RepoConfig
 from hub.harvesters.github_harvester import (
     GitHubHarvester, fetch_issue_events, parse_timeline_events,
 )
@@ -286,22 +286,24 @@ class TestHarvesterTimeline:
                      "created_at": "2026-10-20T10:00:00Z"}]
         client = _PollClient([_issue(12)], timeline)
         h = GitHubHarvester(store, client)
-        h._poll_issues_prs(1, "acme", "widget")
-        assert client.timeline_calls == [12]
-        rows = store.get_issue_events(1, 12)
-        assert len(rows) == 1 and rows[0]["event_type"] == "closed"
+        cfg = HubConfig(github_status_history=True)
+        with patch.object(h, "_get_cached_config", return_value=cfg):
+            h._poll_issues_prs(1, "acme", "widget")
+            assert client.timeline_calls == [12]
+            rows = store.get_issue_events(1, 12)
+            assert len(rows) == 1 and rows[0]["event_type"] == "closed"
 
-        # Unchanged item: no new timeline call, no duplicate rows.
-        h._poll_issues_prs(1, "acme", "widget")
-        assert client.timeline_calls == [12]
-        assert len(store.get_issue_events(1, 12)) == 1
+            # Unchanged item: no new timeline call, no duplicate rows.
+            h._poll_issues_prs(1, "acme", "widget")
+            assert client.timeline_calls == [12]
+            assert len(store.get_issue_events(1, 12)) == 1
 
-        # Updated item: timeline is read again; existing event is not duplicated.
-        client.items = [_issue(12, updated="2026-10-22T12:00:00Z")]
-        client.timeline = timeline + [{
-            "id": 2, "event": "reopened", "actor": {"login": "alice"},
-            "created_at": "2026-10-22T10:00:00Z"}]
-        h._poll_issues_prs(1, "acme", "widget")
+            # Updated item: timeline is read again; existing event is not duplicated.
+            client.items = [_issue(12, updated="2026-10-22T12:00:00Z")]
+            client.timeline = timeline + [{
+                "id": 2, "event": "reopened", "actor": {"login": "alice"},
+                "created_at": "2026-10-22T10:00:00Z"}]
+            h._poll_issues_prs(1, "acme", "widget")
         assert client.timeline_calls == [12, 12]
         assert [r["event_type"] for r in store.get_issue_events(1, 12)] == [
             "closed", "reopened"]
@@ -323,7 +325,9 @@ class TestHarvesterTimeline:
 
         client = _NotModifiedClient([])
         h = GitHubHarvester(store, client)
-        h._poll_issues_prs(1, "acme", "widget")
+        with patch.object(h, "_get_cached_config",
+                          return_value=HubConfig(github_status_history=True)):
+            h._poll_issues_prs(1, "acme", "widget")
         assert client.timeline_calls == [12]
         assert store.get_issue_event_sync(1, 12)["status_fetched_at"]
         assert store.list_project_moved_missing_events(1) == []

@@ -4412,41 +4412,47 @@ def _sync_github_issues(
     store.mark_github_sync(repo_id)
     # E19 change 2: references from the full payload (before the 500-char
     # body truncation), plus parent/sub-issues via the API. Best effort: the
-    # issues themselves are already stored.
+    # issues themselves are already stored. Gated by [github] references
+    # (default false): off, the backfill requests nothing extra and writes no
+    # references/hierarchy/comments.
     try:
         from hub.config import load_config
-        patterns = list(getattr(load_config(), "reference_patterns", []) or [])
+        cfg = load_config()
+        patterns = list(getattr(cfg, "reference_patterns", []) or [])
+        refs_enabled = bool(getattr(cfg, "github_references", False))
     except Exception:
         patterns = []
-    try:
-        store_issue_references(store, repo_id, repo_config.owner,
-                               repo_config.repo, data, patterns)
-    except Exception:
-        _log_cli("References backfill failed for %s/%s",
-                 repo_config.owner, repo_config.repo, exc_info=True)
-    try:
-        issue_numbers = [int(item["number"]) for item in data
-                         if "pull_request" not in item]
-        hierarchy_updated = {
-            int(item["number"]): _to_local_naive(item.get("updated_at") or "")
-            for item in data if "pull_request" not in item
-        }
-        fetch_issue_hierarchy(store, client, repo_id, repo_config.owner,
-                              repo_config.repo, issue_numbers,
-                              synced_updated_at=hierarchy_updated)
-    except Exception:
-        _log_cli("Issue hierarchy backfill failed for %s/%s",
-                 repo_config.owner, repo_config.repo, exc_info=True)
-    try:
-        result = client.list_issue_comments(repo_config.owner,
-                                            repo_config.repo, max_pages=None)
-        if (isinstance(result, tuple) and len(result) == 3
-                and result[0] == 200 and isinstance(result[1], list)):
-            store_comment_references(store, repo_id, repo_config.owner,
-                                     repo_config.repo, result[1], patterns)
-    except Exception:
-        _log_cli("Comment references backfill failed for %s/%s",
-                 repo_config.owner, repo_config.repo, exc_info=True)
+        refs_enabled = False
+    if refs_enabled:
+        try:
+            store_issue_references(store, repo_id, repo_config.owner,
+                                   repo_config.repo, data, patterns)
+        except Exception:
+            _log_cli("References backfill failed for %s/%s",
+                     repo_config.owner, repo_config.repo, exc_info=True)
+        try:
+            issue_numbers = [int(item["number"]) for item in data
+                             if "pull_request" not in item]
+            hierarchy_updated = {
+                int(item["number"]): _to_local_naive(item.get("updated_at") or "")
+                for item in data if "pull_request" not in item
+            }
+            fetch_issue_hierarchy(store, client, repo_id, repo_config.owner,
+                                  repo_config.repo, issue_numbers,
+                                  synced_updated_at=hierarchy_updated)
+        except Exception:
+            _log_cli("Issue hierarchy backfill failed for %s/%s",
+                     repo_config.owner, repo_config.repo, exc_info=True)
+        try:
+            result = client.list_issue_comments(repo_config.owner,
+                                                repo_config.repo, max_pages=None)
+            if (isinstance(result, tuple) and len(result) == 3
+                    and result[0] == 200 and isinstance(result[1], list)):
+                store_comment_references(store, repo_id, repo_config.owner,
+                                         repo_config.repo, result[1], patterns)
+        except Exception:
+            _log_cli("Comment references backfill failed for %s/%s",
+                     repo_config.owner, repo_config.repo, exc_info=True)
     return len(issues), 200
 
 

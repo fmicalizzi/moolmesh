@@ -188,12 +188,14 @@ class TestLegacyNullProjectCards:
 
         client = Client()
         h = GitHubHarvester(store, client)
-        h._poll_projects(1, "acme", "widget")
-        assert [i["item_id"] for i in store.list_project_items(1)] == [
-            "legacy", "p1"]
+        cfg = HubConfig(github_board_fields=True)
+        with patch.object(h, "_get_cached_config", return_value=cfg):
+            h._poll_projects(1, "acme", "widget")
+            assert [i["item_id"] for i in store.list_project_items(1)] == [
+                "legacy", "p1"]
 
-        client.fail_second = False
-        h._poll_projects(1, "acme", "widget")
+            client.fail_second = False
+            h._poll_projects(1, "acme", "widget")
         items = store.list_project_items(1)
         assert {i["item_id"] for i in items} == {"p1", "p2"}
         assert all(i["project_id"] for i in items)
@@ -239,15 +241,17 @@ class TestHierarchySyncMarker:
         client = _HierarchyPollClient(items)
         h = GitHubHarvester(store, client)
         h.MAX_HIERARCHY_PER_POLL = 2
-        h._config_cache = HubConfig(reference_patterns=[])
+        cfg = HubConfig(reference_patterns=[], github_references=True)
 
         for _ in range(3):
-            h._poll_issues_prs(1, "acme", "widget")
+            with patch.object(h, "_get_cached_config", return_value=cfg):
+                h._poll_issues_prs(1, "acme", "widget")
 
         assert sorted(client.hierarchy_calls) == [1, 2, 3, 4, 5]
         # Once everything is marked, unchanged polls do not ask again.
         calls = len(client.hierarchy_calls)
-        h._poll_issues_prs(1, "acme", "widget")
+        with patch.object(h, "_get_cached_config", return_value=cfg):
+            h._poll_issues_prs(1, "acme", "widget")
         assert len(client.hierarchy_calls) == calls
 
     def test_304_polls_still_drain_cached_pending_hierarchy(self, store):
@@ -259,11 +263,12 @@ class TestHierarchySyncMarker:
         client = _HierarchyPollClient([], list_status=304)
         h = GitHubHarvester(store, client)
         h.MAX_HIERARCHY_PER_POLL = 2
-        h._config_cache = HubConfig(reference_patterns=[])
+        cfg = HubConfig(reference_patterns=[], github_references=True)
 
-        h._poll_issues_prs(1, "acme", "widget")
-        h._poll_issues_prs(1, "acme", "widget")
-        h._poll_issues_prs(1, "acme", "widget")
+        with patch.object(h, "_get_cached_config", return_value=cfg):
+            h._poll_issues_prs(1, "acme", "widget")
+            h._poll_issues_prs(1, "acme", "widget")
+            h._poll_issues_prs(1, "acme", "widget")
 
         assert sorted(client.hierarchy_calls) == [1, 2, 3, 4, 5]
 
@@ -791,9 +796,10 @@ class TestHierarchyAbsentIssues:
         client = Client()
         h = GitHubHarvester(store, client)
         h.MAX_HIERARCHY_PER_POLL = 1
-        h._config_cache = HubConfig(reference_patterns=[])
-        for _ in range(4):
-            h._poll_issues_prs(1, "acme", "widget")
+        cfg = HubConfig(reference_patterns=[], github_references=True)
+        with patch.object(h, "_get_cached_config", return_value=cfg):
+            for _ in range(4):
+                h._poll_issues_prs(1, "acme", "widget")
         assert sorted(client.hierarchy_calls) == [1, 2, 3]
         assert store.list_issues_missing_hierarchy(1) == []
         assert [store.get_issue_hierarchy_sync(1, n)["reason"]

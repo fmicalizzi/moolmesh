@@ -461,8 +461,10 @@ class TestOwnerBoardsHarvester:
                                             "acme", "libs"))
         client = _OwnerBoardClient()
         h = GitHubHarvester(store, client)
-        h._poll_projects(1, "acme", "widget")
-        h._poll_projects(rid2, "acme", "libs")
+        with patch.object(h, "_get_cached_config",
+                          return_value=HubConfig(github_board_fields=True)):
+            h._poll_projects(1, "acme", "widget")
+            h._poll_projects(rid2, "acme", "libs")
         assert client.owner_calls == ["acme"]  # cached for the poll cycle
         assert client.items_calls == ["P9"]    # cards read for its home copy
         projects = store.list_projects(1)
@@ -483,7 +485,9 @@ class TestOwnerBoardsHarvester:
         client.get_repo_projects_v2 = lambda owner, repo: [
             {"id": "P9", "title": "Org Roadmap", "number": 3}]
         h = GitHubHarvester(store, client)
-        h._poll_projects(1, "acme", "widget")
+        with patch.object(h, "_get_cached_config",
+                          return_value=HubConfig(github_board_fields=True)):
+            h._poll_projects(1, "acme", "widget")
         assert client.items_calls == ["P9"]
         assert [p["project_id"] for p in store.list_projects(1)] == ["P9"]
 

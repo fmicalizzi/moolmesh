@@ -84,6 +84,9 @@ def store(tmp_path):
 
 def _run_cycle(harvester, config):
     harvester._running = True
+    # These tests exercise the opt-in full board read and status diffs.
+    object.__setattr__(config, "github_board_fields", True)
+    object.__setattr__(config, "github_status_history", True)
     with patch.object(harvester, "_get_cached_config", return_value=config):
         harvester._poll_all_repos(harvester._poll_projects)
 

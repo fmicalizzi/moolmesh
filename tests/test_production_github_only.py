@@ -208,14 +208,35 @@ class TestGithubOnlyProduction:
             "outcome_complete", "outcome_since", "state", "has_remote",
             "registered", "board", "no_clone"}
 
-    def test_hide_masks_github_only_labels(self, tmp_path, config_file):
+    def test_hide_does_not_add_github_only_rows(self, tmp_path, config_file):
         config_file(None)
         gh = _github_db(tmp_path)
-        data = _run(tmp_path, gh, hide=True)
-        labels = [p["project_label"] for p in data["projects"]]
-        assert labels and all(lbl.startswith("hidden:") for lbl in labels)
-        assert all("acme" not in lbl.lower() and "widgets" not in lbl.lower()
-                   for lbl in labels)
+        visible = _run(tmp_path, gh, hide=False)
+        assert visible["projects"], "fixture should produce GitHub-only rows"
+        hidden = _run(tmp_path, gh, hide=True)
+        assert hidden["projects"] == []
+        assert all("sessions_measurable" not in p
+                   for p in hidden["projects"])
+
+    def test_empty_workspace_db_is_not_migrated_by_a_read(self, tmp_path,
+                                                         config_file):
+        config_file(None)
+        gh = _github_db(tmp_path)
+        ws = tmp_path / "workspace.db"
+        sqlite3.connect(ws).close()  # empty file, no tables
+        before = ws.stat().st_size
+        data = _run(tmp_path, gh, hide=False)
+        assert any(p["sessions_measurable"] is False
+                   for p in data["projects"])
+        conn = sqlite3.connect(ws)
+        try:
+            tables = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        finally:
+            conn.close()
+        assert tables == []
+        assert ws.stat().st_size == before
 
     def test_per_contributor_on_includes_github_only_rows(self, tmp_path,
                                                           config_file):

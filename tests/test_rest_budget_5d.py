@@ -444,10 +444,9 @@ class TestNoHarvestDashboard:
         thread.start()
         try:
             screens = ("/", "/projects", "/analytics", "/timeline",
-                       "/portfolio", "/tmux", "/coordination")
+                       "/portfolio", "/tmux")
             apis = ("/api/stats", "/api/sessions", "/api/repos",
-                    "/api/freshness", "/api/coordination/overview",
-                    "/api/github/issues", "/health")
+                    "/api/freshness", "/api/github/issues", "/health")
             for path in screens + apis:
                 conn = http.client.HTTPConnection("127.0.0.1", port,
                                                   timeout=5)

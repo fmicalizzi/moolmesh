@@ -1325,7 +1325,8 @@ class GitStore:
 
     def upsert_project_items(self, repo_id: int, items: list[dict],
                              prune: bool = False,
-                             project_ids: list[str] | None = None) -> None:
+                             project_ids: list[str] | None = None,
+                             record_diffs: bool = True) -> None:
         """Upsert board cards, typed fields and option-field change events.
 
         Each item carries ``project_id``, ``content_repo`` (owner/repo of its
@@ -1365,7 +1366,7 @@ class GitStore:
                 content_repo = (item.get("content_repo")
                                 or old_content_repo or "")
                 old_opt: dict[str, tuple[str, str | None]] = {}
-                if old_row is not None:
+                if record_diffs and old_row is not None:
                     for r in conn.execute(
                             """SELECT field_name, field_type, value
                                FROM github_project_item_fields
@@ -1375,13 +1376,14 @@ class GitStore:
                             (repo_id, item_id)).fetchall():
                         old_opt[str(r[0])] = (str(r[1] or ""), r[2])
                 new_opt: dict[str, tuple[str, str | None]] = {}
-                for f in item.get("fields") or []:
-                    name = f.get("name") or ""
-                    ftype = f.get("type") or ""
-                    if name and ftype in ("single_select", "iteration"):
-                        val = f.get("value")
-                        new_opt[str(name)] = (
-                            ftype, None if val is None else str(val))
+                if record_diffs:
+                    for f in item.get("fields") or []:
+                        name = f.get("name") or ""
+                        ftype = f.get("type") or ""
+                        if name and ftype in ("single_select", "iteration"):
+                            val = f.get("value")
+                            new_opt[str(name)] = (
+                                ftype, None if val is None else str(val))
                 conn.execute(
                     """INSERT OR REPLACE INTO github_project_items
                        (repo_id, item_id, project_title, content_type,
@@ -1427,9 +1429,10 @@ class GitStore:
                          number_value,
                          json.dumps(detail, sort_keys=True) if detail else None),
                     )
-                if old_row is None or not old_pid:
-                    # First read of this card, or a legacy pre-coordination row
-                    # (no project_id/field baseline): nothing to diff.
+                if not record_diffs or old_row is None or not old_pid:
+                    # Diffs off ([github] status_history = false), first read
+                    # of this card, or a legacy pre-coordination row (no
+                    # project_id/field baseline): nothing to diff.
                     continue
                 event_pid = str(project_id or old_pid or "")
                 if not event_pid:

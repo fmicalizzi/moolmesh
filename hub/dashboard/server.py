@@ -830,37 +830,6 @@ class DashboardServer:
                         self._serve_file(static_dir / "timeline.html", "text/html")
                     case "/portfolio":
                         self._serve_file(static_dir / "portfolio.html", "text/html")
-                    case _ if (self.path == "/coordination"
-                               or self.path.startswith("/coordination?")):
-                        self._serve_file(static_dir / "coordination.html", "text/html")
-                    # --- API: Coordination (read-only, E19/E20) ---
-                    case _ if (self.path == "/api/coordination"
-                               or self.path.startswith("/api/coordination?")):
-                        from urllib.parse import urlparse
-                        from hub.dashboard.coordination import coordination_payload
-                        from hub.mcp_server import GITHUB_DB
-                        status, data = coordination_payload(
-                            GITHUB_DB, urlparse(self.path).query)
-                        self._serve_json_status(status, data)
-                    case _ if self.path.startswith("/api/coordination/"):
-                        from urllib.parse import urlparse
-                        from hub.dashboard.coordination import (
-                            SECTION_KEYS,
-                            coordination_payload,
-                        )
-                        from hub.mcp_server import GITHUB_DB
-                        parsed = urlparse(self.path)
-                        name = parsed.path[len("/api/coordination/"):]
-                        if name == "overview":
-                            section = None
-                        elif name in SECTION_KEYS:
-                            section = name
-                        else:
-                            self.send_error(404)
-                            return
-                        status, data = coordination_payload(
-                            GITHUB_DB, parsed.query, section=section)
-                        self._serve_json_status(status, data)
                     # --- API: Workspace portfolio (issue #22, read-on-load) ---
                     # Reads workspace.db via the MCP helpers (guarded on absence,
                     # hide_project_names masking applied). No SSE, no events.db.
