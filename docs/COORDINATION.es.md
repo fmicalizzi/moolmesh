@@ -136,7 +136,10 @@ escribe sólo si difieren de su valor por defecto (`board_fields`,
 - Cada valor de campo se guarda con su tipo: `single_select` (nombre; el campo
   `Status` se refleja en el `status` de la tarjeta), `iteration` (título, id de
   iteración, fecha de inicio, duración), `date` (fecha ISO), `number` (número)
-  y `text` (texto).
+  y `text` (texto). `hide_project_names` enmascara los labels visibles de
+  tablero/repo/dueño en las superficies de lectura, no el contenido de un campo
+  `text` (el texto libre puede nombrar a un cliente); los datos quedan en el
+  `github.db` local.
 - `GitHubClient.get_project_items(project_id, after)` sigue devolviendo
   `(items, end_cursor, has_next)`; cada ítem conserva sus claves previas y suma
   `fields: [{name, type, value, ...}]`. Un `node` `null`, vacío o sin una
@@ -502,7 +505,12 @@ Las cuatro devuelven un dict y traen `stale_server` / `freshness` como las
 herramientas MCP de GitHub existentes. Con `hide_project_names`, los labels
 visibles de repo/org/tablero (y los destinos de cierre en `activity.v1`) se
 enmascaran con `masked_label`; no se agrega desglose por persona
-(`[team] per_contributor` sigue rigiendo `get_portfolio_production`). Una
+(`[team] per_contributor` sigue rigiendo `get_portfolio_production`). `mool
+activity export` aplica el mismo enmascarado de labels cuando
+`hide_project_names` está activo; la bandera enmascara labels, no texto libre
+(títulos de issues/tarjetas, valores de campos `text`) ni campos de persona
+(`author`, `assignees`, `actor`), que se exportan tal como están guardados,
+igual que las herramientas MCP existentes. Una
 `github.db` faltante o sin migrar, un repo desconocido o excluido, fechas
 inválidas y un período no cubierto devuelven un resultado vacío con `reason` (y
 `note` en `activity.v1`) en lugar de lanzar una excepción. Los repos excluidos

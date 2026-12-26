@@ -2715,18 +2715,24 @@ def cmd_snapshot_export(args: argparse.Namespace) -> int:
 
 def cmd_activity_export(args: argparse.Namespace) -> int:
     """``mool activity export`` (E20 change 5): stdout or atomic --output."""
-    from hub.activity import ActivityError, build_activity, dumps
+    from hub.activity import (ActivityError, build_activity, dumps,
+                              mask_activity_document)
+    from hub.config import load_config
     from hub.snapshot import write_atomic
 
     github_db = Path.home() / ".moolmesh" / "github.db"
+    config = load_config()
     try:
         doc = build_activity(
             github_db, args.since, args.until, repos=args.repo or None,
             allow_incomplete=getattr(args, "allow_incomplete", False),
+            config=config,
             reference_sources=getattr(args, "reference_sources", None))
     except ActivityError as exc:
         print(f"mool activity export: {exc}", file=sys.stderr)
         return exc.exit_code
+    if getattr(config, "hide_project_names", False):
+        mask_activity_document(doc)
     text = dumps(doc)
     if args.output:
         write_atomic(args.output, text)

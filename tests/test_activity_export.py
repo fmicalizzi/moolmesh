@@ -408,9 +408,10 @@ class TestCli:
             output=kw.get("output"),
             allow_incomplete=kw.get("allow_incomplete", False),
             format="json")
+        cfg = HubConfig(timezone="UTC",
+                        hide_project_names=kw.get("hide", False))
         with patch("pathlib.Path.home", lambda: db.parent.parent), \
-             patch("hub.config.load_config",
-                   lambda: HubConfig(timezone="UTC")):
+             patch("hub.config.load_config", lambda: cfg):
             return cli.cmd_activity_export(args)
 
     def test_stdout_and_output_file(self, seeded, tmp_path, capsys,
@@ -425,6 +426,20 @@ class TestCli:
         assert code == 0
         out = capsys.readouterr().out
         assert out == text
+
+    def test_hide_masks_visible_labels(self, seeded, capsys):
+        assert self._run(seeded, hide=True) == 0
+        out = json.loads(capsys.readouterr().out)
+        repo = out["repos"][0]
+        assert repo["repo"]["label"].startswith("hidden:")
+        assert repo["org"].startswith("hidden:")
+        assert all(c["project"].startswith("hidden:")
+                   for c in repo["board"])
+        assert all(r["target_repo"].startswith("hidden:")
+                   for r in repo["references"] if r["target_repo"])
+        blob = json.dumps(out).lower()
+        assert "acme/widget" not in blob
+        assert "globex" not in blob
 
     def test_exit_codes(self, seeded, capsys):
         assert self._run(seeded, since="nope") == 2

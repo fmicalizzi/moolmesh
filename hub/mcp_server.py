@@ -1631,42 +1631,8 @@ def _get_github_issue_events(
 
 def _mask_activity_document(doc: dict[str, Any]) -> dict[str, Any]:
     """Mask visible repo/org/board/close-target labels under hide_project_names."""
-    from hub.config import masked_label
-    for repo in doc.get("repos", []):
-        meta = repo.get("repo") or {}
-        raw_label = meta.get("label") or ""
-        masked = masked_label(raw_label, True)
-        meta["label"] = masked
-        if repo.get("org"):
-            repo["org"] = masked_label(repo["org"], True)
-        for card in repo.get("board", []):
-            card["project"] = masked_label(card.get("project") or "", True)
-            if card.get("content_repo"):
-                card["content_repo"] = masked_label(card["content_repo"], True)
-        for event in repo.get("events", []):
-            if event.get("project"):
-                event["project"] = masked_label(event["project"], True)
-        for ref in repo.get("references", []):
-            if ref.get("target_repo"):
-                ref["target_repo"] = masked_label(ref["target_repo"], True)
-        for el in repo.get("elements", []):
-            pr = el.get("pr")
-            if pr and pr.get("closes"):
-                closes = []
-                for item in pr["closes"]:
-                    text = str(item)
-                    if "#" in text:
-                        rp, num = text.rsplit("#", 1)
-                        text = f"{masked_label(rp, True)}#{num}"
-                    closes.append(text)
-                pr["closes"] = closes
-        notes = repo.get("notes") or []
-        for i, note in enumerate(notes):
-            text = str(note)
-            if raw_label:
-                text = text.replace(raw_label, masked)
-            notes[i] = text
-    return doc
+    from hub.activity import mask_activity_document
+    return mask_activity_document(doc)
 
 
 def _empty_activity_document(since: Any, until: Any, tz: Any,

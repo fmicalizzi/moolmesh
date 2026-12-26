@@ -137,7 +137,9 @@ only when they differ from their defaults (`board_fields`, `status_history`,
 - Every field value is kept with its type: `single_select` (name, the
   `Status` field is mirrored as the card's `status`), `iteration` (title,
   iteration id, start date, duration), `date` (ISO date), `number` (number) and
-  `text` (text).
+  `text` (text). `hide_project_names` masks visible board/repo/owner labels in
+  the read surfaces, not the contents of a `text` field (free text may name a
+  client); the data stays in the local `github.db`.
 - `GitHubClient.get_project_by_owner_number(owner, number)` resolves a Project
   v2 from its URL (`github.com/orgs/<owner>/projects/<number>` or
   `github.com/users/<owner>/projects/<number>`), trying the organization and
@@ -483,7 +485,11 @@ All four return a dict and carry `stale_server` / `freshness` like the existing
 GitHub MCP tools. Under `hide_project_names`, visible repo/org/board labels (and
 close targets in `activity.v1`) are masked with `masked_label`; no per-person
 breakdown is added (`[team] per_contributor` continues to govern
-`get_portfolio_production`). A missing or unmigrated `github.db`, an unknown or
+`get_portfolio_production`). `mool activity export` applies the same label
+masking when `hide_project_names` is active; the flag masks labels, not free
+text (issue/card titles, `text` field values) or person fields (`author`,
+`assignees`, `actor`), which are exported as stored, like the existing MCP
+tools. A missing or unmigrated `github.db`, an unknown or
 excluded repo, invalid dates and an uncovered period return an empty result with
 a `reason` (and `note` in `activity.v1`) instead of raising. Excluded repos are
 never surfaced.
