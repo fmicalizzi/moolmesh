@@ -5,6 +5,7 @@ Synthetic acme fixtures only; no network.
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -193,24 +194,30 @@ class TestDefaultCycleRequests:
             h._poll_issues_prs(1, "acme", "widget")
             h._poll_milestones(1, "acme", "widget")
             h._poll_projects(1, "acme", "widget")
-        assert len(client.calls) <= len(base.calls)
-        assert len(base.calls) == 4
+        assert len(client.calls) == len(base.calls) + 1
         assert client.calls == ["list_issues", "list_milestones",
                                 "get_repo_projects_v2",
+                                "get_projects_updated_at",
                                 "get_project_items_lite"]
-        # Steady cycle: cached repo list -> strictly fewer requests.
+        # Steady cycle: cached repo list, the 1-point updatedAt check and
+        # 0 card pages (fewer points than 1.40.0's lite page, same calls).
         first = len(client.calls)
         with patch.object(h, "_get_cached_config", return_value=cfg):
             h._poll_issues_prs(1, "acme", "widget")
             h._poll_milestones(1, "acme", "widget")
             h._poll_projects(1, "acme", "widget")
         second = client.calls[first:]
-        assert len(second) <= len(base.calls)
-        assert len(second) < len(client.calls[:first])
+        assert second == ["list_issues", "list_milestones",
+                          "get_projects_updated_at"]
+        assert len(second) <= 3
+        assert "get_project_items_lite" not in second
         for extra in ("list_issue_comments", "get_issue_hierarchy",
                       "list_issue_timeline", "get_issue_status_history",
                       "get_owner_projects_v2", "get_projects_updated_at",
                       "get_project_items"):
+            if extra == "get_projects_updated_at":
+                assert extra in client.calls
+                continue
             assert extra not in client.calls
 
 
@@ -264,6 +271,7 @@ class TestDefaultOffBehaviour:
         with patch.object(h, "_get_cached_config", return_value=HubConfig()):
             h._poll_projects(1, "acme", "widget")
         assert client.calls == ["get_repo_projects_v2",
+                                "get_projects_updated_at",
                                 "get_project_items_lite"]
         items = store.list_project_items(1)
         assert [i["item_id"] for i in items] == ["item-1"]
@@ -286,6 +294,105 @@ class TestDefaultOffBehaviour:
         items = store.list_project_items(1)
         assert items[0]["fields"][0]["name"] == "Status"
         assert _count(store, "github_project_item_fields") == 1
+
+
+class TestLiteUpdatedAtSkip:
+    """The default lite read skips unchanged boards by updatedAt too."""
+
+    class _Client(_CountingClient):
+        def __init__(self, updated="2026-10-20T12:00:00Z"):
+            super().__init__()
+            self.updated = updated
+            self.updated_fail = False
+            self.lite_pages = 0
+
+        def get_projects_updated_at(self, project_ids, owner=None):
+            self._rec("get_projects_updated_at")
+            if self.updated_fail:
+                return None
+            return {pid: self.updated for pid in project_ids}
+
+        def get_project_items_lite(self, project_id, after=None):
+            self.lite_pages += 1
+            return super().get_project_items_lite(project_id, after=after)
+
+    @staticmethod
+    def _cycle(h, cfg, owner="acme", repo="widget", repo_id=1):
+        with patch.object(h, "_get_cached_config", return_value=cfg):
+            h._poll_projects(repo_id, owner, repo)
+
+    @staticmethod
+    def _age_last_read(store, project_id, minutes):
+        old = (datetime.now(timezone.utc)
+               - timedelta(minutes=minutes)).isoformat()
+        conn = sqlite3.connect(str(store.db_path))
+        conn.execute("UPDATE github_projects SET last_read_ok_at = ?"
+                     " WHERE project_id = ?", (old, project_id))
+        conn.commit()
+        conn.close()
+
+    def test_steady_cycle_costs_one_updated_at_check_and_no_pages(self,
+                                                                   store):
+        client = self._Client()
+        h = GitHubHarvester(store, client)
+        cfg = HubConfig(repos=[_repo_cfg()])
+        self._cycle(h, cfg)  # baseline: one lite read
+        assert client.lite_pages == 1
+        link = store.get_project_links("P1")[0]
+        assert link["project_updated_at"] == "2026-10-20T12:00:00Z"
+        assert link["last_read_ok_at"]
+        client.calls.clear()
+        self._cycle(h, cfg)  # unchanged: only the batched updatedAt check
+        assert client.calls == ["get_projects_updated_at"]
+        assert client.lite_pages == 1
+        assert [i["item_id"] for i in store.list_project_items(1)] == [
+            "item-1"]
+        assert _count(store, "github_project_item_fields") == 0
+        assert _count(store, "github_issue_events") == 0
+
+    def test_changed_updated_at_rereads_board(self, store):
+        client = self._Client()
+        h = GitHubHarvester(store, client)
+        cfg = HubConfig(repos=[_repo_cfg()])
+        self._cycle(h, cfg)
+        client.updated = "2026-10-21T09:30:00Z"
+        self._cycle(h, cfg)
+        assert client.lite_pages == 2
+        link = store.get_project_links("P1")[0]
+        assert link["project_updated_at"] == "2026-10-21T09:30:00Z"
+
+    def test_periodic_full_refresh_rereads_unchanged_board(self, store):
+        client = self._Client()
+        h = GitHubHarvester(store, client)
+        cfg = HubConfig(repos=[_repo_cfg()])
+        self._cycle(h, cfg)
+        self._age_last_read(store, "P1", 31)
+        self._cycle(h, cfg)
+        assert client.lite_pages == 2
+
+    def test_updated_at_check_failure_rereads_board(self, store):
+        client = self._Client()
+        h = GitHubHarvester(store, client)
+        cfg = HubConfig(repos=[_repo_cfg()])
+        self._cycle(h, cfg)
+        client.updated_fail = True
+        self._cycle(h, cfg)
+        assert client.lite_pages == 2
+
+    def test_lite_steady_cycle_asks_less_than_140_default(self, store):
+        # 1.40.0 default steady projects cycle: cached repo list + one lite
+        # card page (~2 points). This branch: cached repo list + updatedAt
+        # check (~1 point) and no card page.
+        client = self._Client()
+        h = GitHubHarvester(store, client)
+        cfg = HubConfig(repos=[_repo_cfg()])
+        self._cycle(h, cfg)  # baseline
+        client.calls.clear()
+        pages = client.lite_pages
+        self._cycle(h, cfg)
+        assert client.lite_pages == pages  # 0 pages vs 1 in 1.40.0
+        assert client.calls == ["get_projects_updated_at"]
+        assert len(client.calls) <= 1  # <= 1.40.0's single lite call
 
 
 class TestRepoBackfillGating:

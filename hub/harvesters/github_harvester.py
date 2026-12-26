@@ -1026,12 +1026,13 @@ class GitHubHarvester:
             return
         board_fields = self._board_fields_enabled()
         status_history = self._status_history_enabled()
-        # The batched updatedAt check only exists for the full board read
-        # (board_fields = true). With the default lite read every board is
-        # read once per cycle with the 1.39.1-shaped query — never more
-        # requests than 1.39.1 (lists are cached, reads deduped by project).
-        updates = (self._fetch_projects_updated_at(plans)
-                   if board_fields else None)
+        # The batched updatedAt check and the periodic safety full read apply
+        # to both reads: the full board (board_fields = true) and the default
+        # lite read (board_fields = false, 1.39.1-shaped query). With the
+        # default config an unchanged board costs ~1 point per cycle (only
+        # the updatedAt batch) and zero card pages; a failed check reads it
+        # as before.
+        updates = self._fetch_projects_updated_at(plans)
         refresh_seconds = self._project_full_refresh_seconds()
         now = time.time()
         success_pids: set[str] = set()
@@ -1050,42 +1051,41 @@ class GitHubHarvester:
             if not repo_ids:
                 continue
             fetched = None
-            if board_fields:
-                failures = max((int(link.get("failures") or 0)
-                                for link in links), default=0)
-                last_ok = [link.get("last_read_ok_at") for link in links]
-                new_link = any(not value for value in last_ok)
-                stored_updated = next(
-                    (str(link.get("project_updated_at") or "")
-                     for link in links if link.get("project_updated_at")), "")
-                refresh_due = False
-                if refresh_seconds > 0:
-                    parsed: list[datetime] = []
-                    bad = False
-                    for value in last_ok:
-                        if not value:
-                            continue
-                        try:
-                            parsed.append(datetime.fromisoformat(str(value)))
-                        except (TypeError, ValueError):
-                            bad = True
-                    if bad or not parsed:
+            failures = max((int(link.get("failures") or 0)
+                            for link in links), default=0)
+            last_ok = [link.get("last_read_ok_at") for link in links]
+            new_link = any(not value for value in last_ok)
+            stored_updated = next(
+                (str(link.get("project_updated_at") or "")
+                 for link in links if link.get("project_updated_at")), "")
+            refresh_due = False
+            if refresh_seconds > 0:
+                parsed: list[datetime] = []
+                bad = False
+                for value in last_ok:
+                    if not value:
+                        continue
+                    try:
+                        parsed.append(datetime.fromisoformat(str(value)))
+                    except (TypeError, ValueError):
+                        bad = True
+                if bad or not parsed:
+                    refresh_due = True
+                else:
+                    try:
+                        oldest = min(parsed)
+                        refresh_due = (
+                            now - oldest.timestamp()) >= refresh_seconds
+                    except (TypeError, ValueError, OverflowError):
                         refresh_due = True
-                    else:
-                        try:
-                            oldest = min(parsed)
-                            refresh_due = (
-                                now - oldest.timestamp()) >= refresh_seconds
-                        except (TypeError, ValueError, OverflowError):
-                            refresh_due = True
-                read_due = (new_link or failures > 0 or not stored_updated
-                            or refresh_due)
-                fetched = (None if updates is None else updates.get(pid))
-                changed = not fetched or fetched != stored_updated
-                if not read_due and not changed:
-                    self._ensure_project_copies(pid, repo_ids)
-                    success_pids.add(pid)
-                    continue
+            read_due = (new_link or failures > 0 or not stored_updated
+                        or refresh_due)
+            fetched = (None if updates is None else updates.get(pid))
+            changed = not fetched or fetched != stored_updated
+            if not read_due and not changed:
+                self._ensure_project_copies(pid, repo_ids)
+                success_pids.add(pid)
+                continue
             items = self._fetch_project_items(pid, title,
                                               lite=not board_fields)
             if items is None:

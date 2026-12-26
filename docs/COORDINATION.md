@@ -45,13 +45,13 @@ each section below).
 # ~/.moolmesh/config.toml
 [github]
 # Coordination data: all opt-in and off by default (criterion B)
-board_fields = false                   # complete Projects v2 boards: typed fields, owner-level, content_repo, updatedAt skip (default false)
+board_fields = false                   # complete Projects v2 boards: typed fields, owner-level, content_repo (default false)
 status_history = false                 # REST timeline + GraphQL status history + option-field diffs (default false)
 references = false                     # references from title/body/comments + comments poll + hierarchy (default false)
 remote_commits = false                 # default-branch commits of remote repos (default false)
 reference_patterns = ["TKT#\\d+", "ACME-\\d+"]
 project_interval_seconds = 60          # Projects poll cadence (default 60)
-project_full_refresh_minutes = 30      # safety full card read (default 30; 0 disables; board_fields)
+project_full_refresh_minutes = 30      # safety full card read (default 30; 0 disables)
 issues_interval_seconds = 60           # issues/PRs poll cadence (default 60)
 milestones_interval_seconds = 60       # milestones poll cadence (default 60)
 min_remaining = 0                      # pause REST below this quota (0 = never)
@@ -69,18 +69,20 @@ sentinel, enable all three:
 
 ```toml
 [github]
-board_fields = true     # full boards: typed fields, owner-level boards, content_repo, diffs, updatedAt skip
+board_fields = true     # full boards: typed fields, owner-level boards, content_repo, diffs
 status_history = true   # timeline REST + GraphQL status + diffs; backfill-issue-events is still manual
 references = true       # title/body/comment references + comments poll + parent/sub-issue hierarchy
 ```
 
 - `board_fields = true` — full Projects v2 boards (§1): every field with its
-  type, owner-level boards, `content_repo`, removed-card pruning and the
-  batched `ProjectV2.updatedAt` skip. Cost with boards: ~1 pt/cycle for the
-  `updatedAt` batch plus ~6 pts/h per repo list (cached 10 min) plus changed
-  cards; scenario of 50 repos and 22 boards: ~586–610 points/h. Off: the
-  1.39.1 lite read, one read per board per cycle (deduped across linked repos,
-  lists cached 10 min), no owner-level discovery, no typed fields.
+  type, owner-level boards, `content_repo` and removed-card pruning. The
+  batched `ProjectV2.updatedAt` skip and the periodic safety full read apply
+  to both this read and the default lite read. Cost with boards: ~1 pt/cycle
+  for the `updatedAt` batch plus ~6 pts/h per repo list (cached 10 min) plus
+  changed cards; scenario of 50 repos and 22 boards: ~586–610 points/h. Off:
+  the 1.39.1 lite read (deduped across linked repos, lists cached 10 min,
+  unchanged boards skipped by `updatedAt`), no owner-level discovery, no
+  typed fields.
 - `status_history = true` — status history (§3): REST timeline per new/updated
   element (at most 20/poll per repo), GraphQL `Status` history, poll diffs of
   option fields, `github_issue_events`/`github_issue_event_sync`. The manual
@@ -106,7 +108,8 @@ not change on save.
 (default `60`, the same as before; values `<= 0` or non-numeric fall back to
 60). `[github] project_full_refresh_minutes` sets the safety full card read
 interval in minutes (default `30`; `0` disables the periodic full read and
-relies only on the `updatedAt` check; applies with `board_fields = true`).
+relies only on the `updatedAt` check; applies to both the lite and the
+`board_fields = true` reads).
 `[github] issues_interval_seconds` (default `60`, was `15`) and
 `[github] milestones_interval_seconds` (default `60`) set the REST poll
 cadences. `[github] min_remaining` (default `0`, never pause) is the REST quota
@@ -116,7 +119,7 @@ only when they differ from their defaults (`board_fields`, `status_history`,
 
 ## 1. Complete Projects v2 boards
 
-**Opt-in:** enabled with `[github] board_fields = true` (default `false`). Off, the daemon keeps the 1.39.1 lite read: repo-linked boards only, `Status` among the first 10 `fieldValues`, no typed fields or `content_repo`, no owner-level discovery and no pruning.
+**Opt-in:** enabled with `[github] board_fields = true` (default `false`). Off, the daemon keeps the 1.39.1 lite read: repo-linked boards only, `Status` among the first 10 `fieldValues`, no typed fields or `content_repo`, no owner-level discovery and no pruning. The batched `updatedAt` skip and the periodic safety full read apply to both the lite and the full read (the lite read adds nothing else).
 
 ### What is read
 
@@ -163,15 +166,16 @@ only when they differ from their defaults (`board_fields`, `status_history`,
   each repo linked in `github_projects`). Only the home copy (lowest linked
   `repo_id`) emits the option-field diff events; the other copies never
   duplicate them.
-- **Skip unchanged boards (`updatedAt`).** Before paginating any `items`, the
+- **Skip unchanged boards (`updatedAt`), in both reads.** Before paginating any `items`, the
   harvester runs one cheap batched query per token with
   `nodes(ids: [...]) { ... on ProjectV2 { id updatedAt } }` (up to 100 ids per
   query; `GitHubClient.get_projects_updated_at`), measured at **1 point** for
   all 22 boards (`nodeCount: 22`). If the board's `updatedAt` equals the
   `project_updated_at` stored by its last complete card read (migration 14),
-  its cards are not read; a missing id, a failed batched check, a board with
+  its cards are not read (the lite read stores the same baseline and
+  `last_read_ok_at`); a missing id, a failed batched check, a board with
   read failures, a board with a newly linked repo copy, or a board without
-  baseline forces a full read. `ProjectV2.updatedAt` was verified read-only
+  baseline forces a read. `ProjectV2.updatedAt` was verified read-only
   against GitHub for the 22 boards of the local database copy: the 16 boards
   with known `status_changed` history all had `updatedAt` at or after their
   last `status_changed` within the 2 s timestamp granularity (10 later, 1 one
@@ -182,8 +186,9 @@ only when they differ from their defaults (`board_fields`, `status_history`,
   are not present in that history; the 30-minute safety full read covers any
   of them that did not advance `updatedAt`.
 - **Periodic safety full read.** Independently of `updatedAt`, every board is
-  read in full every `[github] project_full_refresh_minutes` (default 30
-  minutes; tracked by `last_read_ok_at`; `0` disables it), so a signal that
+  read completely every `[github] project_full_refresh_minutes` (default 30
+  minutes; tracked by `last_read_ok_at`; `0` disables it; applies to the lite
+  and full reads), so a signal that
   GitHub did not advance (or a missed field edit) is caught within that
   window. A failed or incomplete full read still keeps the previous cards and
   counts the failure as before.

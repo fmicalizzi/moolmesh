@@ -45,13 +45,13 @@ función (ver Configuración y cada sección).
 # ~/.moolmesh/config.toml
 [github]
 # Datos de coordinación: todo opt-in y apagado por defecto (criterio B)
-board_fields = false                   # tableros Projects v2 completos: campos tipados, por dueño, content_repo, salteo por updatedAt (false por defecto)
+board_fields = false                   # tableros Projects v2 completos: campos tipados, por dueño, content_repo (false por defecto)
 status_history = false                 # timeline REST + historial de estados GraphQL + diffs de campos de opción (false por defecto)
 references = false                     # referencias de título/cuerpo/comentarios + poll de comentarios + jerarquía (false por defecto)
 remote_commits = false                 # commits de la rama por defecto de repos remotos (false por defecto)
 reference_patterns = ["TKT#\\d+", "ACME-\\d+"]
 project_interval_seconds = 60          # cadencia del poll de Projects (60 por defecto)
-project_full_refresh_minutes = 30      # lectura completa de seguridad (30 por defecto; 0 la desactiva; board_fields)
+project_full_refresh_minutes = 30      # lectura completa de seguridad (30 por defecto; 0 la desactiva)
 issues_interval_seconds = 60           # cadencia del poll de issues/PRs (60 por defecto)
 milestones_interval_seconds = 60       # cadencia del poll de milestones (60 por defecto)
 min_remaining = 0                      # pausa REST por debajo de esta cuota (0 = nunca)
@@ -70,19 +70,20 @@ tres:
 
 ```toml
 [github]
-board_fields = true     # tableros completos: campos tipados, tableros por dueño, content_repo, diffs, salteo por updatedAt
+board_fields = true     # tableros completos: campos tipados, tableros por dueño, content_repo, diffs
 status_history = true   # timeline REST + estado GraphQL + diffs; backfill-issue-events sigue siendo manual
 references = true       # referencias de título/cuerpo/comentario + poll de comentarios + jerarquía padre/sub-issue
 ```
 
 - `board_fields = true` — tableros Projects v2 completos (§1): cada campo con
-  su tipo, tableros por dueño, `content_repo`, poda de tarjetas quitadas y el
-  salteo en lote por `ProjectV2.updatedAt`. Costo con tableros: ~1 pt/ciclo por
-  el lote `updatedAt` más ~6 pts/h por lista de repo (cacheada 10 min) más las
-  tarjetas que cambian; escenario de 50 repos y 22 tableros: ~586–610 pts/h.
-  Apagado: lectura lite de 1.39.1, una lectura por tablero por ciclo (dedupe
-  entre repos vinculados, listas cacheadas 10 min), sin descubrimiento por
-  dueño ni campos tipados.
+  su tipo, tableros por dueño, `content_repo` y poda de tarjetas quitadas. El
+  salteo en lote por `ProjectV2.updatedAt` y la lectura completa periódica de
+  seguridad aplican tanto a esta lectura como a la lite por defecto. Costo con
+  tableros: ~1 pt/ciclo por el lote `updatedAt` más ~6 pts/h por lista de repo
+  (cacheada 10 min) más las tarjetas que cambian; escenario de 50 repos y 22
+  tableros: ~586–610 pts/h. Apagado: lectura lite de 1.39.1 (dedupe entre
+  repos vinculados, listas cacheadas 10 min, tableros sin cambios saltados por
+  `updatedAt`), sin descubrimiento por dueño ni campos tipados.
 - `status_history = true` — historial de estados (§3): timeline REST por
   elemento nuevo/editado (tope 20/poll por repo), historial de `Status` por
   GraphQL, diffs de poll de campos de opción, `github_issue_events` /
@@ -112,7 +113,8 @@ segundos (`60` por defecto, igual que antes; valores `<= 0` o no numéricos
 vuelven a 60). `[github] project_full_refresh_minutes` fija cada cuántos
 minutos se hace una lectura completa de seguridad de las tarjetas (`30` por
 defecto; `0` desactiva la lectura completa periódica y confía sólo en el
-chequeo de `updatedAt`; aplica con `board_fields = true`).
+chequeo de `updatedAt`; aplica a la lectura lite y a la de
+`board_fields = true`).
 `[github] issues_interval_seconds` (`60` por defecto; antes `15`) y
 `[github] milestones_interval_seconds` (`60` por defecto) fijan las cadencias
 de los polls REST. `[github] min_remaining` (`0` por defecto, nunca pausa) es
@@ -122,7 +124,7 @@ escribe sólo si difieren de su valor por defecto (`board_fields`,
 
 ## 1. Tableros Projects v2 completos
 
-**Opt-in:** se prende con `[github] board_fields = true` (`false` por defecto). Apagado, el daemon mantiene la lectura lite de 1.39.1: sólo tableros vinculados al repo, `Status` entre los primeros 10 `fieldValues`, sin campos tipados ni `content_repo`, sin descubrimiento por dueño ni poda.
+**Opt-in:** se prende con `[github] board_fields = true` (`false` por defecto). Apagado, el daemon mantiene la lectura lite de 1.39.1: sólo tableros vinculados al repo, `Status` entre los primeros 10 `fieldValues`, sin campos tipados ni `content_repo`, sin descubrimiento por dueño ni poda. El salteo en lote por `updatedAt` y la lectura completa periódica de seguridad aplican tanto a la lite como a la lectura completa (la lite no agrega nada más).
 
 ### Qué se lee
 
@@ -170,15 +172,16 @@ escribe sólo si difieren de su valor por defecto (`board_fields`,
   repo de `github_projects`). Sólo la copia hogar (el `repo_id` vinculado menor)
   emite los eventos `diff` de campos de opción; las otras copias nunca los
   duplican.
-- **Saltar tableros sin cambios (`updatedAt`).** Antes de paginar `items`, el
+- **Saltar tableros sin cambios (`updatedAt`), en ambas lecturas.** Antes de paginar `items`, el
   harvester hace una consulta barata en lote por token con
   `nodes(ids: [...]) { ... on ProjectV2 { id updatedAt } }` (hasta 100 ids por
   consulta; `GitHubClient.get_projects_updated_at`), medida en **1 punto** para
   los 22 tableros (`nodeCount: 22`). Si el `updatedAt` del tablero coincide con
   el `project_updated_at` guardado por su última lectura completa (migración
-  14), no se leen sus tarjetas; un id faltante, un chequeo en lote fallido, un
-  tablero con fallos de lectura, uno con una copia de repo recién vinculada o
-  uno sin línea base fuerzan lectura completa. `ProjectV2.updatedAt` se
+  14), no se leen sus tarjetas (la lectura lite guarda la misma línea base y
+  `last_read_ok_at`); un id faltante, un chequeo en lote fallido, un tablero
+  con fallos de lectura, uno con una copia de repo recién vinculada o uno sin
+  línea base fuerzan la lectura. `ProjectV2.updatedAt` se
   verificó de solo lectura contra GitHub para los 22 tableros de la copia local
   de la base: los 16 tableros con historial `status_changed` conocido
   tenían `updatedAt` igual o hasta 2 s antes que su último `status_changed`
@@ -191,7 +194,8 @@ escribe sólo si difieren de su valor por defecto (`board_fields`,
   que no haya avanzado `updatedAt`.
 - **Lectura completa periódica de seguridad.** Independiente de `updatedAt`,
   cada tablero se lee completo cada `[github] project_full_refresh_minutes`
-  (30 minutos por defecto; se mide con `last_read_ok_at`; `0` la desactiva), así
+  (30 minutos por defecto; se mide con `last_read_ok_at`; `0` la desactiva;
+  aplica a la lite y a la lectura completa), así
   una señal que GitHub no avance (o una edición de campo no vista) se recupera
   dentro de esa ventana. Una lectura completa fallida o incompleta conserva
   igual las tarjetas anteriores y cuenta el fallo como antes.
