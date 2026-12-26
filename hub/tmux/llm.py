@@ -6,20 +6,18 @@ never logged, returned in an error or stored in a ``repr``.
 from __future__ import annotations
 
 import http.client
-import ipaddress
 import json
-import os
 import socket
 import threading
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Callable
 
 from hub import USER_AGENT
+from hub.llm_servers import (LLMServer, read_key, resolve_key,
+                            server_is_local)
 from hub.log import get as get_logger
 from hub.tmux.category import categorize
 from hub.tmux.model import (CAT_AGENT, CAT_EDITOR, CAT_FLOW_MONITOR,
@@ -36,101 +34,6 @@ _log = get_logger("TmuxLLM")
 
 class LLMUnavailable(RuntimeError):
     """No configured LLM server could answer a request."""
-
-
-@dataclass
-class LLMServer:
-    """One OpenAI-compatible endpoint and where its key lives."""
-    name: str
-    url: str
-    model: str
-    key_file: str = ""
-    key_var: str = ""
-    key_env: str = ""
-    timeout: float | None = None
-    max_concurrent: int | None = None
-    local: bool = False
-
-
-def read_key(path: str, var: str) -> str:
-    """Read ``var`` from a .env-style file at ``path`` (``""`` if missing)."""
-    if not path or not var:
-        return ""
-    try:
-        text = Path(os.path.expanduser(path)).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return ""
-    value = ""
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if stripped.startswith("export ") or stripped.startswith("export\t"):
-            stripped = stripped[len("export"):].lstrip()
-        if "=" not in stripped:
-            continue
-        name, _, raw = stripped.partition("=")
-        if name.strip() != var:
-            continue
-        raw = raw.strip()
-        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
-            raw = raw[1:-1]
-        value = raw
-    return value
-
-
-def resolve_key(server: LLMServer) -> str:
-    """Key for ``server``: ``key_env`` first, then ``key_file``/``key_var``.
-
-    ``key_env`` also honors the ``<NAME>_FILE`` convention (E20 change 7).
-    """
-    if server.key_env:
-        from hub.secrets import env_secret
-        value = env_secret(server.key_env)
-        if value:
-            return value
-    return read_key(server.key_file, server.key_var)
-
-
-_LOCAL_NETWORKS = tuple(ipaddress.ip_network(cidr) for cidr in (
-    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-    "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10",
-))
-
-
-def _url_host(url: str) -> str:
-    raw = (url or "").strip()
-    if not raw:
-        return ""
-    if "://" not in raw:
-        raw = "//" + raw
-    try:
-        return (urllib.parse.urlsplit(raw).hostname or "").lower().rstrip(".")
-    except ValueError:
-        return ""
-
-
-def _host_is_local(host: str) -> bool:
-    if not host:
-        return False
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    if host.endswith(".local") or host.endswith(".ts.net"):
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    if ip.is_loopback or ip.is_private:
-        return True
-    return any(ip.version == net.version and ip in net
-               for net in _LOCAL_NETWORKS)
-
-
-def server_is_local(server: LLMServer) -> bool:
-    """True when the server runs on this machine or a private/Tailscale net."""
-    return bool(getattr(server, "local", False)) or _host_is_local(
-        _url_host(getattr(server, "url", "")))
 
 
 def _default_transport(url: str, headers: dict[str, str], body: bytes,

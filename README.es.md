@@ -831,7 +831,7 @@ Code Timeline genera resúmenes diarios y semanales para cada repositorio regist
 | **L2** | Plantilla estructurada con puntos clave | Siempre disponible |
 | **L3** | Párrafo narrativo generado por LLM | Cuando hay un proveedor LLM configurado |
 
-L3 funciona con cualquier API compatible con OpenAI. Configura en `~/.moolmesh/config.toml`:
+L3 funciona con cualquier API compatible con OpenAI. Configura un endpoint único en `~/.moolmesh/config.toml`:
 
 ```toml
 [llm]
@@ -841,7 +841,35 @@ model    = "google/gemma-4-31b-it:free"
 api_key  = "sk-or-v1-..."
 ```
 
-Proveedores soportados: OpenRouter, OpenAI, Together, Groq, Ollama. Si el LLM no está disponible, los resúmenes caen automáticamente a L2.
+Para un proveedor local ordenado, usa `provider = "qwen_local"` con entradas `[[llm.servers]]`. Los servidores se prueban en el orden escrito:
+
+```toml
+[llm]
+provider = "qwen_local"
+
+[[llm.servers]]
+name           = "primary"
+url            = "https://llm-a.example.ts.net/v1"
+model          = "model-a"
+key_file       = "~/.config/llm/keys.env"
+key_var        = "MODEL_A_KEY"
+timeout        = 120
+max_concurrent = 3
+local          = true
+
+[[llm.servers]]
+name           = "backup"
+url            = "https://llm-b.example.ts.net/v1"
+model          = "model-b"
+key_env        = "MODEL_B_KEY"
+timeout        = 120
+max_concurrent = 3
+local          = true
+```
+
+Cada servidor acepta `name`, `url`, `model`, `key_file`, `key_var`, `key_env`, y opcionales `timeout` (segundos, 120 por defecto), `max_concurrent` (3 por defecto) y `local` (booleano). La clave se lee al momento del pedido desde `key_env` o `key_file`/`key_var`; nunca escribas la clave en `config.toml`. `qwen_local` solo acepta servidores locales (`localhost`, redes privadas o una tailnet; `local = true` marca una entrada como local), y un servidor no local se rechaza con un error claro. El failover al siguiente servidor ocurre solo ante error de red/000, HTTP 502, HTTP 503 o timeout del servidor; cualquier otra respuesta (400/401/500, JSON inválido) falla la operación sin probar otro servidor. Si fallan todos los servidores, el pedido falla sin caer a otro proveedor y el resumen usa L2. Como máximo hay `max_concurrent` pedidos en vuelo por servidor (3 por defecto). El cliente local manda `stream = false`, temperatura baja y `chat_template_kwargs = {"enable_thinking": false}`.
+
+Proveedores soportados: OpenRouter, OpenAI, Together, Groq, Ollama y `qwen_local`. Si el LLM no está disponible, los resúmenes caen automáticamente a L2.
 
 ---
 

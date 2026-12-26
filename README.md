@@ -816,7 +816,7 @@ Code Timeline generates daily and weekly digests for each registered repo. It op
 | **L2** | Structured template with bullet points | Always available |
 | **L3** | LLM-generated narrative paragraph | When an LLM provider is configured |
 
-L3 works with any OpenAI-compatible API. Configure in `~/.moolmesh/config.toml`:
+L3 works with any OpenAI-compatible API. Configure a single endpoint in `~/.moolmesh/config.toml`:
 
 ```toml
 [llm]
@@ -826,7 +826,35 @@ model    = "google/gemma-4-31b-it:free"
 api_key  = "sk-or-v1-..."
 ```
 
-Supported providers: OpenRouter, OpenAI, Together, Groq, Ollama. If the LLM is unavailable, digests fall back to L2 automatically.
+For an ordered local provider, use `provider = "qwen_local"` with `[[llm.servers]]` entries. Servers are tried in the order written:
+
+```toml
+[llm]
+provider = "qwen_local"
+
+[[llm.servers]]
+name           = "primary"
+url            = "https://llm-a.example.ts.net/v1"
+model          = "model-a"
+key_file       = "~/.config/llm/keys.env"
+key_var        = "MODEL_A_KEY"
+timeout        = 120
+max_concurrent = 3
+local          = true
+
+[[llm.servers]]
+name           = "backup"
+url            = "https://llm-b.example.ts.net/v1"
+model          = "model-b"
+key_env        = "MODEL_B_KEY"
+timeout        = 120
+max_concurrent = 3
+local          = true
+```
+
+Each server accepts `name`, `url`, `model`, `key_file`, `key_var`, `key_env`, and optional `timeout` (seconds, default 120), `max_concurrent` (default 3) and `local` (boolean). The key is read at request time from `key_env` or `key_file`/`key_var`; never write the key itself in `config.toml`. `qwen_local` only accepts local servers (`localhost`, private networks or a tailnet; `local = true` marks an entry as local), and a non-local server is rejected with a clear error. Failover to the next server happens only on a network error/000, HTTP 502, HTTP 503 or a server timeout; any other response (400/401/500, invalid JSON) fails the operation without trying another server. If every server fails, the request fails without falling back to another provider, and the digest falls back to L2. At most `max_concurrent` requests are in flight per server (3 by default). The local client sends `stream = false`, a low temperature and `chat_template_kwargs = {"enable_thinking": false}`.
+
+Supported providers: OpenRouter, OpenAI, Together, Groq, Ollama and `qwen_local`. If the LLM is unavailable, digests fall back to L2 automatically.
 
 ---
 

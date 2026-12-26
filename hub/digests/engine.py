@@ -7,6 +7,7 @@ from hub.cache.git_store import GitStore
 from hub.digests.stats import compute_daily_stats, compute_weekly_stats
 from hub.digests.template import render_daily, render_weekly, render_technical_summary
 from hub.digests.llm import generate_daily_narrative, generate_weekly_narrative
+from hub.integrations.local_llm_client import LocalLLMError
 from hub.localtime import local_day, shift_day, system_naive_range, user_timezone
 
 
@@ -63,10 +64,13 @@ class DigestEngine:
             }
         """
         # Check cache
+        prev_l3 = None
         if not force_refresh:
             cached = self._load_cached(repo_id, date, "daily")
             if cached:
                 return cached
+        else:
+            prev_l3 = self._store.get_digest(repo_id, date, "daily", 3)
 
         # L1: Stats
         stats = compute_daily_stats(self._store, repo_id, date,
@@ -85,7 +89,11 @@ class DigestEngine:
         ollama_status = "not_configured"
         if self._ollama and (allow_llm or force_refresh):
             ollama_status = "attempted"
-            result = generate_daily_narrative(stats, repo_name, date, self._ollama, context=context)
+            try:
+                result = generate_daily_narrative(
+                    stats, repo_name, date, self._ollama, context=context)
+            except LocalLLMError:
+                result = None
             if result:
                 narrative = result
                 level = 3
@@ -109,14 +117,8 @@ class DigestEngine:
             "ollama_status": ollama_status,
         }
 
-        # NUEVO: borrar cache existente antes de guardar cuando es force_refresh
-        if force_refresh:
-            self._store.delete_cached(repo_id, date, "daily")
-
-        # Cache
-        self._save_cached(repo_id, date, "daily", level, digest)
-
-        return digest
+        return self._store_generated(
+            repo_id, date, "daily", level, digest, force_refresh, prev_l3)
 
     def get_weekly_digest(self, repo_id: int, week_start: str,
                           repo_name: str = "",
@@ -133,10 +135,13 @@ class DigestEngine:
                       Usar False para semanas históricas salvo regeneración
                       explícita. force_refresh=True siempre implica allow_llm=True.
         """
+        prev_l3 = None
         if not force_refresh:
             cached = self._load_cached(repo_id, week_start, "weekly")
             if cached:
                 return cached
+        else:
+            prev_l3 = self._store.get_digest(repo_id, week_start, "weekly", 3)
 
         stats = compute_weekly_stats(self._store, repo_id, week_start,
                                      team=self._team_config())
@@ -149,7 +154,11 @@ class DigestEngine:
         ollama_status = "not_configured"
         if self._ollama and (allow_llm or force_refresh):
             ollama_status = "attempted"
-            result = generate_weekly_narrative(stats, repo_name, week_start, self._ollama)
+            try:
+                result = generate_weekly_narrative(
+                    stats, repo_name, week_start, self._ollama)
+            except LocalLLMError:
+                result = None
             if result:
                 narrative = result
                 level = 3
@@ -173,13 +182,9 @@ class DigestEngine:
             "ollama_status": ollama_status,
         }
 
-        # NUEVO: borrar cache existente antes de guardar cuando es force_refresh
-        if force_refresh:
-            self._store.delete_cached(repo_id, week_start, "weekly")
-
-        self._save_cached(repo_id, week_start, "weekly", level, digest)
-
-        return digest
+        return self._store_generated(
+            repo_id, week_start, "weekly", level, digest, force_refresh,
+            prev_l3)
 
     def _build_continuity_context(self, repo_id: int, date: str, repo_name: str) -> dict:
         """Construye contexto del día anterior + issues stale para continuidad."""
@@ -253,6 +258,17 @@ class DigestEngine:
             if cached:
                 return cached
         return None
+
+    def _store_generated(self, repo_id: int, date: str, period: str,
+                         level: int, digest: dict, force_refresh: bool,
+                         prev_l3: dict | None) -> dict:
+        """Guarda el resultado sin perder un L3 previo si el LLM falló."""
+        if force_refresh and level != 3 and prev_l3 is not None:
+            return prev_l3
+        if force_refresh:
+            self._store.delete_cached(repo_id, date, period)
+        self._save_cached(repo_id, date, period, level, digest)
+        return digest
 
     def _save_cached(self, repo_id: int, date: str, period: str,
                      level: int, digest: dict) -> None:

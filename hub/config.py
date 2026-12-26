@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from hub.llm_servers import parse_llm_servers
+
 CONFIG_DIR = Path.home() / ".moolmesh"
 
 
@@ -156,6 +158,7 @@ class HubConfig:
     llm_api_url: str = "https://ollama.com/api"
     llm_model: str = "qwen3.5:35b-cloud"
     llm_api_key: str = ""
+    llm_servers: list[dict[str, Any]] = field(default_factory=list)
     # --- Ollama legacy (backward compat, solo lectura) ---
     ollama_api_url: str = "https://ollama.com/api"
     ollama_model: str = "qwen3.5:35b-cloud"
@@ -513,7 +516,11 @@ def _serialize_toml(config: HubConfig) -> str:
     lines.append(f'api_url = "{_toml_escape(config.llm_api_url)}"')
     lines.append(f'model = "{_toml_escape(config.llm_model)}"')
     lines.append(f'api_key = "{_toml_escape(config.llm_api_key)}"')
-    lines.append("")
+    if config.llm_servers:
+        lines.append("")
+        _append_llm_servers(lines, "llm.servers", config.llm_servers)
+    else:
+        lines.append("")
 
     # Sección [user]
     lines.append("[user]")
@@ -675,20 +682,8 @@ def _serialize_toml(config: HubConfig) -> str:
         lines.append("[tmux]")
         lines.extend(tmux_lines)
         lines.append("")
-        for server in config.tmux_llm_servers:
-            lines.append("[[tmux.llm_servers]]")
-            for key in ("name", "url", "model", "key_file", "key_var",
-                        "key_env"):
-                lines.append(f'{key} = "{_toml_escape(str(server.get(key, "")))}"')
-            if server.get("timeout") is not None:
-                lines.append(f'timeout = {float(server["timeout"])!r}')
-            if server.get("max_concurrent") is not None:
-                lines.append(
-                    f'max_concurrent = {int(server["max_concurrent"])}')
-            if server.get("local") is not None:
-                lines.append(
-                    f'local = {str(bool(server["local"])).lower()}')
-            lines.append("")
+        _append_llm_servers(lines, "tmux.llm_servers",
+                            config.tmux_llm_servers)
 
     # Sección [[repos]] - array de tablas
     for repo in config.repos:
@@ -742,6 +737,30 @@ def _tmux_warn(key: str) -> None:
     from hub.log import get as get_logger
     get_logger("Config").warning(
         "[tmux] %s inválido; uso el valor por defecto", key)
+
+
+def _llm_warn(key: str) -> None:
+    from hub.log import get as get_logger
+    get_logger("Config").warning(
+        "[llm] %s inválido; uso el valor por defecto", key)
+
+
+def _append_llm_servers(lines: list[str], table: str,
+                        servers: list[dict[str, Any]]) -> None:
+    for server in servers:
+        lines.append(f"[[{table}]]")
+        for key in ("name", "url", "model", "key_file", "key_var",
+                    "key_env"):
+            lines.append(
+                f'{key} = "{_toml_escape(str(server.get(key, "")))}"')
+        if server.get("timeout") is not None:
+            lines.append(f'timeout = {float(server["timeout"])!r}')
+        if server.get("max_concurrent") is not None:
+            lines.append(
+                f'max_concurrent = {int(server["max_concurrent"])}')
+        if server.get("local") is not None:
+            lines.append(f'local = {str(bool(server["local"])).lower()}')
+        lines.append("")
 
 
 def _dashboard_warn(key: str) -> None:
@@ -803,43 +822,11 @@ def _dashboard_str_list(value, default: list[str], key: str) -> list[str]:
 
 
 def _tmux_llm_servers(value) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
-        _tmux_warn("llm_servers")
-        return []
-    out: list[dict[str, Any]] = []
-    for item in value:
-        if not isinstance(item, dict):
-            _tmux_warn("llm_servers")
-            return []
-        server: dict[str, Any] = {}
-        for key in ("name", "url", "model", "key_file", "key_var", "key_env"):
-            raw = item.get(key, "")
-            if not isinstance(raw, str):
-                _tmux_warn("llm_servers")
-                return []
-            server[key] = raw
-        if "timeout" in item:
-            raw = item["timeout"]
-            if (isinstance(raw, bool) or not isinstance(raw, (int, float))
-                    or raw <= 0):
-                _tmux_warn("llm_servers")
-                return []
-            server["timeout"] = float(raw)
-        if "max_concurrent" in item:
-            raw = item["max_concurrent"]
-            if (isinstance(raw, bool) or not isinstance(raw, int)
-                    or raw <= 0):
-                _tmux_warn("llm_servers")
-                return []
-            server["max_concurrent"] = raw
-        if "local" in item:
-            raw = item["local"]
-            if not isinstance(raw, bool):
-                _tmux_warn("llm_servers")
-                return []
-            server["local"] = raw
-        out.append(server)
-    return out
+    return parse_llm_servers(value, _tmux_warn)
+
+
+def _llm_servers(value) -> list[dict[str, Any]]:
+    return parse_llm_servers(value, _llm_warn)
 
 
 def load_config() -> HubConfig:
@@ -913,6 +900,8 @@ def load_config() -> HubConfig:
         config.llm_api_url = llm.get("api_url", config.llm_api_url)
         config.llm_model = llm.get("model", config.llm_model)
         config.llm_api_key = llm.get("api_key", "")
+        if "servers" in llm:
+            config.llm_servers = _llm_servers(llm["servers"])
     elif "ollama" in data:
         ollama = data["ollama"]
         config.llm_provider = "ollama"

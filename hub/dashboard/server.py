@@ -315,14 +315,8 @@ class DashboardServer:
                     )
 
             # Digest engine + LLM client (optional)
-            from hub.integrations import create_llm_client
-            llm_api_key = self._resolve_llm_key(config)
-            llm_client = create_llm_client(
-                provider=config.llm_provider,
-                api_url=config.llm_api_url,
-                model=config.llm_model,
-                api_key=llm_api_key,
-            )
+            from hub.integrations import build_llm_client
+            llm_client = build_llm_client(config)
             self.ollama_client = llm_client
 
             from hub.digests.engine import DigestEngine
@@ -377,29 +371,9 @@ class DashboardServer:
 
     @staticmethod
     def _resolve_llm_key(config) -> str:
-        """Resuelve API key: config > LLM_API_KEY > provider-specific env.
-
-        ``[llm] api_key`` accepts ``file:``/``env:`` and every environment
-        variable follows the ``<NAME>_FILE`` convention (E20 change 7).
-        """
-        from hub.secrets import env_secret, resolve_secret
-        if config.llm_api_key:
-            key = resolve_secret(config.llm_api_key)
-            if key:
-                return key
-        if key := env_secret("LLM_API_KEY"):
-            return key
-        provider_env = {
-            "openrouter": "OPENROUTER_API_KEY",
-            "openai": "OPENAI_API_KEY",
-            "together": "TOGETHER_API_KEY",
-            "groq": "GROQ_API_KEY",
-            "ollama": "OLLAMA_API_KEY",
-        }
-        env_name = provider_env.get(config.llm_provider, "")
-        if env_name:
-            return env_secret(env_name)
-        return ""
+        """Resuelve API key: config > LLM_API_KEY > provider-specific env."""
+        from hub.integrations import resolve_llm_api_key
+        return resolve_llm_api_key(config)
 
     def start(self) -> None:
         """Start harvesters and HTTP server; block until shutdown.

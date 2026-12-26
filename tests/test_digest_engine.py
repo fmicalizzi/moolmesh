@@ -193,6 +193,117 @@ class TestDigestEngine:
         assert mock_ollama.chat.call_count == 1
         store.close()
 
+    def test_force_refresh_failure_preserves_l3_and_does_not_update_l2(
+            self, tmp_path):
+        """Si falla el LLM con force_refresh, se conserva el L3 y no se toca L2."""
+        store = GitStore(tmp_path / "test.db")
+        repo_id = store.register_repo(_mock_config())
+        store.store_commits(repo_id, [
+            {"sha": "abc", "author_name": "A", "author_email": "a@t.com",
+             "timestamp": "2026-04-16T10:00:00", "message": "test"},
+        ])
+
+        mock_ollama = MagicMock()
+        mock_ollama.is_available.return_value = True
+        mock_ollama.chat.return_value = "Narrativa previa"
+        engine = DigestEngine(store, ollama_client=mock_ollama)
+        first = engine.get_daily_digest(repo_id, "2026-04-16", "test/repo")
+        assert first["level"] == 3
+
+        store.store_digest(repo_id, "2026-04-16", "daily", 2, {
+            "level": 2, "period": "daily", "date": "2026-04-16",
+            "stats": {}, "text": "L2 viejo sentinel", "narrative": "",
+        })
+        mock_ollama.chat.return_value = None
+        refreshed = engine.get_daily_digest(
+            repo_id, "2026-04-16", "test/repo", force_refresh=True)
+
+        assert refreshed["level"] == 3
+        assert refreshed["narrative"] == "Narrativa previa"
+        assert store.get_digest(
+            repo_id, "2026-04-16", "daily", 3)["narrative"] == "Narrativa previa"
+        assert store.get_digest(
+            repo_id, "2026-04-16", "daily", 2)["text"] == "L2 viejo sentinel"
+        store.close()
+
+    def test_force_refresh_failure_without_l3_updates_l2(self, tmp_path):
+        """Sin L3 previo, force_refresh fallido sí actualiza el L2."""
+        store = GitStore(tmp_path / "test.db")
+        repo_id = store.register_repo(_mock_config())
+        store.store_commits(repo_id, [
+            {"sha": "abc", "author_name": "A", "author_email": "a@t.com",
+             "timestamp": "2026-04-16T10:00:00", "message": "test"},
+        ])
+        engine = DigestEngine(store, ollama_client=None)
+        first = engine.get_daily_digest(repo_id, "2026-04-16", "test/repo")
+        assert first["level"] == 2
+
+        store.store_commits(repo_id, [
+            {"sha": "def", "author_name": "A", "author_email": "a@t.com",
+             "timestamp": "2026-04-16T11:00:00", "message": "second"},
+        ])
+        mock_ollama = MagicMock()
+        mock_ollama.is_available.return_value = True
+        mock_ollama.chat.return_value = None
+        engine = DigestEngine(store, ollama_client=mock_ollama)
+        refreshed = engine.get_daily_digest(
+            repo_id, "2026-04-16", "test/repo", force_refresh=True)
+
+        assert refreshed["level"] == 2
+        assert refreshed["stats"]["commits"] == 2
+        stored = store.get_digest(repo_id, "2026-04-16", "daily", 2)
+        assert stored["stats"]["commits"] == 2
+        assert store.get_digest(repo_id, "2026-04-16", "daily", 3) is None
+        store.close()
+
+    def test_force_refresh_failure_preserves_weekly_l3(self, tmp_path):
+        store = GitStore(tmp_path / "test.db")
+        repo_id = store.register_repo(_mock_config())
+        store.store_commits(repo_id, [
+            {"sha": "abc", "author_name": "A", "author_email": "a@t.com",
+             "timestamp": "2026-04-16T10:00:00", "message": "test"},
+        ])
+        mock_ollama = MagicMock()
+        mock_ollama.is_available.return_value = True
+        mock_ollama.chat.return_value = "Semanal previa"
+        engine = DigestEngine(store, ollama_client=mock_ollama)
+        first = engine.get_weekly_digest(repo_id, "2026-04-13", "test/repo")
+        assert first["level"] == 3
+
+        store.store_digest(repo_id, "2026-04-13", "weekly", 2, {
+            "level": 2, "period": "weekly", "date": "2026-04-13",
+            "stats": {}, "text": "L2 semanal sentinel", "narrative": "",
+        })
+        mock_ollama.chat.return_value = None
+        refreshed = engine.get_weekly_digest(
+            repo_id, "2026-04-13", "test/repo", force_refresh=True)
+
+        assert refreshed["level"] == 3
+        assert refreshed["narrative"] == "Semanal previa"
+        assert store.get_digest(
+            repo_id, "2026-04-13", "weekly", 3)["narrative"] == "Semanal previa"
+        assert store.get_digest(
+            repo_id, "2026-04-13", "weekly", 2)["text"] == "L2 semanal sentinel"
+        store.close()
+
+    def test_local_llm_error_falls_back_to_l2(self, tmp_path):
+        from hub.integrations.local_llm_client import LocalLLMError
+        store = GitStore(tmp_path / "test.db")
+        repo_id = store.register_repo(_mock_config())
+        store.store_commits(repo_id, [
+            {"sha": "abc", "author_name": "A", "author_email": "a@t.com",
+             "timestamp": "2026-04-16T10:00:00", "message": "test"},
+        ])
+        mock_ollama = MagicMock()
+        mock_ollama.chat.side_effect = LocalLLMError(
+            "primary: HTTP 502; backup: timeout",
+            server="backup", last_error="timeout")
+        engine = DigestEngine(store, ollama_client=mock_ollama)
+        digest = engine.get_daily_digest(repo_id, "2026-04-16", "test/repo")
+        assert digest["level"] == 2
+        assert digest["ollama_status"] == "failed"
+        store.close()
+
     def test_weekly_allow_llm_false(self, tmp_path):
         """allow_llm=False también funciona para weekly digest."""
         store = GitStore(tmp_path / "test.db")
