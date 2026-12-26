@@ -2277,7 +2277,9 @@ def _portfolio_production(
     own row (effort 0, real outcome) carrying ``sessions_measurable: false``
     and ``sessions_basis: "no_local_sessions"``; this also works without a
     workspace.db (``github_only`` containers). Rows with local sessions keep
-    their exact previous shape.
+    their exact previous shape. Under ``hide_project_names`` those change-9
+    rows are omitted: only the 1.39.1 rows (remote-only repos with activity in
+    the window, legacy shape, labels masked) appear.
     """
     days = min(max(int(days), 1), 90)
     if hide is None:
@@ -2293,12 +2295,18 @@ def _portfolio_production(
         tz = localtime.user_timezone()
 
     wconn = _connect_optional(workspace_db)
+    # 1.39.1-equivalent under hide_project_names: without workspace.db the
+    # production view was empty (the change-9 GitHub-only rows need it only
+    # when hide is off).
+    if hide and wconn is None:
+        return empty
     econn = _connect_optional(events_db)
     edge_rows: list[tuple[str, str, str, Any, list[str] | None]] = []
     labels: dict[str, str] = {}
     deliverables: dict[str, int] = {}
     measurable = False
     activity: dict[tuple[str, str], Any] = {}
+    legacy_empty = False
 
     try:
         # 1. Every edge with its canonical project_key (#56). The edge's OWN
@@ -2319,6 +2327,8 @@ def _portfolio_production(
                     WHERE c.project_key IS NOT NULL
                 """).fetchall()
             except sqlite3.OperationalError:
+                if hide:
+                    legacy_empty = True
                 crows = []
 
             # Days worked per edge (#114), keyed like the edge minus its file:
@@ -2403,6 +2413,9 @@ def _portfolio_production(
         if econn is not None:
             econn.close()
 
+    if legacy_empty:
+        return empty
+
     # Window bounds (inclusive) in local days (#81 — hub.localtime).
     if today is None:
         today = localtime.today(tz)
@@ -2467,7 +2480,7 @@ def _portfolio_production(
         outcome = WorkspaceStore.read_github_outcome(
             workspace_db, github_db, window=(start, today), tz=tz,
             team=team if team.per_contributor else None,
-            fallback_repo_key=True)
+            fallback_repo_key=not hide)
         if os.path.exists(workspace_db) and _sqlite_has_tables(workspace_db):
             # Reuse the fallback map computed above (empty when every edge
             # carried its own clock): the state layer would need the SAME scan,
@@ -2530,13 +2543,15 @@ def _portfolio_production(
     # effort 0, its real outcome and an explicit no-local-sessions mark — never
     # a silent zero. Rows for projects that already have sessions are untouched.
     try:
-        # Privacy guard (change 9): under hide_project_names no GitHub-only
-        # row is added — it would reveal the existence, count and outcome of
-        # repos with no local sessions beyond what 1.39.1 showed.
-        github_rows = ({} if hide else
+        # Privacy guard (change 9): under hide_project_names no NEW row is
+        # added — only the remote-only repos with activity in the window that
+        # 1.39.1 already showed (#94), with their exact 1.39.1 shape. Without
+        # hide, every followed repo with cached GitHub data appears.
+        github_rows = (_remote_repo_activity(github_db, start, today, tz)
+                       if hide else
                        _github_followed_projects(github_db, workspace_db, tz))
     except Exception:
-        _log.exception("followed GitHub repos failed; rows omitted")
+        _log.exception("GitHub-only rows failed; rows omitted")
         github_rows = {}
     for pk, info in github_rows.items():
         if pk in proj:
@@ -2555,9 +2570,10 @@ def _portfolio_production(
             "closed_issues_window": oc.get("closed_issues_window", 0),
             "last_day": info["last_day"],
             "days": {},
-            "sessions_measurable": False,
-            "sessions_basis": "no_local_sessions",
         }
+        if not hide:
+            row["sessions_measurable"] = False
+            row["sessions_basis"] = "no_local_sessions"
         cov = coverage.get(pk)
         if cov:
             row["outcome_complete"] = bool(cov.get("complete"))

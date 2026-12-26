@@ -210,13 +210,81 @@ class TestGithubOnlyProduction:
 
     def test_hide_does_not_add_github_only_rows(self, tmp_path, config_file):
         config_file(None)
+        from hub.cache.workspace_store import WorkspaceStore
+        WorkspaceStore(tmp_path / "workspace.db").close()
         gh = _github_db(tmp_path)
         visible = _run(tmp_path, gh, hide=False)
-        assert visible["projects"], "fixture should produce GitHub-only rows"
+        visible_keys = {p["project_key"] for p in visible["projects"]}
+        assert "git_remote:github.com/acme/widgets" in visible_keys
+        assert "git_remote:github.com/acme/backlog" in visible_keys
         hidden = _run(tmp_path, gh, hide=True)
-        assert hidden["projects"] == []
+        hidden_keys = {p["project_key"] for p in hidden["projects"]}
+        # Only the remote-only repo with activity in the window (a 1.39.1 row).
+        assert hidden_keys == {"git_remote:github.com/acme/widgets"}
         assert all("sessions_measurable" not in p
                    for p in hidden["projects"])
+
+    def test_hide_matches_1391_legacy_row_exactly(self, tmp_path, config_file):
+        """Equivalence with 1.39.1: the remote-only row keeps its exact
+        shape and values, masked, without the change-9 marks."""
+        config_file(None)
+        from hub.cache.workspace_store import WorkspaceStore
+        WorkspaceStore(tmp_path / "workspace.db").close()
+        gh = _github_db(tmp_path)
+        row = _run(tmp_path, gh, hide=True)["projects"][0]
+        label = f"hidden:{__import__('hashlib').sha256(b'acme/widgets').hexdigest()[:16]}"
+        assert row == {
+            "project_key": "git_remote:github.com/acme/widgets",
+            "project_label": label,
+            "sessions": 0,
+            "active_days": 0,
+            "deliverables": 0,
+            "merged_prs": 2,
+            "closed_issues": 0,
+            "open_issues": 1,
+            "merged_prs_window": 1,
+            "closed_issues_window": 0,
+            "last_day": "2026-11-02",
+            "days": {},
+            "outcome_complete": False,
+            "outcome_since": None,
+            "has_remote": True,
+            "registered": True,
+            "board": False,
+            "no_clone": True,
+        }
+
+    def test_hide_omits_change9_rows_outside_the_legacy_rule(
+            self, tmp_path, config_file):
+        config_file(None)
+        from hub.cache.workspace_store import WorkspaceStore
+        WorkspaceStore(tmp_path / "workspace.db").close()
+        gh = tmp_path / "github.db"
+        store = GitStore(gh)
+        old = store.register_repo(remote_repo_config("acme/old"))
+        store.upsert_issues(old, [
+            _issue(1, is_pr=1, state="closed", created="2026-08-01T10:00:00",
+                   merged="2026-08-02T10:00:00")])
+        code = store.register_repo(_code_repo())
+        store.upsert_issues(code, [
+            _issue(2, created="2026-11-01T10:00:00")])
+        store.close()
+        hidden = _run(tmp_path, str(gh), hide=True)
+        assert hidden["projects"] == []
+        visible = _run(tmp_path, str(gh), hide=False)
+        assert {p["project_key"] for p in visible["projects"]} == {
+            "git_remote:github.com/acme/old",
+            "git_remote:github.com/acme/widget-services",
+        }
+
+    def test_hide_without_workspace_db_is_empty_like_1391(
+            self, tmp_path, config_file):
+        config_file(None)
+        gh = _github_db(tmp_path)
+        hidden = _run(tmp_path, gh, hide=True)
+        assert hidden["projects"] == []
+        visible = _run(tmp_path, gh, hide=False)
+        assert visible["projects"]
 
     def test_empty_workspace_db_is_not_migrated_by_a_read(self, tmp_path,
                                                          config_file):

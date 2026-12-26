@@ -525,6 +525,12 @@ y de la ventana, y la marca explícita `sessions_measurable: false` /
 `sessions_basis: "no_local_sessions"`. Las filas de proyectos con sesiones
 locales conservan exactamente su forma anterior.
 
+**Guarda de privacidad.** Con `hide_project_names` activo no se agrega ninguna
+fila nueva sólo con GitHub: la vista devuelve exactamente las filas que ya
+mostraba la 1.39.1 — repos remote-only con actividad de GitHub en la ventana,
+labels enmascarados, con la forma anterior (sin
+`sessions_measurable`/`sessions_basis`) — y omite las filas del cambio 9.
+
 ## 7. Cuota REST y modo sin cosecha
 
 Todo pedido REST recurrente del daemon va a `/repos/{owner}/{repo}/...`; el
@@ -606,8 +612,9 @@ no_harvest = false                  # true = sólo sirve pantallas/API guardadas
   lite de Projects de 1.39.1 y pide a GitHub lo mismo o menos que en 1.39.1;
   prender cualquier opción es una acción explícita del usuario.
 - Con `hide_project_names` activo, la vista de producción no agrega filas sólo
-  con GitHub (sin delta respecto de 1.39.1); una lectura sobre un
-  `workspace.db` vacío no crea su esquema.
+  con GitHub del cambio 9: devuelve las mismas filas que la 1.39.1 (repos
+  remote-only con actividad en la ventana, labels enmascarados, misma forma);
+  una lectura sobre un `workspace.db` vacío no crea su esquema.
 - `mool snapshot export` / `snapshot.v1` no cambia: misma versión de esquema
   (`1.0`), mismos campos, mismos bytes para los mismos datos. Las tablas nuevas
   y las columnas de las migraciones 10, 11, 12 y 13 no se leen allí y ninguna

@@ -503,6 +503,11 @@ explicit mark `sessions_measurable: false` / `sessions_basis:
 "no_local_sessions"`. Rows for projects with local sessions keep their exact
 previous shape.
 
+**Privacy guard.** With `hide_project_names` active no new GitHub-only row is
+added: the view returns exactly the rows 1.39.1 already showed — remote-only
+repos with GitHub activity in the window, labels masked, with the legacy shape
+(no `sessions_measurable`/`sessions_basis`) — and omits the change-9 rows.
+
 ## 7. REST quota budget and no-harvest mode
 
 Every recurring REST request from the daemon goes to
@@ -582,9 +587,10 @@ no_harvest = false                  # true = serve stored screens/API only
   too). With the defaults the daemon keeps the 1.39.1 Projects lite read and
   asks GitHub for the same or fewer requests than 1.39.1; enabling any option
   is an explicit user action.
-- With `hide_project_names` active, the production view adds no GitHub-only
-  rows (no delta over 1.39.1); a read of an empty `workspace.db` does not
-  create its schema.
+- With `hide_project_names` active, the production view adds no change-9
+  GitHub-only rows: it returns the same rows as 1.39.1 (remote-only repos with
+  activity in the window, labels masked, same shape); a read of an empty
+  `workspace.db` does not create its schema.
 - `mool snapshot export` / `snapshot.v1` is unchanged: same schema version
   (`1.0`), same fields, same bytes for the same data. The new tables and the
   migration 10/11/12/13 columns are not read by it, and no existing column
