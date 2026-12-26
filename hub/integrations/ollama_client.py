@@ -26,7 +26,8 @@ class OllamaCloudClient:
                  api_key: str | None = None):
         self._api_url = api_url.rstrip("/")
         self._model = model
-        self._api_key = api_key or os.getenv("OLLAMA_API_KEY", "")
+        from hub.secrets import env_secret
+        self._api_key = api_key or env_secret("OLLAMA_API_KEY")
 
     def chat(self, messages: list[dict], max_tokens: int = 500) -> str | None:
         """Envía mensajes al chat endpoint.

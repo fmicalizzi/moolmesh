@@ -1123,6 +1123,628 @@ def _get_board_issues(
     }
 
 
+# ── Coordination data readers (E19/E20) — local read-only MCP tools ─────────
+
+def _github_tables(conn: sqlite3.Connection) -> set[str]:
+    return {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def _github_missing_reason(missing: list[str]) -> str:
+    return ("github.db has no coordination tables (" + ", ".join(sorted(missing))
+            + ") — run the github.db migrations (mool daemon restart)")
+
+
+def _github_repo_rows(conn: sqlite3.Connection, excl: Any) -> list[dict[str, Any]]:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(repos)")}
+    if not cols:
+        return []
+    owner_c = "owner" if "owner" in cols else "''"
+    name_c = "repo_name" if "repo_name" in cols else "''"
+    rows = conn.execute(
+        f"SELECT id, {owner_c} AS owner, {name_c} AS repo_name FROM repos"
+    ).fetchall()
+    out = []
+    for r in rows:
+        owner, name = r["owner"] or "", r["repo_name"] or ""
+        if excl and owner and name and excl.matches(owner, name):
+            continue
+        out.append({"id": int(r["id"]), "owner": owner, "repo_name": name,
+                    "label": f"{owner}/{name}" if owner and name else ""})
+    return out
+
+
+def _github_repo_filter(
+    repos: list[dict[str, Any]], repo: str | None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    if repo is None:
+        return repos, None
+    spec = str(repo).strip()
+    parts = spec.split("/")
+    if len(parts) != 2 or not all(p.strip() for p in parts):
+        return [], f"repo must be owner/repo (got {repo!r})"
+    o, n = parts[0].strip().lower(), parts[1].strip().lower()
+    for r in repos:
+        if r["owner"].lower() == o and r["repo_name"].lower() == n:
+            return [r], None
+    return [], f"repo not registered: {spec}"
+
+
+def _github_field_dict(f) -> dict[str, Any]:
+    out: dict[str, Any] = {"name": f["field_name"], "type": f["field_type"]}
+    if f["value"] is not None:
+        out["value"] = f["value"]
+    if f["date_value"] is not None:
+        out["date"] = f["date_value"]
+    if f["number_value"] is not None:
+        out["number"] = f["number_value"]
+    if f["detail_json"]:
+        try:
+            out["detail"] = json.loads(f["detail_json"])
+        except (ValueError, TypeError):
+            out["detail"] = {}
+    return out
+
+
+def _get_github_projects(
+    github_db: str,
+    repo: str | None = None,
+    project_id: str | None = None,
+    owner: str | None = None,
+    number: int | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    hide: bool | None = None,
+) -> dict[str, Any]:
+    """Projects v2 boards and their per-card typed fields (E19 change 1).
+
+    Read-only over ``github.db``: ``github_projects`` plus every card of
+    ``github_project_items`` with the ``github_project_item_fields`` rows
+    attached by card (``name``, ``type`` and optional ``value``/``date``/
+    ``number``/``detail``). ``repo`` filters one registered repo (owner/repo,
+    case-insensitive); ``project_id`` / ``owner`` / ``number`` narrow to one
+    board. Cards are paginated (``limit`` 1..500, default 100; ``offset``),
+    with ``total``/``returned``/``has_more``/``next_offset``. Under
+    ``hide_project_names`` repo labels, board owners and board titles are
+    masked. An absent/unmigrated DB, an unknown repo or no data returns empty
+    lists plus a ``reason`` — never raises.
+    """
+    limit = min(max(int(limit), 1), 500)
+    offset = max(int(offset), 0)
+    if hide is None:
+        hide = _hide_project_names()
+    from hub.config import masked_label
+    out: dict[str, Any] = {
+        "projects": [], "cards": [], "total": 0, "total_projects": 0,
+        "returned": 0, "limit": limit, "offset": offset,
+        "has_more": False, "next_offset": None,
+    }
+    if not os.path.exists(github_db):
+        out["reason"] = "github.db not found — register a repo with mool repo add"
+        return out
+    conn = _connect(github_db)
+    try:
+        tables = _github_tables(conn)
+        missing = [t for t in ("github_projects", "github_project_items",
+                               "github_project_item_fields") if t not in tables]
+        if missing or "repos" not in tables:
+            if "repos" not in tables:
+                missing = sorted(set(missing) | {"repos"})
+            out["reason"] = _github_missing_reason(missing)
+            return out
+        excl = _exclusions()
+        repos = _github_repo_rows(conn, excl)
+        repos, err = _github_repo_filter(repos, repo)
+        if err:
+            out["reason"] = err
+            return out
+        if not repos:
+            out["reason"] = "no registered repositories"
+            return out
+        repo_label = {r["id"]: r["label"] for r in repos}
+        ids = sorted(repo_label)
+        marks = ",".join("?" for _ in ids)
+        pcols = {r[1] for r in conn.execute("PRAGMA table_info(github_projects)")}
+        owner_c = "owner" if "owner" in pcols else "''"
+        number_c = "number" if "number" in pcols else "NULL"
+        title_c = "title" if "title" in pcols else "''"
+        sync_c = "synced_at" if "synced_at" in pcols else "''"
+        p_sql = (f"SELECT repo_id, project_id, {owner_c} AS owner,"
+                 f" {number_c} AS number, {title_c} AS title,"
+                 f" {sync_c} AS synced_at FROM github_projects"
+                 f" WHERE repo_id IN ({marks})")
+        p_params: list[Any] = list(ids)
+        if project_id:
+            p_sql += " AND project_id = ?"
+            p_params.append(str(project_id))
+        if owner:
+            p_sql += " AND lower(COALESCE(owner, '')) = lower(?)"
+            p_params.append(str(owner))
+        if number is not None:
+            try:
+                num = int(number)
+            except (TypeError, ValueError):
+                out["reason"] = f"number must be an integer (got {number!r})"
+                return out
+            p_sql += " AND number = ?"
+            p_params.append(num)
+        p_sql += " ORDER BY repo_id, number, project_id"
+        projects = []
+        for r in conn.execute(p_sql, p_params).fetchall():
+            projects.append({
+                "repo": masked_label(repo_label.get(int(r["repo_id"]), ""), hide),
+                "project_id": r["project_id"],
+                "owner": masked_label(r["owner"] or "", hide),
+                "number": r["number"],
+                "title": masked_label(r["title"] or "", hide),
+                "synced_at": r["synced_at"] or "",
+            })
+        out["projects"] = projects
+        out["total_projects"] = len(projects)
+        if not projects:
+            out["reason"] = "no board projects stored yet"
+            return out
+
+        selector = bool(project_id or owner or number is not None)
+        matched_ids = [p["project_id"] for p in projects] if selector else None
+        ccols = {r[1] for r in conn.execute("PRAGMA table_info(github_project_items)")}
+        has_pid = "project_id" in ccols
+        pid_c = "project_id" if has_pid else "''"
+        crepo_c = "content_repo" if "content_repo" in ccols else "''"
+        c_where = f"repo_id IN ({marks})"
+        c_params: list[Any] = list(ids)
+        if selector:
+            if not has_pid or not matched_ids:
+                out["reason"] = "no matching projects"
+                return out
+            c_where += " AND project_id IN (" + ",".join("?" for _ in matched_ids) + ")"
+            c_params.extend(matched_ids)
+        count = conn.execute(
+            f"SELECT COUNT(*) FROM github_project_items WHERE {c_where}",
+            c_params).fetchone()[0]
+        out["total"] = int(count or 0)
+        order = "COALESCE(project_id, ''), item_id" if has_pid else "item_id"
+        cards_rows = conn.execute(
+            f"""SELECT repo_id, item_id, {pid_c} AS project_id, project_title,
+                       content_type, content_number, title, status,
+                       {crepo_c} AS content_repo
+                FROM github_project_items WHERE {c_where}
+                ORDER BY repo_id, {order} LIMIT ? OFFSET ?""",
+            [*c_params, limit, offset]).fetchall()
+        fields: dict[tuple[int, str], list[dict[str, Any]]] = {}
+        if cards_rows:
+            pairs = {(int(r["repo_id"]), str(r["item_id"])) for r in cards_rows}
+            rep = sorted({p[0] for p in pairs})
+            items = sorted({p[1] for p in pairs})
+            f_sql = ("SELECT repo_id, item_id, field_name, field_type, value,"
+                     " date_value, number_value, detail_json"
+                     " FROM github_project_item_fields WHERE repo_id IN ("
+                     + ",".join("?" for _ in rep) + ") AND item_id IN ("
+                     + ",".join("?" for _ in items) + ")"
+                     " ORDER BY repo_id, item_id, field_name")
+            for f in conn.execute(f_sql, [*rep, *items]).fetchall():
+                key = (int(f["repo_id"]), str(f["item_id"]))
+                if key in pairs:
+                    fields.setdefault(key, []).append(_github_field_dict(f))
+        cards = []
+        for r in cards_rows:
+            key = (int(r["repo_id"]), str(r["item_id"]))
+            cards.append({
+                "repo": masked_label(repo_label.get(key[0], ""), hide),
+                "project_id": r["project_id"] or "",
+                "project": masked_label(r["project_title"] or "", hide),
+                "item_id": r["item_id"],
+                "content_type": r["content_type"] or "",
+                "content_number": r["content_number"],
+                "content_repo": masked_label(r["content_repo"] or "", hide),
+                "title": r["title"] or "",
+                "status": r["status"],
+                "fields": fields.get(key, []),
+            })
+        out["cards"] = cards
+        out["returned"] = len(cards)
+        out["has_more"] = offset + len(cards) < out["total"]
+        out["next_offset"] = (offset + len(cards)) if out["has_more"] else None
+        if not cards:
+            out["reason"] = ("offset is beyond the last card" if out["total"]
+                             else "no board cards stored yet")
+        return out
+    except sqlite3.OperationalError as exc:
+        out["reason"] = f"github.db could not be read ({exc})"
+        return out
+    finally:
+        conn.close()
+
+
+def _get_github_references(
+    github_db: str,
+    repo: str | None = None,
+    target_repo: str | None = None,
+    target_number: int | None = None,
+    target_code: str | None = None,
+    ref_type: str | None = None,
+    source_number: int | None = None,
+    source_field: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    hide: bool | None = None,
+) -> dict[str, Any]:
+    """Extracted references stored in ``github_references`` (E19 change 2).
+
+    Filters: ``repo`` (source repo, owner/repo), destination ``target_repo``
+    (owner/repo) / ``target_number`` / ``target_code``, plus ``ref_type``,
+    ``source_number`` and ``source_field``. Destinations are matched
+    case-insensitively on repo/code. Paginated by references
+    (``limit`` 1..500, default 100; ``offset``). Under ``hide_project_names``
+    source and target repo labels are masked. Missing/unmigrated DB or no data
+    returns empty with a ``reason``.
+    """
+    limit = min(max(int(limit), 1), 500)
+    offset = max(int(offset), 0)
+    if hide is None:
+        hide = _hide_project_names()
+    from hub.config import masked_label
+    out: dict[str, Any] = {
+        "references": [], "total": 0, "returned": 0, "limit": limit,
+        "offset": offset, "has_more": False, "next_offset": None,
+    }
+    if not os.path.exists(github_db):
+        out["reason"] = "github.db not found — register a repo with mool repo add"
+        return out
+    conn = _connect(github_db)
+    try:
+        tables = _github_tables(conn)
+        missing = [t for t in ("github_references",) if t not in tables]
+        if missing or "repos" not in tables:
+            if "repos" not in tables:
+                missing = sorted(set(missing) | {"repos"})
+            out["reason"] = _github_missing_reason(missing)
+            return out
+        excl = _exclusions()
+        repos = _github_repo_rows(conn, excl)
+        repos, err = _github_repo_filter(repos, repo)
+        if err:
+            out["reason"] = err
+            return out
+        if not repos:
+            out["reason"] = "no registered repositories"
+            return out
+        trepo = None
+        if target_repo is not None:
+            spec = str(target_repo).strip()
+            parts = spec.split("/")
+            if len(parts) != 2 or not all(p.strip() for p in parts):
+                out["reason"] = f"target_repo must be owner/repo (got {target_repo!r})"
+                return out
+            trepo = spec.lower()
+        repo_label = {r["id"]: r["label"] for r in repos}
+        ids = sorted(repo_label)
+        marks = ",".join("?" for _ in ids)
+        sql = ("SELECT repo_id, source_number, source_field, source_id,"
+               " ref_type, target_repo, target_number, target_code"
+               " FROM github_references WHERE repo_id IN (" + marks + ")")
+        params: list[Any] = list(ids)
+        if trepo:
+            sql += " AND lower(target_repo) = ?"
+            params.append(trepo)
+        if target_number is not None:
+            try:
+                tnum = int(target_number)
+            except (TypeError, ValueError):
+                out["reason"] = f"target_number must be an integer (got {target_number!r})"
+                return out
+            sql += " AND target_number = ?"
+            params.append(tnum)
+        if target_code is not None:
+            sql += " AND lower(target_code) = lower(?)"
+            params.append(str(target_code))
+        if ref_type is not None:
+            sql += " AND lower(ref_type) = lower(?)"
+            params.append(str(ref_type))
+        if source_number is not None:
+            try:
+                snum = int(source_number)
+            except (TypeError, ValueError):
+                out["reason"] = f"source_number must be an integer (got {source_number!r})"
+                return out
+            sql += " AND source_number = ?"
+            params.append(snum)
+        if source_field is not None:
+            sql += " AND lower(source_field) = lower(?)"
+            params.append(str(source_field))
+        sql += (" ORDER BY repo_id, source_number, source_field, source_id,"
+                " ref_type, target_repo, target_number, target_code")
+        rows = conn.execute(sql, params).fetchall()
+        refs = []
+        for r in rows:
+            trepo_raw = r["target_repo"] or ""
+            if excl and trepo_raw:
+                bits = trepo_raw.strip().strip("/").split("/")
+                if len(bits) == 2 and excl.matches(bits[0], bits[1]):
+                    continue
+            refs.append({
+                "repo": masked_label(repo_label.get(int(r["repo_id"]), ""), hide),
+                "source_number": int(r["source_number"]),
+                "source_field": r["source_field"],
+                "source_id": r["source_id"],
+                "ref_type": r["ref_type"],
+                "target_repo": masked_label(trepo_raw, hide) if hide else trepo_raw,
+                "target_number": int(r["target_number"]),
+                "target_code": r["target_code"],
+            })
+        total = len(refs)
+        page = refs[offset:offset + limit]
+        out.update({
+            "references": page, "total": total, "returned": len(page),
+            "has_more": offset + len(page) < total,
+            "next_offset": offset + len(page) if offset + len(page) < total else None,
+        })
+        if not page:
+            out["reason"] = ("offset is beyond the last reference" if total
+                             else "no references stored for the filters")
+        return out
+    except sqlite3.OperationalError as exc:
+        out["reason"] = f"github.db could not be read ({exc})"
+        return out
+    finally:
+        conn.close()
+
+
+def _utc_z(value: Any) -> str | None:
+    from hub import localtime
+    dt = localtime.to_aware(value)
+    if dt is None:
+        return None
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _get_github_issue_events(
+    github_db: str,
+    repo: str | None = None,
+    issue_number: int | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    event_type: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    tz: Any = None,
+    hide: bool | None = None,
+) -> dict[str, Any]:
+    """Status history from ``github_issue_events`` (E19 change 3).
+
+    Filters by ``repo`` (owner/repo), ``issue_number``, a range of local days
+    ``since``/``until`` (YYYY-MM-DD inclusive, in ``[user] timezone`` or the
+    injected ``tz``) and ``event_type``. Oldest first within each repo/issue;
+    ``occurred_at`` comes out as UTC ``…Z`` (same form as ``activity.v1``).
+    Paginated (``limit`` 1..500, default 100; ``offset``). Under ``hide_project_names`` repo labels
+    are masked. Missing/unmigrated DB, invalid dates or no data returns empty
+    with a ``reason``.
+    """
+    from datetime import date
+    limit = min(max(int(limit), 1), 500)
+    offset = max(int(offset), 0)
+    if hide is None:
+        hide = _hide_project_names()
+    from hub import localtime
+    from hub.config import masked_label
+    zone = localtime.user_timezone() if tz is None else tz
+    out: dict[str, Any] = {
+        "events": [], "total": 0, "returned": 0, "limit": limit,
+        "offset": offset, "has_more": False, "next_offset": None,
+        "timezone": localtime.zone_label(zone),
+    }
+    days: dict[str, str] = {}
+    for name, value in (("since", since), ("until", until)):
+        if value is None:
+            continue
+        try:
+            days[name] = date.fromisoformat(str(value).strip()).isoformat()
+        except ValueError:
+            out["reason"] = f"{name} must be a date YYYY-MM-DD (got {value!r})"
+            return out
+    if "since" in days and "until" in days and days["since"] > days["until"]:
+        out["reason"] = f"since {days['since']} is after until {days['until']}"
+        return out
+    if not os.path.exists(github_db):
+        out["reason"] = "github.db not found — register a repo with mool repo add"
+        return out
+    conn = _connect(github_db)
+    try:
+        tables = _github_tables(conn)
+        missing = [t for t in ("github_issue_events",) if t not in tables]
+        if missing or "repos" not in tables:
+            if "repos" not in tables:
+                missing = sorted(set(missing) | {"repos"})
+            out["reason"] = _github_missing_reason(missing)
+            return out
+        excl = _exclusions()
+        repos = _github_repo_rows(conn, excl)
+        repos, err = _github_repo_filter(repos, repo)
+        if err:
+            out["reason"] = err
+            return out
+        if not repos:
+            out["reason"] = "no registered repositories"
+            return out
+        repo_label = {r["id"]: r["label"] for r in repos}
+        ids = sorted(repo_label)
+        marks = ",".join("?" for _ in ids)
+        ecols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(github_issue_events)")}
+        pid_expr = "project_id" if "project_id" in ecols else "''"
+        src_expr = "source" if "source" in ecols else "'timeline'"
+        sql = ("SELECT repo_id, item_number, event_id, event_type, field,"
+               " old_value, new_value, actor, occurred_at,"
+               f" {pid_expr} AS project_id, {src_expr} AS source"
+               " FROM github_issue_events WHERE repo_id IN (" + marks + ")")
+        params: list[Any] = list(ids)
+        if issue_number is not None:
+            try:
+                inum = int(issue_number)
+            except (TypeError, ValueError):
+                out["reason"] = f"issue_number must be an integer (got {issue_number!r})"
+                return out
+            sql += " AND item_number = ?"
+            params.append(inum)
+        if event_type:
+            sql += " AND lower(event_type) = lower(?)"
+            params.append(str(event_type))
+        sql += " ORDER BY repo_id, item_number, occurred_at, event_id"
+        events = []
+        for r in conn.execute(sql, params).fetchall():
+            day = localtime.local_day(r["occurred_at"], zone)
+            if "since" in days and (day is None or day < days["since"]):
+                continue
+            if "until" in days and (day is None or day > days["until"]):
+                continue
+            events.append({
+                "repo": masked_label(repo_label.get(int(r["repo_id"]), ""), hide),
+                "item_number": int(r["item_number"]),
+                "event_id": r["event_id"],
+                "event_type": r["event_type"],
+                "field": r["field"] or "",
+                "old_value": r["old_value"],
+                "new_value": r["new_value"],
+                "actor": r["actor"],
+                "occurred_at": _utc_z(r["occurred_at"]),
+                "project_id": r["project_id"] or "",
+                "source": r["source"] or "timeline",
+                "day": day,
+            })
+        total = len(events)
+        page = events[offset:offset + limit]
+        out.update({
+            "events": page, "total": total, "returned": len(page),
+            "has_more": offset + len(page) < total,
+            "next_offset": offset + len(page) if offset + len(page) < total else None,
+        })
+        if not page:
+            out["reason"] = ("offset is beyond the last event" if total
+                             else "no status history stored for the filters")
+        return out
+    except sqlite3.OperationalError as exc:
+        out["reason"] = f"github.db could not be read ({exc})"
+        return out
+    finally:
+        conn.close()
+
+
+def _mask_activity_document(doc: dict[str, Any]) -> dict[str, Any]:
+    """Mask visible repo/org/board/close-target labels under hide_project_names."""
+    from hub.config import masked_label
+    for repo in doc.get("repos", []):
+        meta = repo.get("repo") or {}
+        raw_label = meta.get("label") or ""
+        masked = masked_label(raw_label, True)
+        meta["label"] = masked
+        if repo.get("org"):
+            repo["org"] = masked_label(repo["org"], True)
+        for card in repo.get("board", []):
+            card["project"] = masked_label(card.get("project") or "", True)
+            if card.get("content_repo"):
+                card["content_repo"] = masked_label(card["content_repo"], True)
+        for event in repo.get("events", []):
+            if event.get("project"):
+                event["project"] = masked_label(event["project"], True)
+        for ref in repo.get("references", []):
+            if ref.get("target_repo"):
+                ref["target_repo"] = masked_label(ref["target_repo"], True)
+        for el in repo.get("elements", []):
+            pr = el.get("pr")
+            if pr and pr.get("closes"):
+                closes = []
+                for item in pr["closes"]:
+                    text = str(item)
+                    if "#" in text:
+                        rp, num = text.rsplit("#", 1)
+                        text = f"{masked_label(rp, True)}#{num}"
+                    closes.append(text)
+                pr["closes"] = closes
+        notes = repo.get("notes") or []
+        for i, note in enumerate(notes):
+            text = str(note)
+            if raw_label:
+                text = text.replace(raw_label, masked)
+            notes[i] = text
+    return doc
+
+
+def _empty_activity_document(since: Any, until: Any, tz: Any,
+                             reason: str, note: str) -> dict[str, Any]:
+    from datetime import date
+    from hub import localtime
+    from hub.activity import KIND, SCHEMA, SCHEMA_VERSION
+    zone = localtime.CONFIGURED if tz is None else tz
+    days = 0
+    start = str(since)
+    end = str(until)
+    try:
+        start = date.fromisoformat(str(since).strip()).isoformat()
+        end = date.fromisoformat(str(until).strip()).isoformat()
+        if start <= end:
+            days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+    except (ValueError, TypeError):
+        pass
+    return {
+        "schema": SCHEMA,
+        "schema_version": SCHEMA_VERSION,
+        "kind": KIND,
+        "timezone": localtime.zone_label(zone),
+        "period": {"start": start, "end": end, "days": days},
+        "repos": [],
+        "reason": reason,
+        "note": note,
+    }
+
+
+def _get_activity(
+    github_db: str,
+    since: str,
+    until: str,
+    *,
+    repos: list[str] | str | None = None,
+    allow_incomplete: bool = False,
+    tz: Any = None,
+    config: Any = None,
+    hide: bool | None = None,
+    reference_sources: list[str] | str | None = None,
+) -> dict[str, Any]:
+    """The ``activity.v1`` document — the same payload as ``mool activity export``.
+
+    Same filters: ``since``/``until`` local days, repeated ``repos``
+    (owner/repo), ``allow_incomplete`` and ``reference_sources`` (reference
+    origins to keep). Read-only over ``github.db``; no API
+    call, no migration. On a missing/unmigrated DB, an unknown repo, a bad
+    range or an uncovered period without ``allow_incomplete``, returns an empty
+    ``activity.v1`` document (``repos: []``) with ``reason`` and ``note``
+    instead of raising. Under ``hide_project_names`` the visible repo/org/
+    board labels (and close targets) are masked.
+    """
+    from hub import localtime
+    from hub.activity import ActivityError, build_activity
+    if hide is None:
+        hide = _hide_project_names()
+    repo_list: list[str] | None
+    if repos is None:
+        repo_list = None
+    elif isinstance(repos, str):
+        repo_list = [repos] if repos.strip() else None
+    else:
+        repo_list = [str(r) for r in repos] or None
+    tz_arg = localtime.CONFIGURED if tz is None else tz
+    try:
+        doc = build_activity(
+            github_db, since, until, repos=repo_list,
+            allow_incomplete=allow_incomplete, tz=tz_arg, config=config,
+            reference_sources=reference_sources)
+    except ActivityError as exc:
+        return _empty_activity_document(
+            since, until, tz_arg, exc.reason, str(exc))
+    if hide:
+        _mask_activity_document(doc)
+    return doc
+
+
 def _mask_workspace_rows(rows: list[dict[str, Any]], hide: bool) -> list[dict[str, Any]]:
     """Mask the human display fields of workspace rows when ``hide`` is set.
 
@@ -1485,6 +2107,117 @@ _VIDEO_EXTS = frozenset({
 _DELIVERABLE_EXTS = _IMAGE_EXTS | _VIDEO_EXTS
 
 
+def _github_followed_projects(
+    github_db: str, workspace_db: str, tz: Any,
+) -> dict[str, dict[str, str]]:
+    """Followed GitHub repos with cached issues/PRs, keyed by project.
+
+    Change 9: the production view used to show only projects with local agent
+    sessions (plus remote-only repos with activity in the window). Every
+    followed repo with cached GitHub data appears here even when it has no
+    local sessions — effort 0 with its real outcome, so a GitHub-only container
+    or a field machine with no sessions still sees the team's production.
+    Returns ``{project_key: {"label": "owner/repo", "last_day": day}}`` for
+    every non-excluded registered repo with at least one cached issue or PR
+    (merged or not); ``{}`` when github.db, its tables or rows are absent.
+    """
+    conn = _connect_optional(github_db)
+    if conn is None:
+        return {}
+    wconn = _connect_optional(workspace_db)
+    try:
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "repos" not in tables or "github_issues" not in tables:
+            return {}
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(repos)")}
+        path_c = "path" if "path" in cols else "''"
+        owner_c = "owner" if "owner" in cols else "''"
+        name_c = "repo_name" if "repo_name" in cols else "''"
+        repos = conn.execute(
+            f"SELECT id, {path_c}, {owner_c}, {name_c} FROM repos"
+        ).fetchall()
+        agg = conn.execute(
+            """SELECT repo_id, COUNT(*), MAX(created_at), MAX(updated_at),
+                      MAX(closed_at), MAX(pr_merged_at)
+               FROM github_issues GROUP BY repo_id"""
+        ).fetchall()
+
+        from hub import localtime
+        from hub.cache.workspace_store import _keyed_repo_project_key
+        excl = _exclusions()
+        by_repo = {int(r[0]): tuple(r[1:]) for r in agg}
+        out: dict[str, dict[str, str]] = {}
+        for row in repos:
+            rid = int(row[0])
+            path, owner, repo_name = row[1] or "", row[2] or "", row[3] or ""
+            data = by_repo.get(rid)
+            if not data or not data[0]:
+                continue  # no cached GitHub data for this repo
+            if not owner or not repo_name:
+                raw = path
+                for prefix in ("remote:", "board:"):
+                    if raw.startswith(prefix):
+                        raw = raw[len(prefix):]
+                if raw.startswith("github.com/"):
+                    raw = raw[len("github.com/"):]
+                bits = raw.split("/")
+                if len(bits) >= 2:
+                    owner, repo_name = bits[0], bits[1]
+            if excl and owner and repo_name and excl.matches(owner, repo_name):
+                continue
+            label_default = f"{owner}/{repo_name}" if owner and repo_name else ""
+            pk = _keyed_repo_project_key(path) if path else None
+            label = label_default
+            if pk is None and path:
+                from hub.correlation.workspace_resolver import resolve_dir
+                ident = resolve_dir(path)
+                if wconn is not None:
+                    try:
+                        r = wconn.execute(
+                            """SELECT c.project_key, c.project_label
+                               FROM workspaces w
+                               JOIN workspace_classification c
+                                 ON c.workspace_id = w.id
+                               WHERE w.workspace_key = ?""",
+                            (ident.key,),
+                        ).fetchone()
+                    except sqlite3.OperationalError:
+                        r = None
+                    if r is not None and r[0]:
+                        pk = r[0]
+                        label = r[1] or label
+                if pk is None:
+                    if ident.kind == "git_remote":
+                        pk = ident.key
+                    elif owner and repo_name:
+                        pk = f"git_remote:github.com/{owner}/{repo_name}".lower()
+                    else:
+                        pk = ident.key
+            if not pk:
+                continue
+            if not label:
+                label = (pk[len("git_remote:"):]
+                         if pk.startswith("git_remote:") else pk)
+            days = [localtime.local_day(ts, tz) for ts in data[1:] if ts]
+            last_day = max(d for d in days if d) if any(days) else ""
+            cur = out.get(pk)
+            if cur is None:
+                out[pk] = {"label": label, "last_day": last_day}
+            else:
+                if not cur["label"]:
+                    cur["label"] = label
+                if last_day > cur["last_day"]:
+                    cur["last_day"] = last_day
+        return out
+    except sqlite3.OperationalError:
+        return {}
+    finally:
+        if wconn is not None:
+            wconn.close()
+        conn.close()
+
+
 def _portfolio_production(
     events_db: str,
     workspace_db: str,
@@ -1539,8 +2272,9 @@ def _portfolio_production(
     ``merged_prs`` / ``closed_issues`` / ``open_issues`` are **all-time totals**
     (the UI labels this); ``merged_prs_window`` / ``closed_issues_window``
     (#81) count only what merged / closed on a local day of the window. They
-    attach only to projects already visible in the window (no phantom rows).
-    Missing ``github.db`` → all are 0.
+    attach to projects visible in the window; followed repos with GitHub data
+    and no local sessions get their own rows (change 9, below). Missing
+    ``github.db`` → all are 0.
 
     Window: the last ``days`` LOCAL days ending at ``today`` (defaults to the
     current local day; injectable for tests). "Local day" is the one shared
@@ -1555,6 +2289,12 @@ def _portfolio_production(
     carries ``per_contributor: true`` and each project's ``contributors``
     (``{login or alias: outcome counts + PR lines}``) and ``contributors_bots``;
     see ``WorkspaceStore.read_github_outcome``. Off, the output is unchanged.
+
+    Followed GitHub repos with data and no local sessions (change 9) get their
+    own row (effort 0, real outcome) carrying ``sessions_measurable: false``
+    and ``sessions_basis: "no_local_sessions"``; this also works without a
+    workspace.db (``github_only`` containers). Rows with local sessions keep
+    their exact previous shape.
     """
     days = min(max(int(days), 1), 90)
     if hide is None:
@@ -1565,51 +2305,59 @@ def _portfolio_production(
     empty = {"window_days": days, "providers": [], "projects": [],
              "deliverables_measurable": False}
 
+    from hub import localtime
+    if tz is _CONFIGURED_TZ:
+        tz = localtime.user_timezone()
+
     wconn = _connect_optional(workspace_db)
-    if wconn is None:
-        return empty
     econn = _connect_optional(events_db)
+    edge_rows: list[tuple[str, str, str, Any, list[str] | None]] = []
+    labels: dict[str, str] = {}
+    deliverables: dict[str, int] = {}
+    measurable = False
+    activity: dict[tuple[str, str], Any] = {}
 
     try:
         # 1. Every edge with its canonical project_key (#56). The edge's OWN
         #    clock (activity_ts, else event_ts) dates it; the session clock is
-        #    only a fallback for an edge with no clock of its own.
-        try:
-            crows = wconn.execute("""
-                SELECT a.session_id, a.provider, c.project_key, c.project_label,
-                       a.activity_ts, a.event_ts, a.workspace_id, a.via
-                FROM path_attributions a
-                JOIN workspace_classification c
-                  ON c.workspace_id = a.workspace_id
-                WHERE c.project_key IS NOT NULL
-            """).fetchall()
-        except sqlite3.OperationalError:
-            return empty
-
-        from hub import localtime
-        if tz is _CONFIGURED_TZ:
-            tz = localtime.user_timezone()
-        # Days worked per edge (#114), keyed like the edge minus its file:
-        # (session, provider, workspace, via) -> [day, ...]. Read only when the
-        # table is bucketed in the zone being read; else every edge falls back.
+        #    only a fallback for an edge with no clock of its own. A missing or
+        #    pre-attribution workspace.db simply has no edges: the GitHub-only
+        #    rows below still build (change 9, github_only containers).
+        crows = []
         edge_days: dict[tuple[str, str, int, str], list[str]] = {}
-        try:
-            zrow = wconn.execute(
-                "SELECT value FROM rollup_meta WHERE key = 'active_days_zone'"
-            ).fetchone()
-            if zrow is not None and zrow[0] == localtime.zone_key(tz):
-                for sid, prov, wid, via, day in wconn.execute(
-                    "SELECT session_id, provider, workspace_id, via, day"
-                    " FROM edge_active_days"
-                ):
-                    edge_days.setdefault((sid, prov or "", wid, via), []).append(day)
-        except sqlite3.OperationalError:
-            edge_days = {}  # pre-#114 workspace.db: activity_ts only
+        if wconn is not None:
+            try:
+                crows = wconn.execute("""
+                    SELECT a.session_id, a.provider, c.project_key, c.project_label,
+                           a.activity_ts, a.event_ts, a.workspace_id, a.via
+                    FROM path_attributions a
+                    JOIN workspace_classification c
+                      ON c.workspace_id = a.workspace_id
+                    WHERE c.project_key IS NOT NULL
+                """).fetchall()
+            except sqlite3.OperationalError:
+                crows = []
+
+            # Days worked per edge (#114), keyed like the edge minus its file:
+            # (session, provider, workspace, via) -> [day, ...]. Read only when
+            # the table is bucketed in the zone being read; else every edge
+            # falls back.
+            try:
+                zrow = wconn.execute(
+                    "SELECT value FROM rollup_meta WHERE key = 'active_days_zone'"
+                ).fetchone()
+                if zrow is not None and zrow[0] == localtime.zone_key(tz):
+                    for sid, prov, wid, via, day in wconn.execute(
+                        "SELECT session_id, provider, workspace_id, via, day"
+                        " FROM edge_active_days"
+                    ):
+                        edge_days.setdefault(
+                            (sid, prov or "", wid, via), []).append(day)
+            except sqlite3.OperationalError:
+                edge_days = {}  # pre-#114 workspace.db: activity_ts only
 
         from hub.cache.workspace_store import _parse_ts
         # (session, provider, project, datetime | None, [days] | None)
-        edge_rows: list[tuple[str, str, str, Any, list[str] | None]] = []
-        labels: dict[str, str] = {}
         days_done: set[tuple[str, str, int, str]] = set()
         for r in crows:
             pk = r["project_key"]
@@ -1633,34 +2381,32 @@ def _portfolio_production(
         # 2. deliverable (image/video) count per canonical project, from the
         #    filesystem watcher. Empty until a root is marked — reported via
         #    deliverables_measurable so the UI never shows a silent zero.
-        deliverables: dict[str, int] = {}
-        measurable = False
-        try:
-            has_touch = wconn.execute(
-                "SELECT 1 FROM path_touches LIMIT 1"
-            ).fetchone()
-            measurable = has_touch is not None
-            if measurable:
-                trows = wconn.execute("""
-                    SELECT c.project_key AS pk, t.path AS path
-                    FROM path_touches t
-                    JOIN workspace_classification c
-                      ON c.workspace_id = t.workspace_id
-                    WHERE c.project_key IS NOT NULL
-                """).fetchall()
-                for r in trows:
-                    ext = os.path.splitext(r["path"])[1].lower()
-                    if ext in _DELIVERABLE_EXTS:
-                        deliverables[r["pk"]] = deliverables.get(r["pk"], 0) + 1
-        except sqlite3.OperationalError:
-            measurable = False
+        if wconn is not None:
+            try:
+                has_touch = wconn.execute(
+                    "SELECT 1 FROM path_touches LIMIT 1"
+                ).fetchone()
+                measurable = has_touch is not None
+                if measurable:
+                    trows = wconn.execute("""
+                        SELECT c.project_key AS pk, t.path AS path
+                        FROM path_touches t
+                        JOIN workspace_classification c
+                          ON c.workspace_id = t.workspace_id
+                        WHERE c.project_key IS NOT NULL
+                    """).fetchall()
+                    for r in trows:
+                        ext = os.path.splitext(r["path"])[1].lower()
+                        if ext in _DELIVERABLE_EXTS:
+                            deliverables[r["pk"]] = deliverables.get(r["pk"], 0) + 1
+            except sqlite3.OperationalError:
+                measurable = False
 
         # 3. Lazy session fallback (#53): only an edge with NO per-edge clock
         #    needs the session scan — every clocked edge is dated from
         #    workspace.db alone (#56), so the ~194MB scan is skipped entirely on
         #    a healthy database. The same map feeds the state layer, so when it
         #    is needed it is paid once (hot-path invariant).
-        activity: dict[tuple[str, str], Any] = {}
         if econn is not None and any(dt is None and worked is None
                                      for *_, dt, worked in edge_rows):
             from hub.cache.workspace_store import read_session_activity
@@ -1669,7 +2415,8 @@ def _portfolio_production(
             except sqlite3.OperationalError:
                 activity = {}
     finally:
-        wconn.close()
+        if wconn is not None:
+            wconn.close()
         if econn is not None:
             econn.close()
 
@@ -1731,32 +2478,39 @@ def _portfolio_production(
     try:
         from pathlib import Path
         from hub.cache.workspace_store import WorkspaceStore
-        # Reuse the fallback map computed above (empty when every edge carried
-        # its own clock): the state layer would need the SAME scan, so hand it
-        # in and events.db is read once, not twice (hot-path invariant).
-        store = WorkspaceStore(Path(workspace_db))
-        try:
-            outcome = store.read_github_outcome(
-                workspace_db, github_db, window=(start, today), tz=tz,
-                team=team if team.per_contributor else None)
+        # Change 9: fallback_repo_key keeps followed repos without a classified
+        # workspace row keyed by their own identity, so github_only containers
+        # and repos with no local sessions still report their real outcome.
+        outcome = WorkspaceStore.read_github_outcome(
+            workspace_db, github_db, window=(start, today), tz=tz,
+            team=team if team.per_contributor else None,
+            fallback_repo_key=True)
+        if os.path.exists(workspace_db):
+            # Reuse the fallback map computed above (empty when every edge
+            # carried its own clock): the state layer would need the SAME scan,
+            # so hand it in and events.db is read once, not twice (hot-path
+            # invariant).
+            store = WorkspaceStore(Path(workspace_db))
             try:
-                states = store.derive_project_states(
-                    events_db, github_db, session_ingest=activity,
-                    own_emails=own_emails)
-            except Exception:
-                _log.exception("derive_project_states failed; states omitted")
-                states = {}
-            # #59: per-project history coverage — where the git history is
-            # partial, the UI labels outcome totals "desde <fecha>".
-            try:
-                coverage = store.read_history_coverage(
-                    workspace_db, github_db, tz=tz)
-            except Exception:
-                _log.exception("read_history_coverage failed; coverage omitted")
-                coverage = {}
-        finally:
-            store.close()
+                try:
+                    states = store.derive_project_states(
+                        events_db, github_db, session_ingest=activity,
+                        own_emails=own_emails)
+                except Exception:
+                    _log.exception("derive_project_states failed; states omitted")
+                    states = {}
+                # #59: per-project history coverage — where the git history is
+                # partial, the UI labels outcome totals "desde <fecha>".
+                try:
+                    coverage = store.read_history_coverage(
+                        workspace_db, github_db, tz=tz)
+                except Exception:
+                    _log.exception("read_history_coverage failed; coverage omitted")
+                    coverage = {}
+            finally:
+                store.close()
     except Exception:
+        _log.exception("outcome layer failed; outcome omitted")
         outcome = {}
 
     from hub.config import masked_label
@@ -1787,15 +2541,16 @@ def _portfolio_production(
         if team.per_contributor:
             _attach_contributors(row, oc)
         projects.append(row)
-    # Remote-only repos (#94) have no clone, so no session edges: one with
-    # GitHub activity in the window gets its own row (sessions 0) so its
-    # merged PRs show up as delivery.
+    # Followed repos with GitHub data and no local sessions (change 9; includes
+    # remote-only/board repos #93/#94): every such repo gets its own row with
+    # effort 0, its real outcome and an explicit no-local-sessions mark — never
+    # a silent zero. Rows for projects that already have sessions are untouched.
     try:
-        remote_rows = _remote_repo_activity(github_db, start, today, tz)
+        github_rows = _github_followed_projects(github_db, workspace_db, tz)
     except Exception:
-        _log.exception("remote repo activity failed; rows omitted")
-        remote_rows = {}
-    for pk, info in remote_rows.items():
+        _log.exception("followed GitHub repos failed; rows omitted")
+        github_rows = {}
+    for pk, info in github_rows.items():
         if pk in proj:
             continue
         oc = outcome.get(pk, {})
@@ -1812,6 +2567,8 @@ def _portfolio_production(
             "closed_issues_window": oc.get("closed_issues_window", 0),
             "last_day": info["last_day"],
             "days": {},
+            "sessions_measurable": False,
+            "sessions_basis": "no_local_sessions",
         }
         cov = coverage.get(pk)
         if cov:
@@ -2558,6 +3315,157 @@ if _mcp is not None:
             min_age_days=min_age_days, max_age_days=max_age_days,
             days=days, limit=limit)
 
+
+    @_mcp.tool()
+    @_stale_aware
+    @_freshness_aware
+    def get_github_projects(
+        repo: str | None = None,
+        project_id: str | None = None,
+        owner: str | None = None,
+        number: int | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Tableros Projects v2 y los campos de cada tarjeta (E19).
+
+        Lee `github_projects`, `github_project_items` y
+        `github_project_item_fields` de `github.db` (solo lectura): cada
+        proyecto con su id/dueño/número/título y cada tarjeta con sus campos
+        tipados (`name`, `type` y valor/fecha/número/detalle cuando aplica).
+        Filtros: `repo` (owner/repo), `project_id`, `owner` y `number`. Las
+        tarjetas se paginan con `limit` (1–500, default 100) y `offset`;
+        devuelve `total`, `returned`, `has_more` y `next_offset`. Con
+        `hide_project_names` se enmascaran repos, dueños y títulos de tablero.
+        Base sin migrar o sin datos → listas vacías con `reason`.
+
+        Args:
+            repo: "owner/repo" (sin distinguir mayúsculas). None = todos.
+            project_id: Id del Project v2. None = todos.
+            owner: Dueño (organización o usuario) del tablero.
+            number: Número del tablero dentro del dueño.
+            limit: Máximo de tarjetas (1–500, default 100).
+            offset: Saltar N tarjetas (default 0).
+        """
+        return _get_github_projects(
+            GITHUB_DB, repo=repo, project_id=project_id, owner=owner,
+            number=number, limit=limit, offset=offset)
+
+    @_mcp.tool()
+    @_stale_aware
+    @_freshness_aware
+    def get_github_references(
+        repo: str | None = None,
+        target_repo: str | None = None,
+        target_number: int | None = None,
+        target_code: str | None = None,
+        ref_type: str | None = None,
+        source_number: int | None = None,
+        source_field: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Referencias extraídas de issues y PRs (`github_references`, E19).
+
+        Cada fila trae repo fuente, número fuente, campo (`title`, `body`,
+        `comment`, `api`), tipo (`issue`, `cross_repo`, `url`, `closing`,
+        `external`, `sub_issue`, `parent`) y destino (`target_repo`,
+        `target_number`, `target_code`). Filtros por repo fuente (`repo`), por
+        destino (`target_repo`, `target_number`, `target_code`) y por
+        tipo/fuente. Paginado con `limit` (1–500) y `offset`; devuelve
+        `total`, `returned`, `has_more` y `next_offset`. Con
+        `hide_project_names` se enmascaran los labels de repo. Base sin migrar
+        o sin datos → lista vacía con `reason`.
+
+        Args:
+            repo: Repo fuente "owner/repo" (sin distinguir mayúsculas).
+            target_repo: Repo destino "owner/repo".
+            target_number: Número destino (issue/PR).
+            target_code: Código externo configurado (p. ej. TKT-42).
+            ref_type: issue | cross_repo | url | closing | external | sub_issue | parent.
+            source_number: Número del issue/PR que contiene la referencia.
+            source_field: title | body | comment | api.
+            limit: Máximo de referencias (1–500, default 100).
+            offset: Saltar N referencias (default 0).
+        """
+        return _get_github_references(
+            GITHUB_DB, repo=repo, target_repo=target_repo,
+            target_number=target_number, target_code=target_code,
+            ref_type=ref_type, source_number=source_number,
+            source_field=source_field, limit=limit, offset=offset)
+
+    @_mcp.tool()
+    @_stale_aware
+    @_freshness_aware
+    def get_github_issue_events(
+        repo: str | None = None,
+        issue_number: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        event_type: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Historial de estados de issues y PRs (`github_issue_events`, E19).
+
+        Eventos de timeline (`closed`, `reopened`, `status_changed`) con campo,
+        valor viejo/nuevo, actor y fecha UTC. Filtros por `repo`,
+        `issue_number`, rango de días locales `since`/`until` (YYYY-MM-DD,
+        inclusive, zona `[user] timezone`) y `event_type`. Orden cronológico
+        dentro de cada repo e issue; paginado con `limit` (1–500) y `offset`,
+        e incluye `total`,
+        `returned`, `has_more`, `next_offset` y `timezone`. Con
+        `hide_project_names` se enmascara el label del repo. Base sin migrar,
+        fechas inválidas o sin datos → lista vacía con `reason`.
+
+        Args:
+            repo: "owner/repo" (sin distinguir mayúsculas). None = todos.
+            issue_number: Número del issue o PR. None = todos.
+            since: Primer día local, YYYY-MM-DD (inclusive).
+            until: Último día local, YYYY-MM-DD (inclusive).
+            event_type: closed | reopened | status_changed.
+            limit: Máximo de eventos (1–500, default 100).
+            offset: Saltar N eventos (default 0).
+        """
+        return _get_github_issue_events(
+            GITHUB_DB, repo=repo, issue_number=issue_number, since=since,
+            until=until, event_type=event_type, limit=limit, offset=offset)
+
+    @_mcp.tool()
+    @_stale_aware
+    @_freshness_aware
+    def get_activity(
+        since: str,
+        until: str,
+        repo: list[str] | None = None,
+        allow_incomplete: bool = False,
+        reference_sources: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Exportación de actividad versionada `activity.v1` (E20).
+
+        La misma salida que `mool activity export`: elementos (issues/PRs)
+        activos en el período con estado, fechas, autor, labels, milestone y
+        stats de PR; tarjetas del tablero con todos sus campos tipados;
+        referencias extraídas e historial de estados, por repo y con
+        `freshness`. Solo lectura sobre `github.db`, sin llamadas a la API ni
+        migraciones. Mismos filtros: `since`/`until` (días locales YYYY-MM-DD),
+        `repo` (uno o varios `owner/repo`; lista) y `allow_incomplete`. Base sin
+        migrar, sin datos, rango inválido o período no cubierto → documento
+        vacío (`repos: []`) con `reason`/`note`, sin error. Con
+        `hide_project_names` se enmascaran labels de repo/org/tablero.
+
+        Args:
+            since: Primer día local, YYYY-MM-DD (inclusive).
+            until: Último día local, YYYY-MM-DD (inclusive).
+            repo: Lista de "owner/repo"; None = todos los registrados.
+            allow_incomplete: Exportar igual un período no cubierto por el sync.
+            reference_sources: Orígenes de referencia a conservar (title,
+                body, comment, api); None = todos.
+        """
+        return _get_activity(
+            GITHUB_DB, since, until, repos=repo,
+            allow_incomplete=allow_incomplete,
+            reference_sources=reference_sources)
 
     @_mcp.tool()
     @_stale_aware

@@ -215,17 +215,46 @@ def clear_endpoint(pid: int) -> None:
         ENDPOINT_FILE.unlink(missing_ok=True)
 
 
+# Container markers checked by _in_container() (E20 change 7). Docker does not
+# set systemd's INVOCATION_ID: these markers (or the explicit
+# MOOLMESH_FOREGROUND=1) make `mool daemon start` stay in the foreground so
+# SIGTERM from `docker stop` is handled cleanly.
+_CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")
+
+
+def _truthy(value: str | None) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _in_container() -> bool:
+    """True inside a container (Docker/Podman/…) or with MOOLMESH_FOREGROUND=1."""
+    if _truthy(os.environ.get("MOOLMESH_FOREGROUND")):
+        return True
+    if (os.environ.get("container") or "").strip():
+        return True
+    return any(os.path.exists(marker) for marker in _CONTAINER_MARKERS)
+
+
 def _is_supervised() -> bool:
-    """Detect if running under a process supervisor (systemd, launchd, Docker)."""
-    return bool(os.environ.get("INVOCATION_ID") or os.environ.get("NOTIFY_SOCKET"))
+    """Detect if running under a supervisor (systemd, launchd, Docker).
+
+    Besides systemd/launchd markers, container detection (``/.dockerenv``,
+    ``/run/.containerenv``, ``container=`` in the environment) and the
+    explicit ``MOOLMESH_FOREGROUND=1`` make the daemon run in the foreground
+    and exit cleanly on SIGTERM (E20 change 7).
+    """
+    return bool(os.environ.get("INVOCATION_ID")
+                or os.environ.get("NOTIFY_SOCKET")
+                or _in_container())
 
 
 def _pid_is_supervised(pid: int) -> bool:
-    """Best-effort: was ``pid`` started by a supervisor?
+    """Best-effort: was ``pid`` started by a supervisor or in a container?
 
-    Linux: the process environment carries INVOCATION_ID (systemd) or
-    NOTIFY_SOCKET. Other platforms expose no reliable portable marker, so
-    this returns False there — callers use it only to warn, never to block.
+    Linux: the process environment carries INVOCATION_ID/NOTIFY_SOCKET
+    (systemd), MOOLMESH_FOREGROUND=1 or container= (container mode). Other
+    platforms expose no reliable portable marker, so this returns False there —
+    callers use it only to warn, never to block.
     """
     if not sys.platform.startswith("linux"):
         return False
@@ -233,7 +262,9 @@ def _pid_is_supervised(pid: int) -> bool:
         environ = Path(f"/proc/{pid}/environ").read_bytes()
     except OSError:
         return False
-    return b"INVOCATION_ID=" in environ or b"NOTIFY_SOCKET=" in environ
+    return any(marker in environ for marker in (
+        b"INVOCATION_ID=", b"NOTIFY_SOCKET=", b"MOOLMESH_FOREGROUND=",
+        b"container="))
 
 
 def _probe_host(host: str) -> str:
@@ -610,6 +641,7 @@ def daemonize(
     *,
     foreground: bool = False,
     fixed_port: bool = False,
+    no_harvest: bool = False,
 ) -> int:
     """Launch dashboard in background. Returns child PID.
 
@@ -617,22 +649,27 @@ def daemonize(
     Supervised (systemd/Docker) or ``foreground=True``: stays in the
     foreground and blocks until the server stops. ``fixed_port`` forbids
     silent port auto-increment (explicit --port, supervised or foreground
-    runs, #55).
+    runs, #55). ``no_harvest`` serves screens and API from stored data only.
     """
     global _scrubbed_env
     _scrubbed_env = scrub_child_env()
     rotate_log_if_needed()
 
     if foreground or _is_supervised():
-        return _run_foreground(host, port, project_filter, providers, fixed_port=fixed_port)
+        return _run_foreground(host, port, project_filter, providers,
+                               fixed_port=fixed_port, no_harvest=no_harvest)
 
     if _IS_WINDOWS:
-        return _daemonize_windows(host, port, project_filter, providers)
+        return _daemonize_windows(host, port, project_filter, providers,
+                                  no_harvest=no_harvest)
 
-    return _daemonize_unix(host, port, project_filter, providers, fixed_port=fixed_port)
+    return _daemonize_unix(host, port, project_filter, providers,
+                           fixed_port=fixed_port, no_harvest=no_harvest)
 
 
-def _daemonize_windows(host: str, port: int, project_filter: str | None, providers: list[str] | None) -> int:
+def _daemonize_windows(host: str, port: int, project_filter: str | None,
+                       providers: list[str] | None, *,
+                       no_harvest: bool = False) -> int:
     """Windows background process via subprocess.Popen + CREATE_NO_WINDOW."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -642,6 +679,8 @@ def _daemonize_windows(host: str, port: int, project_filter: str | None, provide
         cmd += ["--project", project_filter]
     if providers:
         cmd += ["--providers", ",".join(providers)]
+    if no_harvest:
+        cmd += ["--no-harvest"]
 
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
@@ -668,6 +707,7 @@ def _daemonize_unix(
     providers: list[str] | None,
     *,
     fixed_port: bool = False,
+    no_harvest: bool = False,
 ) -> int:
     """Unix double-fork daemon. Returns the server (grandchild) PID.
 
@@ -715,7 +755,8 @@ def _daemonize_unix(
     from hub.dashboard.server import DashboardStartError
 
     try:
-        _run_server(host, port, project_filter, providers, fixed_port=fixed_port)
+        _run_server(host, port, project_filter, providers,
+                    fixed_port=fixed_port, no_harvest=no_harvest)
     except DashboardStartError:
         sys.stdout.flush()
         sys.stderr.flush()
@@ -732,6 +773,7 @@ def _run_foreground(
     providers: list[str] | None,
     *,
     fixed_port: bool = False,
+    no_harvest: bool = False,
 ) -> int:
     """Run in foreground for process supervisors (systemd, Docker).
 
@@ -750,7 +792,8 @@ def _run_foreground(
             sys.stderr = log_fh
     write_pid(os.getpid())
     write_endpoint(os.getpid(), host, port)
-    _run_server(host, port, project_filter, providers, fixed_port=fixed_port)
+    _run_server(host, port, project_filter, providers, fixed_port=fixed_port,
+                no_harvest=no_harvest)
     return os.getpid()
 
 
@@ -761,6 +804,7 @@ def _run_server(
     providers: list[str] | None,
     *,
     fixed_port: bool = False,
+    no_harvest: bool = False,
 ) -> None:
     """Start the dashboard server with signal handling."""
     import threading
@@ -780,6 +824,7 @@ def _run_server(
         project_filter=project_filter,
         providers=providers,
         fixed_port=fixed_port or _is_supervised(),
+        harvest=not no_harvest,
     )
 
     def _handle_term(signum, frame):

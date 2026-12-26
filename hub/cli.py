@@ -60,6 +60,7 @@ def cmd_dashboard(args: argparse.Namespace) -> None:
         project_filter=args.project,
         providers=providers,
         fixed_port=args.port is not None or _is_supervised(),
+        harvest=not getattr(args, "no_harvest", False),
     )
     try:
         server.start()
@@ -102,6 +103,7 @@ def _launch_daemon(args: argparse.Namespace, *, restarted: bool) -> None:
     port = args.port if args.port is not None else 5200
     foreground = getattr(args, "foreground", False) or _is_supervised()
     fixed_port = args.port is not None or foreground
+    no_harvest = bool(getattr(args, "no_harvest", False))
 
     if foreground:
         verb = "restarting" if restarted else "starting"
@@ -116,6 +118,7 @@ def _launch_daemon(args: argparse.Namespace, *, restarted: bool) -> None:
                 providers=providers,
                 foreground=True,
                 fixed_port=fixed_port,
+                no_harvest=no_harvest,
             )
         except DashboardStartError as exc:
             print(red(f"Error: dashboard did not start: {exc}"), file=sys.stderr)
@@ -130,6 +133,7 @@ def _launch_daemon(args: argparse.Namespace, *, restarted: bool) -> None:
             project_filter=getattr(args, "project", None),
             providers=providers,
             fixed_port=True,
+            no_harvest=no_harvest,
         )
         wait_for_daemon_ready(
             pid, args.host, port,
@@ -1355,14 +1359,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(red(f"  ✗ Repo: {r.owner}/{r.repo} (not found: {r.path})"))
             checks_fail += 1
 
-    # GitHub token
-    from hub.config import get_github_token
+    # GitHub token(s) — names of owners only, never a value (E20 change 4)
+    from hub.config import get_github_token, get_github_tokens
     token = get_github_token(config)
+    owner_tokens = get_github_tokens(config)
     if token:
         source = "config" if config.github_token else "gh auth / env"
         print(green(f"  ✓ GitHub token: {source}"))
         checks_ok += 1
-    else:
+    if owner_tokens:
+        owners = ", ".join(sorted(owner_tokens))
+        print(green(f"  ✓ GitHub tokens by owner: {owners}"))
+        if not token:
+            checks_ok += 1
+    elif not token:
         print(yellow("  ~ GitHub token: not available (optional)"))
 
     # Port of the running daemon (endpoint file, else autostart port / 5200)
@@ -2114,6 +2124,8 @@ def main() -> None:
     dash.add_argument("--host", default="localhost", help="Server host (default: localhost)")
     dash.add_argument("--project", help="Filter to project name (substring match)")
     dash.add_argument("--providers", help="Comma-separated providers: claude,codex,qwen,opencode,cursor,pi,antigravity")
+    dash.add_argument("--no-harvest", action="store_true",
+                      help="Serve screens and API from stored data only; no watchers or harvesters")
     dash.add_argument("--log-level", default="INFO",
                       choices=["DEBUG", "INFO", "WARNING", "ERROR"],
                       help="Logging level (default: INFO)")
@@ -2128,6 +2140,8 @@ def main() -> None:
     d_start.add_argument("--host", default="localhost", help="Server host (default: localhost)")
     d_start.add_argument("--project", help="Filter to project name")
     d_start.add_argument("--providers", help="Comma-separated providers")
+    d_start.add_argument("--no-harvest", action="store_true",
+                         help="Serve screens and API from stored data only; no watchers or harvesters")
     d_start.add_argument("--foreground", action="store_true",
                          help="Stay in the foreground instead of double-forking")
 
@@ -2160,6 +2174,8 @@ def main() -> None:
     d_restart.add_argument("--host", default="localhost", help="Server host (default: localhost)")
     d_restart.add_argument("--project", help="Filter to project name")
     d_restart.add_argument("--providers", help="Comma-separated providers")
+    d_restart.add_argument("--no-harvest", action="store_true",
+                           help="Serve screens and API from stored data only; no watchers or harvesters")
     d_restart.add_argument("--foreground", action="store_true",
                            help="Stay in the foreground instead of double-forking")
 
@@ -2276,6 +2292,44 @@ def main() -> None:
                           help="Max PRs to fetch in this run, across repos "
                                "(default: 200; rerun to continue)")
 
+    repo_ev = repo_sub.add_parser(
+        "backfill-issue-events",
+        help="Fetch timeline and GraphQL status history of cached issues and PRs",
+        description="Read the GitHub REST timeline (closed, reopened and "
+                    "Project status/column changes) and the GraphQL Project "
+                    "status history (ProjectV2ItemStatusChangedEvent) of "
+                    "cached issues and PRs with actor, date, project, "
+                    "previous/new value and provenance. Paginated and "
+                    "resumable: each run asks elements without a timeline "
+                    "marker or with a synced marker whose GraphQL status "
+                    "read is still pending, with Projects movement first and "
+                    "then newest first. Idempotent: reading "
+                    "twice never duplicates. Before marking 404/410 elements "
+                    "gone it checks the repo: an inaccessible repo (HTTP "
+                    "403/404) leaves everything pending, is reported once and "
+                    "does not fail the run (exit 0); an element or "
+                    "access-check failure exits 1.")
+    repo_ev.add_argument("path", nargs="?", default=".",
+                         help="Path to git repo (default: current directory)")
+    repo_ev.add_argument("--all-registered", dest="all_registered",
+                         action="store_true",
+                         help="Every registered GitHub-enabled repo")
+    mode_ev = repo_ev.add_mutually_exclusive_group()
+    mode_ev.add_argument("--missing", dest="missing_only",
+                         action="store_true",
+                         help="Only elements whose timeline/status history is "
+                              "still pending, Projects movement first "
+                              "(default)")
+    mode_ev.add_argument("--all", dest="all_items", action="store_true",
+                         help="Every cached element, least recently read first "
+                              "(a rolling full re-read; resumable over runs)")
+    repo_ev.add_argument("--limit", type=int, default=100, metavar="N",
+                         help="Max elements to read in this run, across repos "
+                              "(default: 100; rerun to continue)")
+    repo_ev.add_argument("--pause", type=float, default=0.0, metavar="SECONDS",
+                         help="Pause between elements to pace the API calls "
+                              "(seconds; default: 0)")
+
     # snapshot (versioned export, #82)
     snap_parser = subparsers.add_parser(
         "snapshot", help="Versioned, deterministic snapshot export (JSON)")
@@ -2300,6 +2354,39 @@ def main() -> None:
                              action="store_true",
                              help="Export a range the last sync does not cover "
                                   "(marked freshness.complete = false)")
+
+    # activity export (E20 change 5)
+    activity_parser = subparsers.add_parser(
+        "activity", help="Versioned activity export (issues, PRs, boards, links, history)")
+    activity_sub = activity_parser.add_subparsers(dest="activity_command")
+    act_export = activity_sub.add_parser(
+        "export",
+        help="Export activity for a range of local days (activity.v1)",
+        description="Deterministic JSON with the issues and PRs active in a "
+                    "range of local days ([user] timezone), their Projects v2 "
+                    "fields, extracted references and status history (REST "
+                    "timeline, GraphQL and board diffs; "
+                    "docs/schema/activity.v1.md). Read-only over github.db; "
+                    "no GitHub API calls.")
+    act_export.add_argument("--since", required=True, metavar="YYYY-MM-DD",
+                            help="First local day (inclusive)")
+    act_export.add_argument("--until", required=True, metavar="YYYY-MM-DD",
+                            help="Last local day (inclusive)")
+    act_export.add_argument("--repo", action="append", default=[],
+                            metavar="OWNER/NAME",
+                            help="Repo to export (repeatable); default: "
+                                 "every registered repo")
+    act_export.add_argument("--format", choices=["json"], default="json")
+    act_export.add_argument("--output", "-o", metavar="FILE",
+                            help="Write to FILE atomically instead of stdout")
+    act_export.add_argument("--allow-incomplete", dest="allow_incomplete",
+                            action="store_true",
+                            help="Export a range the last sync does not cover "
+                                 "(marked freshness.complete = false)")
+    act_export.add_argument("--reference-sources", dest="reference_sources",
+                            metavar="SOURCES", default=None,
+                            help="Comma-separated reference origins to keep: "
+                                 "title, body, comment, api (default: all)")
 
     # device identity + effort export (#140)
     dev_parser = subparsers.add_parser(
@@ -2558,6 +2645,10 @@ def main() -> None:
             if getattr(args, "snapshot_command", None) == "export":
                 sys.exit(cmd_snapshot_export(args))
             snap_parser.print_help()
+        case "activity":
+            if getattr(args, "activity_command", None) == "export":
+                sys.exit(cmd_activity_export(args))
+            activity_parser.print_help()
         case "device":
             if getattr(args, "device_command", None) in ("init", "show"):
                 sys.exit(cmd_device(args))
@@ -2619,6 +2710,33 @@ def cmd_snapshot_export(args: argparse.Namespace) -> int:
     if not snap["freshness"]["complete"]:
         print("warning: the last sync does not cover the period "
               "(freshness.complete = false)", file=sys.stderr)
+    return 0
+
+
+def cmd_activity_export(args: argparse.Namespace) -> int:
+    """``mool activity export`` (E20 change 5): stdout or atomic --output."""
+    from hub.activity import ActivityError, build_activity, dumps
+    from hub.snapshot import write_atomic
+
+    github_db = Path.home() / ".moolmesh" / "github.db"
+    try:
+        doc = build_activity(
+            github_db, args.since, args.until, repos=args.repo or None,
+            allow_incomplete=getattr(args, "allow_incomplete", False),
+            reference_sources=getattr(args, "reference_sources", None))
+    except ActivityError as exc:
+        print(f"mool activity export: {exc}", file=sys.stderr)
+        return exc.exit_code
+    text = dumps(doc)
+    if args.output:
+        write_atomic(args.output, text)
+    else:
+        sys.stdout.write(text)
+    for repo in doc.get("repos", []):
+        if not repo.get("freshness", {}).get("complete", True):
+            print(f"warning: {repo['repo']['label']}: the last sync does not "
+                  "cover the period (freshness.complete = false)",
+                  file=sys.stderr)
     return 0
 
 
@@ -3543,8 +3661,11 @@ def cmd_repo(args: argparse.Namespace) -> None:
             cmd_repo_sync(args)
         case "backfill-pr-stats":
             cmd_repo_backfill_pr_stats(args)
+        case "backfill-issue-events":
+            cmd_repo_backfill_issue_events(args)
         case _:
-            print("Usage: mool repo {add|list|remove|sync|backfill-pr-stats}")
+            print("Usage: mool repo {add|list|remove|sync|backfill-pr-stats|"
+                  "backfill-issue-events}")
 
 
 def cmd_repo_backfill_pr_stats(args: argparse.Namespace) -> None:
@@ -3625,6 +3746,136 @@ def cmd_repo_backfill_pr_stats(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def cmd_repo_backfill_issue_events(args: argparse.Namespace) -> None:
+    """Backfill timeline events for cached issues/PRs never read yet (E19).
+
+    Bounded by ``--limit`` (elements per run, across repos) and resumable:
+    only elements without a timeline sync marker are asked. Idempotent: the
+    store ignores events already present. Before marking elements ``gone`` it
+    checks the repo: an inaccessible repo (403/404) leaves everything pending,
+    is reported once and does not fail the run. Exits non-zero when an element
+    or a repo access check fails.
+    """
+    from pathlib import Path
+    from hub.config import load_config
+    from hub.cache.git_store import GitStore
+    from hub.harvesters.github_harvester import (
+        fetch_issue_events, repo_access_status,
+    )
+
+    config = load_config()
+    if args.all_registered:
+        repos = [r for r in config.repos if r.github_enabled
+                 and not exclusions_of(config).matches(r.owner, r.repo)]
+    else:
+        path = str(Path(args.path).resolve())
+        repos = [r for r in config.repos if r.path == path]
+        if not repos:
+            print(red(f"Not registered: {path}"))
+            print(dim("  Use: mool repo add /path/to/repo"))
+            sys.exit(1)
+        if not repos[0].github_enabled:
+            print(yellow("GitHub is disabled for this repo (--no-github)."))
+            return
+        if _repo_excluded(config, repos[0].owner, repos[0].repo):
+            sys.exit(1)
+    if not repos:
+        print(yellow("No GitHub-enabled repositories registered."))
+        return
+    if args.limit < 1:
+        print(red("--limit must be >= 1"))
+        sys.exit(2)
+    pause = float(getattr(args, "pause", 0.0) or 0.0)
+    if pause < 0:
+        print(red("--pause must be >= 0"))
+        sys.exit(2)
+    all_mode = bool(getattr(args, "all_items", False))
+    client = _github_client_for(config, False)
+    if client is None:
+        sys.exit(1)
+
+    import time
+    store = GitStore()
+    budget = args.limit
+    total_synced = 0
+    remaining = 0
+    fetched_any = False
+    failed_repos: list[str] = []
+    for r in repos:
+        name = f"{r.owner}/{r.repo}"
+        repo_id = store.get_repo_id(r.path)
+        if repo_id is None:
+            failed_repos.append(f"{name}: not in GitStore")
+            continue
+        access = None
+        retryable = store.list_issue_events_gone(repo_id, retryable_only=True)
+        missing = (store.list_all_issue_numbers(repo_id) if all_mode
+                   else store.list_issues_missing_events(repo_id))
+        if missing or retryable:
+            access = repo_access_status(client, r.owner, r.repo)
+            if access in (403, 404):
+                pending = len(missing) + len(retryable)
+                line = f"  {name}  {yellow(f'repo not accessible (HTTP {access})')}"
+                if pending:
+                    line += dim(f" ({pending} pending)")
+                print(line)
+                _log_cli("Repo %s: HTTP %s — no access to the repo; nothing "
+                         "is marked gone, %d element(s) stay pending",
+                         name, access, pending)
+                remaining += pending
+                continue
+            if access is not None and access not in (200, 304):
+                failed_repos.append(
+                    f"{name}: repo access check failed (HTTP {access})")
+                print(f"  {name}  {red(f'repo check failed (HTTP {access})')}")
+                _log_cli("Repo %s: access check failed (HTTP %s); elements "
+                         "stay pending", name, access)
+                remaining += len(missing) + len(retryable)
+                continue
+            if retryable and (access is None or access in (200, 304)):
+                store.reset_issue_events_gone(repo_id)
+                missing = (store.list_all_issue_numbers(repo_id) if all_mode
+                           else store.list_issues_missing_events(repo_id))
+        todo = missing[:budget]
+        synced = failed = 0
+        if todo:
+            if pause > 0 and fetched_any:
+                time.sleep(pause)
+            synced, failed = fetch_issue_events(
+                store, client, repo_id, r.owner, r.repo, todo,
+                max_pages=None,
+                repo_accessible=True if access in (200, 304) else None,
+                pause=pause)
+            fetched_any = True
+        budget -= len(todo)
+        total_synced += synced
+        left = len(store.list_issues_missing_events(repo_id))
+        if not all_mode:
+            remaining += left
+        line = f"  {name}  {green(f'{synced} elements')}"
+        if left and not all_mode:
+            line += dim(f" ({left} pendientes)")
+        if failed:
+            failed_repos.append(f"{name}: {failed} element(s) failed")
+            line += f" {red(f'{failed} failed')}"
+        print(line)
+        if budget <= 0:
+            break
+    store.close()
+    print(green(f"\nIssue timeline: {total_synced} elements stored."))
+    if all_mode:
+        if budget <= 0:
+            print(dim("  Rerun to continue — --all rotates from the least "
+                      "recently read elements."))
+    elif remaining or budget <= 0:
+        print(dim("  Rerun to continue — only elements without a timeline "
+                  "sync are fetched."))
+    if failed_repos:
+        for e in failed_repos:
+            print(red(f"    - {e}"))
+        sys.exit(1)
+
+
 def _github_client_for(config, no_github: bool):
     """GitHubClient del token configurado, o None (sin token / --no-github).
 
@@ -3633,15 +3884,17 @@ def _github_client_for(config, no_github: bool):
     """
     if no_github:
         return None
-    from hub.config import get_github_token
+    from hub.config import get_github_token, get_github_tokens
     token = get_github_token(config)
-    if not isinstance(token, str) or not token:
+    owner_tokens = get_github_tokens(config)
+    if not token and not owner_tokens:
         print(yellow("No GitHub token (config / GITHUB_TOKEN / gh auth) — "
                      "skipping the issues/PRs history backfill."))
         return None
     from hub.integrations.github_client import GitHubClient
     return GitHubClient(
-        token, min_remaining=getattr(config, "github_min_remaining", 0))
+        token, owner_tokens=owner_tokens,
+        min_remaining=getattr(config, "github_min_remaining", 0))
 
 
 def _full_history_ingest(
@@ -4149,36 +4402,51 @@ def _sync_github_issues(
                  repo_config.owner, repo_config.repo, status)
         return -1, status
     # Reuse the harvester's shaping so the row contract stays in one place.
-    from hub.harvesters.github_harvester import GitHubHarvester
-    issues = []
-    for item in data:
-        is_pr = "pull_request" in item
-        d = {
-            "number": item["number"],
-            "title": item["title"],
-            "state": item["state"],
-            "author": item.get("user", {}).get("login", ""),
-            "assignees": __import__("json").dumps(
-                [a["login"] for a in item.get("assignees", [])]),
-            "labels": __import__("json").dumps(
-                [lbl["name"] for lbl in item.get("labels", [])]),
-            "milestone_number": (item.get("milestone") or {}).get("number"),
-            "created_at": item["created_at"],
-            "updated_at": item["updated_at"],
-            "closed_at": item.get("closed_at"),
-            "body": (item.get("body") or "")[:500],
-            "is_pull_request": 1 if is_pr else 0,
-        }
-        if is_pr:
-            pr_data = item.get("pull_request", {})
-            d["pr_merged_at"] = pr_data.get("merged_at")
-            d["pr_state"] = GitHubHarvester._determine_pr_state(item)
-            d["pr_base_branch"] = ""
-            d["pr_head_branch"] = ""
-            d["pr_review_decision"] = ""
-        issues.append(d)
+    from hub.harvesters.github_harvester import (
+        fetch_issue_hierarchy, shape_issues, store_comment_references,
+        store_issue_references,
+    )
+    from hub.cache.git_store import _to_local_naive
+    issues = shape_issues(data)
     store.upsert_issues(repo_id, issues)
     store.mark_github_sync(repo_id)
+    # E19 change 2: references from the full payload (before the 500-char
+    # body truncation), plus parent/sub-issues via the API. Best effort: the
+    # issues themselves are already stored.
+    try:
+        from hub.config import load_config
+        patterns = list(getattr(load_config(), "reference_patterns", []) or [])
+    except Exception:
+        patterns = []
+    try:
+        store_issue_references(store, repo_id, repo_config.owner,
+                               repo_config.repo, data, patterns)
+    except Exception:
+        _log_cli("References backfill failed for %s/%s",
+                 repo_config.owner, repo_config.repo, exc_info=True)
+    try:
+        issue_numbers = [int(item["number"]) for item in data
+                         if "pull_request" not in item]
+        hierarchy_updated = {
+            int(item["number"]): _to_local_naive(item.get("updated_at") or "")
+            for item in data if "pull_request" not in item
+        }
+        fetch_issue_hierarchy(store, client, repo_id, repo_config.owner,
+                              repo_config.repo, issue_numbers,
+                              synced_updated_at=hierarchy_updated)
+    except Exception:
+        _log_cli("Issue hierarchy backfill failed for %s/%s",
+                 repo_config.owner, repo_config.repo, exc_info=True)
+    try:
+        result = client.list_issue_comments(repo_config.owner,
+                                            repo_config.repo, max_pages=None)
+        if (isinstance(result, tuple) and len(result) == 3
+                and result[0] == 200 and isinstance(result[1], list)):
+            store_comment_references(store, repo_id, repo_config.owner,
+                                     repo_config.repo, result[1], patterns)
+    except Exception:
+        _log_cli("Comment references backfill failed for %s/%s",
+                 repo_config.owner, repo_config.repo, exc_info=True)
     return len(issues), 200
 
 

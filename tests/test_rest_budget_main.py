@@ -211,7 +211,7 @@ class TestRestConfig:
         assert loaded.github_min_remaining == 1500
 
         defaults = HubConfig()
-        assert defaults.github_issues_interval_seconds == 15
+        assert defaults.github_issues_interval_seconds == 60
         assert defaults.github_milestones_interval_seconds == 60
         assert defaults.github_min_remaining == 0
         # Defaults are not written, so an untouched config stays byte-identical.
@@ -229,7 +229,7 @@ class TestRestConfig:
             encoding="utf-8")
         with patch("hub.config.CONFIG_PATH", cfg_file):
             cfg = load_config()
-        assert cfg.github_issues_interval_seconds == 15
+        assert cfg.github_issues_interval_seconds == 60
         assert cfg.github_milestones_interval_seconds == 60
         assert cfg.github_min_remaining == 0
 
@@ -241,11 +241,11 @@ class TestRestConfig:
             assert h._issues_interval_seconds() == 30
             assert h._milestones_interval_seconds() == 120
         with patch.object(h, "_get_cached_config", return_value=HubConfig()):
-            assert h._issues_interval_seconds() == 15
+            assert h._issues_interval_seconds() == 60
             assert h._milestones_interval_seconds() == 60
 
     def test_interval_constant_defaults_match_config(self):
-        assert GitHubHarvester.ISSUE_PR_INTERVAL == 15.0
+        assert GitHubHarvester.ISSUE_PR_INTERVAL == 60.0
         assert GitHubHarvester.MILESTONE_INTERVAL == 60.0
 
 

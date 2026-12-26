@@ -1,6 +1,7 @@
 """SQLite store para datos de Git y GitHub."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -255,6 +256,259 @@ def _mig_8_repo_github_id(conn: sqlite3.Connection) -> int:
     return changed
 
 
+# Coordination data (E19 changes 1-3). Additive: one nullable column on
+# github_project_items and five side tables. Existing readers (dashboard,
+# MCP, snapshot export) keep the old columns and tables untouched.
+COORDINATION_CONTRACT_VERSION = "1.1"
+
+_COORDINATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS github_projects (
+    repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL,
+    owner TEXT NOT NULL DEFAULT '',
+    number INTEGER,
+    title TEXT NOT NULL DEFAULT '',
+    synced_at TEXT NOT NULL,
+    PRIMARY KEY (repo_id, project_id)
+);
+CREATE INDEX IF NOT EXISTS idx_github_projects_owner_number
+    ON github_projects(owner, number);
+
+CREATE TABLE IF NOT EXISTS github_project_item_fields (
+    repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL,
+    project_id TEXT NOT NULL DEFAULT '',
+    field_name TEXT NOT NULL,
+    field_type TEXT NOT NULL,
+    value TEXT,
+    date_value TEXT,
+    number_value REAL,
+    detail_json TEXT,
+    PRIMARY KEY (repo_id, item_id, field_name),
+    FOREIGN KEY (repo_id, item_id)
+        REFERENCES github_project_items(repo_id, item_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_project_item_fields_item
+    ON github_project_item_fields(repo_id, item_id);
+
+CREATE TABLE IF NOT EXISTS github_references (
+    repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    source_number INTEGER NOT NULL,
+    source_field TEXT NOT NULL,
+    source_id TEXT NOT NULL DEFAULT '',
+    ref_type TEXT NOT NULL,
+    target_repo TEXT NOT NULL DEFAULT '',
+    target_number INTEGER NOT NULL DEFAULT 0,
+    target_code TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (repo_id, source_number, source_field, source_id,
+                 ref_type, target_repo, target_number, target_code)
+);
+CREATE INDEX IF NOT EXISTS idx_github_refs_target
+    ON github_references(repo_id, target_repo, target_number);
+
+CREATE TABLE IF NOT EXISTS github_issue_events (
+    repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    item_number INTEGER NOT NULL,
+    event_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    field TEXT NOT NULL DEFAULT '',
+    old_value TEXT,
+    new_value TEXT,
+    actor TEXT,
+    occurred_at TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (repo_id, item_number, event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_issue_events_item
+    ON github_issue_events(repo_id, item_number, occurred_at);
+
+CREATE TABLE IF NOT EXISTS github_issue_event_sync (
+    repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    item_number INTEGER NOT NULL,
+    event_count INTEGER NOT NULL DEFAULT 0,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (repo_id, item_number)
+);
+"""
+
+
+def _mig_9_coordination(conn: sqlite3.Connection) -> int:
+    """Migration 9: full boards, references and status history (E19).
+
+    Additive and idempotent: one nullable column (``project_id``) on
+    ``github_project_items`` plus five new tables (projects, project item
+    fields, references, issue events, timeline sync marker). No existing
+    column is dropped or renamed and no existing row is rewritten.
+    """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(github_project_items)")}
+    changed = 0
+    if "project_id" not in cols:
+        conn.execute("ALTER TABLE github_project_items ADD COLUMN project_id TEXT")
+        changed += 1
+    conn.executescript(_COORDINATION_SCHEMA)
+    conn.commit()
+    return changed
+
+
+_HIERARCHY_SYNC_SCHEMA = """
+CREATE TABLE IF NOT EXISTS github_issue_hierarchy_sync (
+    repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    item_number INTEGER NOT NULL,
+    synced_updated_at TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (repo_id, item_number)
+);
+"""
+
+
+def _mig_10_coordination_sync(conn: sqlite3.Connection) -> int:
+    """Migration 10: per-element hierarchy marker and timeline gone status.
+
+    Additive and idempotent: one new table (``github_issue_hierarchy_sync``)
+    and one nullable/default column (``status`` on
+    ``github_issue_event_sync``, existing rows keep ``synced``). No existing
+    column is dropped or renamed and no existing row is rewritten.
+    """
+    conn.executescript(_HIERARCHY_SYNC_SCHEMA)
+    cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_issue_event_sync)")}
+    changed = 0
+    if "status" not in cols:
+        conn.execute(
+            "ALTER TABLE github_issue_event_sync"
+            " ADD COLUMN status TEXT NOT NULL DEFAULT 'synced'")
+        changed += 1
+    conn.commit()
+    return changed
+
+
+def _mig_11_gone_context(conn: sqlite3.Connection) -> int:
+    """Migration 11: gone reason/date and hierarchy processing reason.
+
+    Additive and idempotent: ``gone_reason`` and ``gone_at`` on
+    ``github_issue_event_sync`` (why and when an element was marked gone) and
+    ``reason`` on ``github_issue_hierarchy_sync`` (empty when read, e.g.
+    ``not_found`` when GitHub did not return the issue). No existing column or
+    row is rewritten.
+    """
+    changed = 0
+    event_cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_issue_event_sync)")}
+    if "gone_reason" not in event_cols:
+        conn.execute(
+            "ALTER TABLE github_issue_event_sync ADD COLUMN gone_reason TEXT")
+        changed += 1
+    if "gone_at" not in event_cols:
+        conn.execute(
+            "ALTER TABLE github_issue_event_sync ADD COLUMN gone_at TEXT")
+        changed += 1
+    hierarchy_cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_issue_hierarchy_sync)")}
+    if "reason" not in hierarchy_cols:
+        conn.execute(
+            "ALTER TABLE github_issue_hierarchy_sync ADD COLUMN reason TEXT")
+        changed += 1
+    conn.commit()
+    return changed
+
+
+def _mig_12_coordination_history(conn: sqlite3.Connection) -> int:
+    """Migration 12: card content repo, event project/source and status marker.
+
+    Additive and idempotent: ``content_repo`` on ``github_project_items`` (the
+    owner/repo of a card's issue/PR content), ``project_id`` and ``source`` on
+    ``github_issue_events`` (board project and provenance: ``timeline``,
+    ``graphql`` or ``diff``; existing rows default to ``timeline``/empty), and
+    ``status_fetched_at`` on ``github_issue_event_sync`` (the GraphQL Project
+    status-history marker; existing sync rows keep NULL so the status backfill
+    picks up elements whose REST timeline was already read). No existing
+    column is dropped or renamed, no existing row is rewritten.
+    """
+    changed = 0
+    item_cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_project_items)")}
+    if "content_repo" not in item_cols:
+        conn.execute(
+            "ALTER TABLE github_project_items ADD COLUMN content_repo"
+            " TEXT NOT NULL DEFAULT ''")
+        changed += 1
+    event_cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_issue_events)")}
+    if "project_id" not in event_cols:
+        conn.execute(
+            "ALTER TABLE github_issue_events ADD COLUMN project_id"
+            " TEXT NOT NULL DEFAULT ''")
+        changed += 1
+    if "source" not in event_cols:
+        conn.execute(
+            "ALTER TABLE github_issue_events ADD COLUMN source"
+            " TEXT NOT NULL DEFAULT 'timeline'")
+        changed += 1
+    sync_cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_issue_event_sync)")}
+    if "status_fetched_at" not in sync_cols:
+        conn.execute(
+            "ALTER TABLE github_issue_event_sync"
+            " ADD COLUMN status_fetched_at TEXT")
+        changed += 1
+    conn.commit()
+    return changed
+
+
+def _mig_13_project_read_errors(conn: sqlite3.Connection) -> int:
+    """Migration 13: board read failure state on ``github_projects``.
+
+    Additive and idempotent: ``read_failures`` (consecutive failed card
+    reads), ``last_read_error`` (short reason), ``last_failure_at`` and
+    ``last_read_ok_at``. Successful reads reset the counter and error; the
+    previous cards are kept on failure. No existing column or row is
+    rewritten.
+    """
+    cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_projects)")}
+    changed = 0
+    if "read_failures" not in cols:
+        conn.execute(
+            "ALTER TABLE github_projects ADD COLUMN read_failures"
+            " INTEGER NOT NULL DEFAULT 0")
+        changed += 1
+    if "last_read_error" not in cols:
+        conn.execute(
+            "ALTER TABLE github_projects ADD COLUMN last_read_error"
+            " TEXT NOT NULL DEFAULT ''")
+        changed += 1
+    if "last_failure_at" not in cols:
+        conn.execute(
+            "ALTER TABLE github_projects ADD COLUMN last_failure_at TEXT")
+        changed += 1
+    if "last_read_ok_at" not in cols:
+        conn.execute(
+            "ALTER TABLE github_projects ADD COLUMN last_read_ok_at TEXT")
+        changed += 1
+    conn.commit()
+    return changed
+
+
+def _mig_14_project_updated_at(conn: sqlite3.Connection) -> int:
+    """Migration 14: last board ``updatedAt`` seen on a full card read.
+
+    Additive and idempotent: one nullable column (``project_updated_at``) on
+    ``github_projects``. The Projects poll compares its batched
+    ``ProjectV2.updatedAt`` check against it to skip paginating the cards when
+    nothing changed; NULL forces a full read. No existing column or row is
+    rewritten.
+    """
+    cols = {r[1] for r in conn.execute(
+        "PRAGMA table_info(github_projects)")}
+    changed = 0
+    if "project_updated_at" not in cols:
+        conn.execute(
+            "ALTER TABLE github_projects ADD COLUMN project_updated_at TEXT")
+        changed += 1
+    conn.commit()
+    return changed
+
+
 # Register migrations
 _MIGRATIONS = [
     (1, "normalize_timestamps", _mig_1_normalize_timestamps),
@@ -265,6 +519,12 @@ _MIGRATIONS = [
     (6, "pr_stats", _mig_6_pr_stats),
     (7, "repo_kind", _mig_7_repo_kind),
     (8, "repo_github_id", _mig_8_repo_github_id),
+    (9, "coordination", _mig_9_coordination),
+    (10, "coordination_sync", _mig_10_coordination_sync),
+    (11, "gone_context", _mig_11_gone_context),
+    (12, "coordination_history", _mig_12_coordination_history),
+    (13, "project_read_errors", _mig_13_project_read_errors),
+    (14, "project_updated_at", _mig_14_project_updated_at),
 ]
 
 
@@ -452,6 +712,7 @@ class GitStore:
 
         self._conn.executescript(_SCHEMA)
         self._conn.executescript(_PR_STATS_SCHEMA)
+        self._conn.executescript(_COORDINATION_SCHEMA)
         self._conn.commit()
 
         # Run migrations versionadas (solo las pendientes)
@@ -984,22 +1245,930 @@ class GitStore:
                 )
             conn.commit()
 
-    def upsert_project_items(self, repo_id: int, items: list[dict]) -> None:
-        """INSERT OR REPLACE en github_project_items."""
+    # Two copies of the same project (linked to several repos) or a late
+    # timeline read must not count the same option-field change twice.
+    DIFF_DEDUPE_WINDOW_SECONDS = 3600.0
+
+    def get_project_home(self, project_id: str) -> int | None:
+        """Repo that owns a project's diff events (lowest linked repo id).
+
+        ``None`` when the project has no ``github_projects`` row yet (first
+        read, or a caller that did not store projects): that read is home.
+        """
+        with self._lock:
+            row = self._get_conn().execute(
+                "SELECT MIN(repo_id) FROM github_projects WHERE project_id = ?",
+                (str(project_id),)).fetchone()
+        return int(row[0]) if row and row[0] is not None else None
+
+    @staticmethod
+    def _seconds_between(a: Any, b: Any) -> float | None:
+        try:
+            da = datetime.fromisoformat(str(a))
+            db = datetime.fromisoformat(str(b))
+        except (TypeError, ValueError):
+            return None
+        return abs((da - db).total_seconds())
+
+    def _has_recent_status_event(self, conn: sqlite3.Connection, *,
+                                 repo_id: int, item_number: int, field: str,
+                                 old_value: Any, new_value: Any,
+                                 project_id: str, occurred_at: str) -> bool:
+        project_sql = (" AND (project_id = ? OR project_id = '')"
+                       if project_id else "")
+        params: list[Any] = [repo_id, int(item_number), field,
+                             old_value or "", new_value or ""]
+        if project_id:
+            params.append(project_id)
+        rows = conn.execute(
+            """SELECT occurred_at FROM github_issue_events
+               WHERE repo_id = ? AND item_number = ?
+                 AND event_type = 'status_changed' AND field = ?
+                 AND COALESCE(old_value, '') = ?
+                 AND COALESCE(new_value, '') = ?"""
+            + project_sql, params).fetchall()
+        for (ts,) in rows:
+            delta = self._seconds_between(ts, occurred_at)
+            if delta is not None and delta <= self.DIFF_DEDUPE_WINDOW_SECONDS:
+                return True
+        return False
+
+    def _drop_matching_diff_events(self, conn: sqlite3.Connection, *,
+                                   repo_id: int, item_number: int,
+                                   field: str, old_value: Any,
+                                   new_value: Any, project_id: str,
+                                   occurred_at: str) -> int:
+        project_sql = (" AND (project_id = ? OR project_id = '')"
+                       if project_id else "")
+        params: list[Any] = [repo_id, int(item_number), field,
+                             old_value or "", new_value or ""]
+        if project_id:
+            params.append(project_id)
+        rows = conn.execute(
+            """SELECT event_id, occurred_at FROM github_issue_events
+               WHERE repo_id = ? AND item_number = ?
+                 AND event_type = 'status_changed' AND field = ?
+                 AND COALESCE(old_value, '') = ?
+                 AND COALESCE(new_value, '') = ?
+                 AND source = 'diff'"""
+            + project_sql, params).fetchall()
+        dropped = 0
+        for event_id, ts in rows:
+            delta = self._seconds_between(ts, occurred_at)
+            if delta is not None and delta <= self.DIFF_DEDUPE_WINDOW_SECONDS:
+                conn.execute(
+                    "DELETE FROM github_issue_events WHERE repo_id = ?"
+                    " AND item_number = ? AND event_id = ?",
+                    (repo_id, int(item_number), event_id))
+                dropped += 1
+        return dropped
+
+    def upsert_project_items(self, repo_id: int, items: list[dict],
+                             prune: bool = False,
+                             project_ids: list[str] | None = None) -> None:
+        """Upsert board cards, typed fields and option-field change events.
+
+        Each item carries ``project_id``, ``content_repo`` (owner/repo of its
+        issue/PR content, when known) and ``fields`` (name, type, value, plus
+        date/number/iteration details). ``prune=True`` deletes the cards of
+        each touched project absent from this read (history tables are
+        untouched).
+
+        Option fields (``single_select``, ``iteration``) are diffed against
+        the stored values before the card is replaced: a change becomes a
+        ``status_changed`` row in ``github_issue_events`` with old/new value,
+        ``project_id``, no actor (unavailable on a poll), ``source = 'diff'``
+        and the poll time as ``occurred_at``. Events are attributed to the
+        card's content repo when it is registered; only the project's home
+        copy (lowest linked repo) emits them, and a matching event (another
+        copy's diff or a late timeline read within the dedupe window) is not
+        duplicated.
+        """
         with self._lock:
             conn = self._get_conn()
-            from datetime import datetime, timezone
             now = datetime.now(timezone.utc).isoformat()
+            occurred = _to_local_naive(now)
+            kept: dict[str, set[str]] = {}
             for item in items:
+                project_id = item.get("project_id") or ""
+                item_id = item["item_id"]
+                if project_id:
+                    kept.setdefault(project_id, set()).add(item_id)
+                old_row = conn.execute(
+                    """SELECT project_id, content_repo, content_number
+                       FROM github_project_items
+                       WHERE repo_id = ? AND item_id = ?""",
+                    (repo_id, item_id)).fetchone()
+                old_pid = str(old_row[0] or "") if old_row else ""
+                old_content_repo = (old_row[1] or "") if old_row else ""
+                old_content_number = old_row[2] if old_row else None
+                content_repo = (item.get("content_repo")
+                                or old_content_repo or "")
+                old_opt: dict[str, tuple[str, str | None]] = {}
+                if old_row is not None:
+                    for r in conn.execute(
+                            """SELECT field_name, field_type, value
+                               FROM github_project_item_fields
+                               WHERE repo_id = ? AND item_id = ?
+                                 AND field_type IN ('single_select',
+                                                    'iteration')""",
+                            (repo_id, item_id)).fetchall():
+                        old_opt[str(r[0])] = (str(r[1] or ""), r[2])
+                new_opt: dict[str, tuple[str, str | None]] = {}
+                for f in item.get("fields") or []:
+                    name = f.get("name") or ""
+                    ftype = f.get("type") or ""
+                    if name and ftype in ("single_select", "iteration"):
+                        val = f.get("value")
+                        new_opt[str(name)] = (
+                            ftype, None if val is None else str(val))
                 conn.execute(
                     """INSERT OR REPLACE INTO github_project_items
-                       (repo_id, item_id, project_title, content_type, content_number, title, status, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (repo_id, item["item_id"], item.get("project_title", ""),
+                       (repo_id, item_id, project_title, content_type,
+                        content_number, title, status, updated_at,
+                        project_id, content_repo)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (repo_id, item_id, item.get("project_title", ""),
                      item.get("content_type", ""), item.get("content_number"),
-                     item.get("title", ""), item.get("status"), now)
+                     item.get("title", ""), item.get("status"), now,
+                     project_id, content_repo))
+                conn.execute(
+                    "DELETE FROM github_project_item_fields"
+                    " WHERE repo_id = ? AND item_id = ?",
+                    (repo_id, item_id),
+                )
+                for f in item.get("fields") or []:
+                    name = f.get("name") or ""
+                    if not name:
+                        continue
+                    ftype = f.get("type") or ""
+                    value = f.get("value")
+                    if ftype == "date" and value is None:
+                        value = f.get("date")
+                    date_value = None
+                    if ftype == "date":
+                        date_value = f.get("date") or value
+                    number_value = None
+                    if ftype == "number" and value is not None:
+                        try:
+                            number_value = float(value)
+                        except (TypeError, ValueError):
+                            number_value = None
+                    detail = {k: f.get(k) for k in
+                              ("iteration_id", "start_date", "duration")
+                              if f.get(k) is not None}
+                    conn.execute(
+                        """INSERT OR REPLACE INTO github_project_item_fields
+                           (repo_id, item_id, project_id, field_name, field_type,
+                            value, date_value, number_value, detail_json)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (repo_id, item_id, project_id, name, ftype,
+                         None if value is None else str(value), date_value,
+                         number_value,
+                         json.dumps(detail, sort_keys=True) if detail else None),
+                    )
+                if old_row is None or not old_pid:
+                    # First read of this card, or a legacy pre-coordination row
+                    # (no project_id/field baseline): nothing to diff.
+                    continue
+                event_pid = str(project_id or old_pid or "")
+                if not event_pid:
+                    continue
+                home = conn.execute(
+                    "SELECT MIN(repo_id) FROM github_projects"
+                    " WHERE project_id = ?", (event_pid,)).fetchone()[0]
+                if home is not None and int(home) != repo_id:
+                    continue  # another linked repo copy is the home
+                content_number = (item.get("content_number")
+                                  if item.get("content_number") is not None
+                                  else old_content_number)
+                if content_number is None:
+                    continue
+                event_repo_id = repo_id
+                if content_repo:
+                    rr = conn.execute(
+                        """SELECT id FROM repos
+                           WHERE lower(owner || '/' || repo_name) = lower(?)
+                           ORDER BY id LIMIT 1""",
+                        (content_repo,)).fetchone()
+                    if rr is None:
+                        continue  # content repo not registered: not exported
+                    event_repo_id = int(rr[0])
+                for name in sorted(set(old_opt) | set(new_opt)):
+                    old_entry = old_opt.get(name)
+                    new_entry = new_opt.get(name)
+                    if old_entry is None and new_entry is None:
+                        continue
+                    old_val = old_entry[1] if old_entry else None
+                    new_val = new_entry[1] if new_entry else None
+                    if old_val == new_val:
+                        continue
+                    if self._has_recent_status_event(
+                            conn, repo_id=event_repo_id,
+                            item_number=int(content_number), field=name,
+                            old_value=old_val, new_value=new_val,
+                            project_id=event_pid, occurred_at=occurred):
+                        continue
+                    seed = "|".join(("diff", event_pid, str(item_id), name,
+                                     old_val or "", new_val or "", occurred))
+                    event_id = "diff:" + hashlib.sha1(
+                        seed.encode("utf-8")).hexdigest()
+                    conn.execute(
+                        """INSERT OR IGNORE INTO github_issue_events
+                           (repo_id, item_number, event_id, event_type, field,
+                            old_value, new_value, actor, occurred_at,
+                            fetched_at, project_id, source)
+                           VALUES (?, ?, ?, 'status_changed', ?, ?, ?, NULL,
+                                   ?, ?, ?, 'diff')""",
+                        (event_repo_id, int(content_number), event_id, name,
+                         old_val, new_val, occurred, now, event_pid))
+            if prune:
+                touched = set(kept) | {str(p).strip() for p in (project_ids or [])
+                                       if str(p).strip()}
+                for project_id in sorted(touched):
+                    item_ids = kept.get(project_id, set())
+                    if item_ids:
+                        placeholders = ",".join("?" for _ in item_ids)
+                        conn.execute(
+                            "DELETE FROM github_project_items"
+                            f" WHERE repo_id = ? AND project_id = ?"
+                            f" AND item_id NOT IN ({placeholders})",
+                            [repo_id, project_id, *sorted(item_ids)],
+                        )
+                    else:
+                        conn.execute(
+                            "DELETE FROM github_project_items"
+                            " WHERE repo_id = ? AND project_id = ?",
+                            (repo_id, project_id),
+                        )
+            conn.commit()
+
+    def prune_unassigned_project_items(self, repo_id: int) -> int:
+        """Drop legacy board cards whose ``project_id`` is NULL.
+
+        Called only after a complete, successful read of every project of the
+        repo: any still-valid card was just upserted with its ``project_id``,
+        so the remaining NULL rows are old cards that no longer exist.
+        """
+        with self._lock:
+            conn = self._get_conn()
+            cur = conn.execute(
+                "DELETE FROM github_project_items"
+                " WHERE repo_id = ? AND project_id IS NULL", (repo_id,))
+            conn.commit()
+            return max(cur.rowcount, 0)
+
+    def upsert_projects(self, repo_id: int, projects: list[dict]) -> None:
+        """Store the Projects v2 linked to a repo (id, owner, number, title).
+
+        Preserves the read-failure state (migration 13) of existing rows.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            conn = self._get_conn()
+            for project in projects:
+                pid = project.get("id") or project.get("project_id")
+                if not pid:
+                    continue
+                conn.execute(
+                    """INSERT INTO github_projects
+                       (repo_id, project_id, owner, number, title, synced_at)
+                       VALUES (?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(repo_id, project_id) DO UPDATE SET
+                         owner = excluded.owner,
+                         number = excluded.number,
+                         title = excluded.title,
+                         synced_at = excluded.synced_at""",
+                    (repo_id, str(pid), project.get("owner", "") or "",
+                     project.get("number"), project.get("title", "") or "", now),
                 )
             conn.commit()
+
+    def record_project_read_failure(self, repo_id: int, project_id: str,
+                                    error: str = "") -> None:
+        """Count a failed Projects v2 card read (previous cards are kept).
+
+        A project can be stored under several linked repos; the failure is
+        recorded on every row of that project so whichever repo exports the
+        board reflects it.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                """UPDATE github_projects
+                   SET read_failures = read_failures + 1,
+                       last_read_error = ?,
+                       last_failure_at = ?
+                   WHERE project_id = ?""",
+                (str(error or "")[:300], now, str(project_id)),
+            )
+            conn.commit()
+
+    def record_project_read_success(self, repo_id: int,
+                                    project_id: str,
+                                    updated_at: str | None = None) -> None:
+        """Clear a project's failure count after a complete card read.
+
+        ``updated_at`` is the board's ``ProjectV2.updatedAt`` seen in the
+        batched check that led to this read; when given it becomes the
+        baseline the next checks compare against.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                """UPDATE github_projects
+                   SET read_failures = 0, last_read_error = '',
+                       last_read_ok_at = ?,
+                       project_updated_at = COALESCE(?, project_updated_at)
+                   WHERE project_id = ?""",
+                (now, updated_at or None, str(project_id)),
+            )
+            conn.commit()
+
+    def get_project_read_state(self, repo_id: int,
+                               project_id: str) -> dict | None:
+        """Board read-failure state of one project row (None if unknown)."""
+        with self._lock:
+            row = self._get_conn().execute(
+                """SELECT read_failures, last_read_error, last_failure_at,
+                          last_read_ok_at
+                   FROM github_projects
+                   WHERE repo_id = ? AND project_id = ?""",
+                (repo_id, str(project_id))).fetchone()
+        if row is None:
+            return None
+        return {"failures": int(row[0] or 0), "last_error": row[1] or "",
+                "last_failed_at": row[2], "last_read_ok_at": row[3]}
+
+    def get_project_links(self, project_id: str) -> list[dict]:
+        """Every repo row of a project with its read-failure and sync state."""
+        with self._lock:
+            rows = self._get_conn().execute(
+                """SELECT repo_id, read_failures, last_read_ok_at,
+                          project_updated_at
+                   FROM github_projects
+                   WHERE project_id = ? ORDER BY repo_id""",
+                (str(project_id),)).fetchall()
+        return [{"repo_id": int(r[0]), "failures": int(r[1] or 0),
+                 "last_read_ok_at": r[2],
+                 "project_updated_at": r[3] or ""} for r in rows]
+
+    def has_project_items(self, repo_id: int, project_id: str) -> bool:
+        """True when ``repo_id`` already stores cards of this project."""
+        with self._lock:
+            row = self._get_conn().execute(
+                """SELECT 1 FROM github_project_items
+                   WHERE repo_id = ? AND project_id = ? LIMIT 1""",
+                (int(repo_id), str(project_id))).fetchone()
+        return row is not None
+
+    def copy_project_items(self, src_repo_id: int, dst_repo_id: int,
+                           project_id: str) -> int:
+        """Copy one project's stored cards (and fields) between repo copies.
+
+        Used when a board read is skipped by its unchanged ``updatedAt`` and a
+        newly linked repo copy is still missing; the home copy keeps emitting
+        the diff events. No existing card of ``dst_repo_id`` for this project
+        is kept beyond the copied snapshot (it is replaced).
+        """
+        if int(src_repo_id) == int(dst_repo_id):
+            return 0
+        pid = str(project_id)
+        with self._lock:
+            conn = self._get_conn()
+            items = conn.execute(
+                """SELECT item_id, project_title, content_type,
+                          content_number, title, status, updated_at,
+                          project_id, content_repo
+                   FROM github_project_items
+                   WHERE repo_id = ? AND project_id = ?""",
+                (int(src_repo_id), pid)).fetchall()
+            if not items:
+                return 0
+            fields = conn.execute(
+                """SELECT item_id, project_id, field_name, field_type, value,
+                          date_value, number_value, detail_json
+                   FROM github_project_item_fields
+                   WHERE repo_id = ? AND item_id IN (
+                     SELECT item_id FROM github_project_items
+                     WHERE repo_id = ? AND project_id = ?)""",
+                (int(src_repo_id), int(src_repo_id), pid)).fetchall()
+            conn.execute(
+                "DELETE FROM github_project_items"
+                " WHERE repo_id = ? AND project_id = ?",
+                (int(dst_repo_id), pid))
+            for row in items:
+                conn.execute(
+                    """INSERT OR REPLACE INTO github_project_items
+                       (repo_id, item_id, project_title, content_type,
+                        content_number, title, status, updated_at,
+                        project_id, content_repo)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (int(dst_repo_id), *row))
+            for row in fields:
+                conn.execute(
+                    """INSERT OR REPLACE INTO github_project_item_fields
+                       (repo_id, item_id, project_id, field_name, field_type,
+                        value, date_value, number_value, detail_json)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (int(dst_repo_id), *row))
+            conn.commit()
+            return len(items)
+
+    def list_failed_projects(self, repo_id: int | None = None) -> list[dict]:
+        """Projects whose last card read failed (consecutive failures > 0)."""
+        sql = """SELECT repo_id, project_id, title, read_failures,
+                        last_read_error, last_failure_at, last_read_ok_at
+                 FROM github_projects WHERE read_failures > 0"""
+        params: list[Any] = []
+        if repo_id is not None:
+            sql += " AND repo_id = ?"
+            params.append(int(repo_id))
+        sql += " ORDER BY repo_id, project_id"
+        with self._lock:
+            rows = self._get_conn().execute(sql, params).fetchall()
+        return [
+            {"repo_id": r[0], "project_id": r[1], "title": r[2] or "",
+             "failures": int(r[3] or 0), "last_error": r[4] or "",
+             "last_failed_at": r[5], "last_read_ok_at": r[6]}
+            for r in rows
+        ]
+
+    def find_project_by_owner_number(self, owner: str,
+                                     number: int) -> dict | None:
+        """Find a stored Project v2 by owner (org or user) and number."""
+        with self._lock:
+            row = self._get_conn().execute(
+                """SELECT repo_id, project_id, owner, number, title
+                   FROM github_projects
+                   WHERE lower(owner) = lower(?) AND number = ?
+                   ORDER BY repo_id LIMIT 1""",
+                (owner, int(number)),
+            ).fetchone()
+        if row is None:
+            return None
+        return {"repo_id": row[0], "project_id": row[1], "owner": row[2],
+                "number": row[3], "title": row[4]}
+
+    def list_projects(self, repo_id: int) -> list[dict]:
+        """Projects v2 stored for one repo."""
+        with self._lock:
+            rows = self._get_conn().execute(
+                """SELECT project_id, owner, number, title
+                   FROM github_projects WHERE repo_id = ? ORDER BY number,
+                   project_id""",
+                (repo_id,),
+            ).fetchall()
+        return [
+            {"project_id": r[0], "owner": r[1], "number": r[2], "title": r[3]}
+            for r in rows
+        ]
+
+    def list_project_items(self, repo_id: int) -> list[dict]:
+        """Board cards with every stored field value (contract read)."""
+        with self._lock:
+            conn = self._get_conn()
+            rows = conn.execute(
+                """SELECT item_id, project_title, content_type, content_number,
+                          title, status, project_id, content_repo
+                   FROM github_project_items
+                   WHERE repo_id = ? ORDER BY item_id""",
+                (repo_id,),
+            ).fetchall()
+            frows = conn.execute(
+                """SELECT item_id, field_name, field_type, value, date_value,
+                          number_value, detail_json
+                   FROM github_project_item_fields
+                   WHERE repo_id = ? ORDER BY item_id, field_name""",
+                (repo_id,),
+            ).fetchall()
+        fields: dict[str, list[dict]] = {}
+        for item_id, name, ftype, value, date_value, number_value, detail_json in frows:
+            fields.setdefault(item_id, []).append({
+                "name": name, "type": ftype, "value": value,
+                "date": date_value, "number": number_value,
+                "detail": json.loads(detail_json) if detail_json else {},
+            })
+        return [
+            {
+                "item_id": r[0], "project_title": r[1], "content_type": r[2],
+                "content_number": r[3], "title": r[4], "status": r[5],
+                "project_id": r[6] or "", "content_repo": r[7] or "",
+                "fields": fields.get(r[0], []),
+            }
+            for r in rows
+        ]
+
+    # --- References (E19 change 2) ---
+
+    def replace_references(self, repo_id: int, source_number: int,
+                           source_field: str, source_id: str,
+                           refs: list[dict]) -> int:
+        """Replace one source's references; idempotent on the same input.
+
+        ``source_field`` is ``title``, ``body``, ``comment`` or ``api``;
+        ``source_id`` is the comment id for comments (empty otherwise).
+        """
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                "DELETE FROM github_references WHERE repo_id = ?"
+                " AND source_number = ? AND source_field = ? AND source_id = ?",
+                (repo_id, int(source_number), source_field, source_id or ""),
+            )
+            inserted = 0
+            for ref in refs:
+                cur = conn.execute(
+                    """INSERT OR IGNORE INTO github_references
+                       (repo_id, source_number, source_field, source_id, ref_type,
+                        target_repo, target_number, target_code)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (repo_id, int(source_number), source_field, source_id or "",
+                     ref.get("ref_type", ""), ref.get("target_repo", "") or "",
+                     int(ref.get("target_number") or 0),
+                     ref.get("target_code", "") or ""),
+                )
+                inserted += max(cur.rowcount, 0)
+            conn.commit()
+            return inserted
+
+    def get_references(self, repo_id: int,
+                       source_number: int | None = None) -> list[dict]:
+        """Stored references of a repo (or of one source element)."""
+        sql = """SELECT source_number, source_field, source_id, ref_type,
+                        target_repo, target_number, target_code
+                 FROM github_references WHERE repo_id = ?"""
+        params: list[Any] = [repo_id]
+        if source_number is not None:
+            sql += " AND source_number = ?"
+            params.append(int(source_number))
+        sql += " ORDER BY source_number, source_field, source_id, ref_type,"\
+               " target_repo, target_number, target_code"
+        with self._lock:
+            rows = self._get_conn().execute(sql, params).fetchall()
+        return [
+            {"source_number": r[0], "source_field": r[1], "source_id": r[2],
+             "ref_type": r[3], "target_repo": r[4],
+             "target_number": r[5], "target_code": r[6]}
+            for r in rows
+        ]
+
+    # --- Issue timeline events (E19 change 3) ---
+
+    def upsert_issue_events(self, repo_id: int, item_number: int,
+                            events: list[dict]) -> int:
+        """Store timeline/GraphQL events idempotently (``INSERT OR IGNORE``).
+
+        ``project_id`` and ``source`` are stored with the event (``source``
+        defaults to ``timeline``). A ``status_changed`` event from a timeline
+        or GraphQL read replaces a matching ``diff`` event of the same
+        transition within ``DIFF_DEDUPE_WINDOW_SECONDS``; a ``diff`` event
+        with a matching stored event is skipped. Returns how many rows were
+        new; reading the same history again adds nothing.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        inserted = 0
+        with self._lock:
+            conn = self._get_conn()
+            for ev in events:
+                source = str(ev.get("source") or "timeline")
+                project_id = str(ev.get("project_id") or "")
+                occurred_at = _to_local_naive(ev.get("occurred_at") or "")
+                if ev.get("event_type") == "status_changed":
+                    if source == "diff" and self._has_recent_status_event(
+                            conn, repo_id=repo_id,
+                            item_number=int(item_number),
+                            field=ev.get("field") or "",
+                            old_value=ev.get("old_value"),
+                            new_value=ev.get("new_value"),
+                            project_id=project_id,
+                            occurred_at=occurred_at):
+                        continue
+                    if source != "diff":
+                        self._drop_matching_diff_events(
+                            conn, repo_id=repo_id,
+                            item_number=int(item_number),
+                            field=ev.get("field") or "",
+                            old_value=ev.get("old_value"),
+                            new_value=ev.get("new_value"),
+                            project_id=project_id,
+                            occurred_at=occurred_at)
+                cur = conn.execute(
+                    """INSERT OR IGNORE INTO github_issue_events
+                       (repo_id, item_number, event_id, event_type, field,
+                        old_value, new_value, actor, occurred_at, fetched_at,
+                        project_id, source)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (repo_id, int(item_number), str(ev["event_id"]),
+                     ev["event_type"], ev.get("field") or "",
+                     ev.get("old_value"), ev.get("new_value"),
+                     ev.get("actor"), occurred_at, now, project_id, source),
+                )
+                inserted += max(cur.rowcount, 0)
+            conn.commit()
+        return inserted
+
+    def mark_issue_events_synced(self, repo_id: int, item_number: int,
+                                 event_count: int = 0,
+                                 status_synced: bool = True) -> None:
+        """Record that this element's timeline was read (even with 0 events).
+
+        ``status_synced`` records the GraphQL Project status-history read
+        (migration 12): ``True`` sets ``status_fetched_at``; ``False`` leaves
+        it pending for the next read without clearing a previous marker.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                """INSERT INTO github_issue_event_sync
+                   (repo_id, item_number, event_count, fetched_at, status,
+                    gone_reason, gone_at, status_fetched_at)
+                   VALUES (?, ?, ?, ?, 'synced', NULL, NULL, ?)
+                   ON CONFLICT(repo_id, item_number) DO UPDATE SET
+                     event_count = excluded.event_count,
+                     fetched_at = excluded.fetched_at,
+                     status = 'synced',
+                     gone_reason = NULL,
+                     gone_at = NULL,
+                     status_fetched_at = COALESCE(
+                       excluded.status_fetched_at,
+                       github_issue_event_sync.status_fetched_at)""",
+                (repo_id, int(item_number), int(event_count), now,
+                 now if status_synced else None),
+            )
+            conn.commit()
+
+    def mark_issue_events_gone(self, repo_id: int, item_number: int,
+                               reason: str = "not_found") -> bool:
+        """Mark an element as ``gone`` with its reason and date (migration 11).
+
+        ``not_found`` means the repo was readable and GitHub answered 404/410
+        for this element; ``access`` (or a legacy row without a reason) is
+        retried once the repo answers again. Returns True only when the
+        element changes to that gone state, so callers log the transition once.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            conn = self._get_conn()
+            row = conn.execute(
+                "SELECT status, gone_reason FROM github_issue_event_sync"
+                " WHERE repo_id = ? AND item_number = ?",
+                (repo_id, int(item_number))).fetchone()
+            if row is not None and row[0] == "gone" and row[1] == reason:
+                return False
+            conn.execute(
+                """INSERT INTO github_issue_event_sync
+                   (repo_id, item_number, event_count, fetched_at, status,
+                    gone_reason, gone_at)
+                   VALUES (?, ?, 0, ?, 'gone', ?, ?)
+                   ON CONFLICT(repo_id, item_number) DO UPDATE SET
+                     event_count = 0,
+                     fetched_at = excluded.fetched_at,
+                     status = 'gone',
+                     gone_reason = excluded.gone_reason,
+                     gone_at = excluded.gone_at""",
+                (repo_id, int(item_number), now, reason, now),
+            )
+            conn.commit()
+            return True
+
+    def get_issue_event_sync(self, repo_id: int,
+                             item_number: int) -> dict | None:
+        """Timeline sync marker of one element (status, reason and date)."""
+        with self._lock:
+            row = self._get_conn().execute(
+                "SELECT status, event_count, fetched_at, gone_reason, gone_at,"
+                " status_fetched_at"
+                " FROM github_issue_event_sync"
+                " WHERE repo_id = ? AND item_number = ?",
+                (repo_id, int(item_number))).fetchone()
+        if row is None:
+            return None
+        return {"status": row[0], "event_count": row[1], "fetched_at": row[2],
+                "gone_reason": row[3], "gone_at": row[4],
+                "status_fetched_at": row[5]}
+
+    def get_issue_event_sync_status(self, repo_id: int,
+                                    item_number: int) -> str | None:
+        """``synced``, ``gone`` or None when the element has no marker."""
+        row = self.get_issue_event_sync(repo_id, item_number)
+        return row["status"] if row else None
+
+    def list_issue_events_gone(self, repo_id: int,
+                               retryable_only: bool = False) -> list[int]:
+        """Element numbers marked ``gone``; optionally only retryable ones.
+
+        Retryable are elements whose reason is ``access`` or absent (marked
+        before migration 11, when a repo-level 404/403 was mistaken for
+        deleted elements). ``not_found`` elements stay gone.
+        """
+        sql = ("SELECT item_number FROM github_issue_event_sync"
+               " WHERE repo_id = ? AND status = 'gone'")
+        if retryable_only:
+            sql += " AND (gone_reason IS NULL OR gone_reason = 'access')"
+        sql += " ORDER BY item_number"
+        with self._lock:
+            rows = self._get_conn().execute(sql, (repo_id,)).fetchall()
+        return [int(r[0]) for r in rows]
+
+    def reset_issue_events_gone(self, repo_id: int) -> int:
+        """Make retryable ``gone`` elements pending again (repo answered).
+
+        Deletes only the sync markers of retryable gone rows so
+        ``list_issues_missing_events`` returns them; ``not_found`` rows stay.
+        """
+        with self._lock:
+            conn = self._get_conn()
+            cur = conn.execute(
+                "DELETE FROM github_issue_event_sync"
+                " WHERE repo_id = ? AND status = 'gone'"
+                " AND (gone_reason IS NULL OR gone_reason = 'access')",
+                (repo_id,))
+            conn.commit()
+            return max(cur.rowcount, 0)
+
+    def get_issue_events(self, repo_id: int,
+                         item_number: int | None = None) -> list[dict]:
+        """Timeline events of a repo (or one element), oldest first."""
+        sql = """SELECT item_number, event_id, event_type, field, old_value,
+                        new_value, actor, occurred_at, project_id, source
+                 FROM github_issue_events WHERE repo_id = ?"""
+        params: list[Any] = [repo_id]
+        if item_number is not None:
+            sql += " AND item_number = ?"
+            params.append(int(item_number))
+        sql += " ORDER BY item_number, occurred_at, event_id"
+        with self._lock:
+            rows = self._get_conn().execute(sql, params).fetchall()
+        return [
+            {"item_number": r[0], "event_id": r[1], "event_type": r[2],
+             "field": r[3], "old_value": r[4], "new_value": r[5],
+             "actor": r[6], "occurred_at": r[7], "project_id": r[8] or "",
+             "source": r[9] or "timeline"}
+            for r in rows
+        ]
+
+    def list_issues_missing_events(self, repo_id: int,
+                                   limit: int | None = None) -> list[int]:
+        """Cached elements whose timeline/status history is pending.
+
+        Elements with Projects movement captured as a poll diff come first
+        (newest movement first), then the rest newest first: the report window
+        needs the exact history of a card that moved even when the issue's
+        ``updated_at`` did not change.
+        """
+        sql = """SELECT i.number FROM github_issues i
+                 LEFT JOIN github_issue_event_sync s
+                   ON s.repo_id = i.repo_id AND s.item_number = i.number
+                 WHERE i.repo_id = ?
+                   AND (s.item_number IS NULL
+                        OR (s.status = 'synced'
+                            AND s.status_fetched_at IS NULL))
+                 ORDER BY CASE WHEN EXISTS (
+                            SELECT 1 FROM github_issue_events e
+                            WHERE e.repo_id = i.repo_id
+                              AND e.item_number = i.number
+                              AND e.source = 'diff') THEN 0 ELSE 1 END,
+                          i.updated_at DESC, i.number DESC"""
+        params: list[Any] = [repo_id]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        with self._lock:
+            rows = self._get_conn().execute(sql, params).fetchall()
+        return [r[0] for r in rows]
+
+    def list_project_moved_missing_events(
+            self, repo_id: int, limit: int | None = None) -> list[int]:
+        """Elements whose exact history is pending after a Projects movement.
+
+        A poll-diff event newer than the element's last successful GraphQL
+        status read (or an element never status-read) needs its exact history
+        read, even when the issue's ``updated_at`` did not change. Once
+        ``mark_issue_events_synced`` records a newer ``status_fetched_at`` the
+        element leaves this list (a non-Status option-field diff that GraphQL
+        cannot replace stays in the history but is not retried forever).
+        """
+        sql = """SELECT i.number FROM github_issues i
+                 LEFT JOIN github_issue_event_sync s
+                   ON s.repo_id = i.repo_id AND s.item_number = i.number
+                 WHERE i.repo_id = ?
+                   AND (s.item_number IS NULL OR s.status != 'gone')
+                   AND EXISTS (
+                     SELECT 1 FROM github_issue_events e
+                     WHERE e.repo_id = i.repo_id
+                       AND e.item_number = i.number
+                       AND e.source = 'diff'
+                       AND (s.item_number IS NULL
+                            OR s.status_fetched_at IS NULL
+                            OR e.fetched_at > s.status_fetched_at))
+                 ORDER BY (SELECT MAX(e.fetched_at)
+                           FROM github_issue_events e
+                           WHERE e.repo_id = i.repo_id
+                             AND e.item_number = i.number
+                             AND e.source = 'diff') DESC,
+                          i.number DESC"""
+        params: list[Any] = [repo_id]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        with self._lock:
+            rows = self._get_conn().execute(sql, params).fetchall()
+        return [r[0] for r in rows]
+
+    def list_all_issue_numbers(self, repo_id: int,
+                               limit: int | None = None) -> list[int]:
+        """Every cached element, least recently read first (``--all``).
+
+        Elements with no sync marker come first, then the oldest
+        ``fetched_at``; rerunning rotates over the whole cache.
+        """
+        sql = """SELECT i.number FROM github_issues i
+                 LEFT JOIN github_issue_event_sync s
+                   ON s.repo_id = i.repo_id AND s.item_number = i.number
+                 WHERE i.repo_id = ?
+                   AND (s.item_number IS NULL OR s.status != 'gone')
+                 ORDER BY CASE WHEN s.fetched_at IS NULL THEN 0 ELSE 1 END,
+                          s.fetched_at ASC, i.number DESC"""
+        params: list[Any] = [repo_id]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        with self._lock:
+            rows = self._get_conn().execute(sql, params).fetchall()
+        return [r[0] for r in rows]
+
+    # --- Issue hierarchy sync marker (E19 W3) ---
+
+    def mark_issue_hierarchy_synced(self, repo_id: int, item_number: int,
+                                    synced_updated_at: str,
+                                    reason: str = "") -> None:
+        """Record the issue ``updated_at`` whose hierarchy was processed.
+
+        ``reason`` is empty when GitHub returned the issue and e.g.
+        ``not_found`` when it did not (deleted or converted to a PR), so the
+        issue leaves the pending list instead of consuming the poll cap.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                """INSERT OR REPLACE INTO github_issue_hierarchy_sync
+                   (repo_id, item_number, synced_updated_at, fetched_at, reason)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (repo_id, int(item_number), synced_updated_at or "", now,
+                 reason or ""),
+            )
+            conn.commit()
+
+    def get_issue_hierarchy_sync(self, repo_id: int,
+                                 item_number: int) -> dict | None:
+        """Hierarchy marker of one issue (synced ``updated_at`` and reason)."""
+        with self._lock:
+            row = self._get_conn().execute(
+                "SELECT synced_updated_at, fetched_at, reason"
+                " FROM github_issue_hierarchy_sync"
+                " WHERE repo_id = ? AND item_number = ?",
+                (repo_id, int(item_number))).fetchone()
+        if row is None:
+            return None
+        return {"synced_updated_at": row[0], "fetched_at": row[1],
+                "reason": row[2]}
+
+    def list_issues_missing_hierarchy(
+        self, repo_id: int, limit: int | None = None,
+    ) -> list[tuple[int, str]]:
+        """Cached issues whose hierarchy marker is absent or stale.
+
+        Returns ``(number, updated_at)`` newest first; PRs are excluded.
+        """
+        sql = """SELECT i.number, i.updated_at FROM github_issues i
+                 LEFT JOIN github_issue_hierarchy_sync h
+                   ON h.repo_id = i.repo_id AND h.item_number = i.number
+                 WHERE i.repo_id = ?
+                   AND COALESCE(i.is_pull_request, 0) = 0
+                   AND (h.item_number IS NULL
+                        OR h.synced_updated_at != i.updated_at)
+                 ORDER BY i.updated_at DESC, i.number DESC"""
+        params: list[Any] = [repo_id]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        with self._lock:
+            rows = self._get_conn().execute(sql, params).fetchall()
+        return [(int(r[0]), r[1]) for r in rows]
+
+    def get_issue_updated_map(self, repo_id: int) -> dict[int, str]:
+        """``{number: updated_at}`` of every cached issue and PR."""
+        with self._lock:
+            rows = self._get_conn().execute(
+                "SELECT number, updated_at FROM github_issues WHERE repo_id = ?",
+                (repo_id,),
+            ).fetchall()
+        return {r[0]: r[1] for r in rows}
 
     def get_issues(self, repo_id: int, state: str | None = None,
                    *, issues_only: bool = False) -> list[dict]:

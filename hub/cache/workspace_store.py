@@ -2077,6 +2077,7 @@ class WorkspaceStore:
         window: tuple[str, str] | None = None,
         tz: Any = CONFIGURED,
         team: Any = None,
+        fallback_repo_key: bool = False,
     ) -> dict[str, dict[str, int]]:
         """Merged-PR / closed-issue / open-issue counts per CANONICAL project.
 
@@ -2116,6 +2117,12 @@ class WorkspaceStore:
         bots and login-less items produced), each item credited once
         (``hub.team.credited``). Off — the default — the author is never read.
 
+        ``fallback_repo_key`` (production view, change 9): a followed repo with
+        no classified workspace row is keyed by its own identity instead of
+        dropped — the clone-less key (``git_remote:github.com/o/r``) or, for a
+        filesystem path, its resolved workspace key. Off by default so every
+        existing caller keeps its exact shape.
+
         Returns ``{}`` when either DB (or the needed tables) is absent —
         GitHub/outcome is optional, exactly like the git signal. A read error
         that fires mid-way (e.g. the classifier is DELETE+re-inserting
@@ -2130,7 +2137,12 @@ class WorkspaceStore:
         except sqlite3.OperationalError:
             return {}
         try:
-            repos = src.execute("SELECT id, path FROM repos").fetchall()
+            repo_cols = {r[1] for r in src.execute("PRAGMA table_info(repos)")}
+            owner_expr = "owner" if "owner" in repo_cols else "''"
+            name_expr = "repo_name" if "repo_name" in repo_cols else "''"
+            repos = src.execute(
+                f"SELECT id, path, {owner_expr}, {name_expr} FROM repos"
+            ).fetchall()
             # Per-repo outcome (contributor-agnostic — author never selected).
             agg = src.execute(
                 """SELECT repo_id,
@@ -2180,14 +2192,18 @@ class WorkspaceStore:
         if per_contributor:
             people_by_repo = _fold_contributors(team, people_rows, window, tz)
 
-        try:
-            wconn = sqlite3.connect(str(workspace_db_path), timeout=5)
-        except sqlite3.OperationalError:
+        wconn = None
+        if os.path.exists(str(workspace_db_path)):
+            try:
+                wconn = sqlite3.connect(str(workspace_db_path), timeout=5)
+            except sqlite3.OperationalError:
+                wconn = None
+        if wconn is None and not fallback_repo_key:
             return {}
         out: dict[str, dict[str, int]] = {}
         key_cache: dict[str, str | None] = {}
         try:
-            for repo_id, repo_path in repos:
+            for repo_id, repo_path, owner, repo_name in repos:
                 if not repo_path:
                     continue
                 counts = outcome_by_repo.get(repo_id)
@@ -2199,18 +2215,30 @@ class WorkspaceStore:
                 pk = key_cache.get(repo_path, ...)  # type: ignore[arg-type]
                 if pk is ...:
                     ident = resolve_dir(repo_path)
-                    try:
-                        row = wconn.execute(
-                            """SELECT c.project_key
-                               FROM workspaces w
-                               JOIN workspace_classification c
-                                 ON c.workspace_id = w.id
-                               WHERE w.workspace_key = ?""",
-                            (ident.key,),
-                        ).fetchone()
-                    except sqlite3.OperationalError:
-                        return {}
-                    pk = row[0] if row and row[0] else None
+                    pk = None
+                    if wconn is not None:
+                        try:
+                            row = wconn.execute(
+                                """SELECT c.project_key
+                                   FROM workspaces w
+                                   JOIN workspace_classification c
+                                     ON c.workspace_id = w.id
+                                   WHERE w.workspace_key = ?""",
+                                (ident.key,),
+                            ).fetchone()
+                        except sqlite3.OperationalError:
+                            if not fallback_repo_key:
+                                return {}
+                            row = None
+                        pk = row[0] if row and row[0] else None
+                    if pk is None and fallback_repo_key:
+                        if ident.kind == "git_remote":
+                            pk = ident.key
+                        elif owner and repo_name:
+                            pk = (f"git_remote:github.com/"
+                                  f"{owner}/{repo_name}").lower()
+                        else:
+                            pk = ident.key
                     key_cache[repo_path] = pk
                 if pk is None:  # repo has no canonical project — skip, never guess
                     continue
@@ -2229,7 +2257,8 @@ class WorkspaceStore:
                 if per_contributor:
                     _merge_contributors(cell, people_by_repo.get(repo_id, {}))
         finally:
-            wconn.close()
+            if wconn is not None:
+                wconn.close()
         return out
 
     @staticmethod

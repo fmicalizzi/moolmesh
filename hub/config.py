@@ -111,13 +111,26 @@ class HubConfig:
     repos: list[RepoConfig] = field(default_factory=list)
     github_token: str = ""           # vacío = auto-detect
     github_handle: str = ""          # para "Tus Pendientes" en digest
+    # E20 change 4: one token per owner (organization or user), e.g.
+    # "acme" = "file:/run/secrets/acme" or "env:ACME_TOKEN". Falls back to
+    # github_token / GITHUB_TOKEN / gh auth when the owner has no token.
+    github_tokens: dict[str, str] = field(default_factory=dict)
+    # E20 change 6: opt-in commits of clone-less (remote) repos via the API.
+    github_remote_commits: bool = False
+    # Projects v2 poll cadence (seconds) and safety full card refresh
+    # (minutes; 0 disables the periodic full read and relies on updatedAt).
+    github_project_interval_seconds: int = 60
+    github_project_full_refresh_minutes: int = 30
     # REST poll cadences (seconds): issues/PRs (was hard-coded 15 s) and
     # milestones (60 s). Conditional requests answer 304 and do not spend quota.
-    github_issues_interval_seconds: int = 15
+    github_issues_interval_seconds: int = 60
     github_milestones_interval_seconds: int = 60
     # Pause REST calls while x-ratelimit-remaining is below this floor (0 =
     # today's behavior: never pause).
     github_min_remaining: int = 0
+    # Patrones regex de códigos externos que se extraen de issues/PRs (E19,
+    # cambio 2). Configurable en [github] reference_patterns; nada hardcodeado.
+    reference_patterns: list[str] = field(default_factory=list)
     # Emails de commit del owner (issue #36, decisión 1A). Un commit es "propio"
     # si su email de autor está en esta lista (comparación sin mayúsculas);
     # vacía → no se marca nada (comportamiento previo). NUNCA se exponen los
@@ -197,6 +210,11 @@ class HubConfig:
     # Tope de caracteres del texto completo guardado por evento (issue #52):
     # sobre el tope se conservan la cabeza y la cola. 0 = sin tope.
     full_text_max_chars: int = DEFAULT_FULL_TEXT_MAX_CHARS
+    # E20 change 7: explicit "GitHub only" mode for containers — no local
+    # agent watchers; /health stays healthy without ~/.claude, ~/.codex, etc.
+    github_only: bool = False
+    # Serve screens and API from stored data only: no watchers or harvesters.
+    no_harvest: bool = False
     # --- [team] (issue #83, opt-in) ---
     # Desglose por persona (login de GitHub) en el outcome del portfolio y en
     # los digests. Default False: apagado, la salida es la de siempre.
@@ -441,14 +459,36 @@ def _serialize_toml(config: HubConfig) -> str:
     # Sección [github]
     lines.append("[github]")
     lines.append(f'token = "{_toml_escape(config.github_token)}"')
-    if config.github_issues_interval_seconds != 15:
+    if config.reference_patterns:
+        pats = ", ".join(
+            f'"{_toml_escape(p)}"' for p in config.reference_patterns
+            if str(p).strip()
+        )
+        if pats:
+            lines.append(f'reference_patterns = [{pats}]')
+    if config.github_remote_commits:
+        lines.append("remote_commits = true")
+    if config.github_project_interval_seconds != 60:
+        lines.append("project_interval_seconds = "
+                     f"{config.github_project_interval_seconds}")
+    if config.github_project_full_refresh_minutes != 30:
+        lines.append("project_full_refresh_minutes = "
+                     f"{config.github_project_full_refresh_minutes}")
+    if config.github_issues_interval_seconds != 60:
         lines.append("issues_interval_seconds = "
-                     f"{int(config.github_issues_interval_seconds)}")
+                     f"{config.github_issues_interval_seconds}")
     if config.github_milestones_interval_seconds != 60:
         lines.append("milestones_interval_seconds = "
-                     f"{int(config.github_milestones_interval_seconds)}")
+                     f"{config.github_milestones_interval_seconds}")
     if config.github_min_remaining:
-        lines.append(f"min_remaining = {int(config.github_min_remaining)}")
+        lines.append(f"min_remaining = {config.github_min_remaining}")
+    if config.github_tokens:
+        lines.append("")
+        lines.append("[github.tokens]")
+        for owner in sorted(config.github_tokens):
+            spec = config.github_tokens[owner]
+            lines.append(f'"{_toml_escape(str(owner))}" = '
+                         f'"{_toml_escape(str(spec))}"')
     lines.append("")
 
     # Sección [llm] (reemplaza [ollama])
@@ -530,6 +570,10 @@ def _serialize_toml(config: HubConfig) -> str:
         daemon_lines.append(f"stale_after_minutes = {int(config.stale_after_minutes)}")
     if config.full_text_max_chars != DEFAULT_FULL_TEXT_MAX_CHARS:
         daemon_lines.append(f"full_text_max_chars = {int(config.full_text_max_chars)}")
+    if config.github_only:
+        daemon_lines.append("github_only = true")
+    if config.no_harvest:
+        daemon_lines.append("no_harvest = true")
     if daemon_lines:
         lines.append("[daemon]")
         lines.extend(daemon_lines)
@@ -796,6 +840,32 @@ def load_config() -> HubConfig:
     if "github" in data:
         github = data["github"]
         config.github_token = github.get("token", "")
+        # E19 change 2: external-code regexes; strings only, blank dropped.
+        raw_patterns = github.get("reference_patterns", [])
+        if isinstance(raw_patterns, list):
+            config.reference_patterns = [
+                str(p).strip() for p in raw_patterns if str(p).strip()
+            ]
+        raw_tokens = github.get("tokens", {})
+        if isinstance(raw_tokens, dict):
+            config.github_tokens = {
+                str(owner).strip(): str(spec).strip()
+                for owner, spec in raw_tokens.items()
+                if str(owner).strip() and str(spec).strip()
+            }
+        remote_commits = github.get("remote_commits", False)
+        if isinstance(remote_commits, bool):
+            config.github_remote_commits = remote_commits
+        raw_interval = github.get("project_interval_seconds")
+        if (not isinstance(raw_interval, bool)
+                and isinstance(raw_interval, (int, float))
+                and int(raw_interval) > 0):
+            config.github_project_interval_seconds = int(raw_interval)
+        raw_refresh = github.get("project_full_refresh_minutes")
+        if (not isinstance(raw_refresh, bool)
+                and isinstance(raw_refresh, (int, float))
+                and int(raw_refresh) >= 0):
+            config.github_project_full_refresh_minutes = int(raw_refresh)
         raw_issues = github.get("issues_interval_seconds")
         if (not isinstance(raw_issues, bool)
                 and isinstance(raw_issues, (int, float))
@@ -908,6 +978,12 @@ def load_config() -> HubConfig:
         if "full_text_max_chars" in data["daemon"]:
             config.full_text_max_chars = _parse_full_text_max(
                 data["daemon"]["full_text_max_chars"])
+        github_only = data["daemon"].get("github_only", False)
+        if isinstance(github_only, bool):
+            config.github_only = github_only
+        no_harvest = data["daemon"].get("no_harvest", False)
+        if isinstance(no_harvest, bool):
+            config.no_harvest = no_harvest
 
     # Parse [team] section (issue #83) — desglose por persona, opt-in.
     if isinstance(data.get("team"), dict):
@@ -1062,19 +1138,82 @@ def save_config(config: HubConfig) -> None:
         raise
 
 
-def get_github_token(config: HubConfig) -> str | None:
-    """Obtiene token en orden: config > GITHUB_TOKEN env > gh auth token.
-    
-    Timeout de 5s para gh auth token para evitar bloqueos.
+def get_github_tokens(config: HubConfig) -> dict[str, str]:
+    """Resolved per-owner GitHub tokens (E20 change 4).
+
+    Values come from ``[github.tokens]``; each may be ``file:PATH``,
+    ``env:VAR`` or a literal. Empty/unreadable entries are omitted with a
+    warning that names the owner, never the value.
     """
-    # 1. Token explícito en config
+    from hub.secrets import resolve_secret
+    raw = getattr(config, "github_tokens", None)
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for owner, spec in raw.items():
+        name = str(owner).strip()
+        if not name:
+            continue
+        token = resolve_secret(str(spec) if spec is not None else "")
+        if token:
+            out[name] = token
+        else:
+            from hub.log import get as get_logger
+            get_logger("Config").warning(
+                "GitHub token for owner %s is empty or unreadable; ignored", name)
+    return out
+
+
+def github_only_enabled(config: HubConfig) -> bool:
+    """Explicit "GitHub only" mode: env ``MOOLMESH_GITHUB_ONLY`` wins over
+    ``[daemon] github_only``. No local agent watchers are started."""
+    env = os.environ.get("MOOLMESH_GITHUB_ONLY", "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        return True
+    if env in ("0", "false", "no", "off"):
+        return False
+    flag = getattr(config, "github_only", False)
+    return flag if isinstance(flag, bool) else False
+
+
+def no_harvest_enabled(config: HubConfig) -> bool:
+    """No-harvest mode: env ``MOOLMESH_NO_HARVEST`` wins over
+    ``[daemon] no_harvest``. Screens and API are served from stored data."""
+    env = os.environ.get("MOOLMESH_NO_HARVEST", "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        return True
+    if env in ("0", "false", "no", "off"):
+        return False
+    flag = getattr(config, "no_harvest", False)
+    return flag if isinstance(flag, bool) else False
+
+
+def get_github_token(config: HubConfig, owner: str | None = None) -> str | None:
+    """GitHub token: owner token (when asked) > config > GITHUB_TOKEN(_FILE)
+    > gh auth token.
+
+    The owner lookup is case-insensitive and uses ``[github.tokens]``; with
+    no token for that owner it falls back to the single global token, so an
+    existing configuration keeps working unchanged. Timeout of 5s for
+    ``gh auth token`` to avoid blocking.
+    """
+    from hub.secrets import env_secret, resolve_secret
+    if owner:
+        norm = str(owner).strip().lower()
+        for key, value in get_github_tokens(config).items():
+            if key.lower() == norm:
+                return value
+
+    # 1. Token explícito en config (literal, file: or env:)
     if config.github_token:
-        return config.github_token
-    
-    # 2. GITHUB_TOKEN env var
-    if token := os.getenv("GITHUB_TOKEN"):
+        token = resolve_secret(config.github_token)
+        if token:
+            return token
+
+    # 2. GITHUB_TOKEN_FILE / GITHUB_TOKEN env var
+    if token := env_secret("GITHUB_TOKEN"):
         return token
-    
+
     # 3. gh auth token (subprocess, timeout 5s)
     try:
         from hub.git_utils import no_window

@@ -52,6 +52,7 @@ Everything runs on your machine; nothing is sent anywhere.
 |------|--------------|---------------|
 | **Dashboard** | The four views above, live (Server-Sent Events) | `mool daemon start`, then <http://localhost:5200> ([Start](#start)) |
 | **Tmux** | Every tmux pane, local or on your SSH hosts, with a two-axis status (activity + attention), rule A amber with review expiry, optional `@mool-role`, its category shape, a short LLM phrase (local or opt-in cloud), exact/probable agent mapping, a resizable live activity panel, an attention board, per-browser columns and density, keyboard shortcuts, search and deep links, and its redacted tail on click | The `/tmux` view (`[tmux] enabled = true`), `mool tmux serve` or `mool tmux demo` ([Tmux observer](#tmux-observer)) |
+| **Coordination** | Projects v2 boards with every card field, overdue cards and open issues, epic → sub-issue progress, status history, and extracted references — read-only over `github.db` | The `/coordination` view of the dashboard (`/api/coordination/*`), linked from every view ([Coordination data](#git--github-integration)) |
 | **Portfolio** | Every workspace your agents, the filesystem or git touched, hot first, with delivery candidates (a candidate, never a fact) | The `/portfolio` view of the dashboard, or `mool workspace portfolio` ([Workspace](#workspace-observe-the-work-not-just-the-sessions)) |
 | **`mool` CLI** | Sessions, transcripts, repos, snapshots and JSON for scripts and agents | `mool --help`, `mool <command> --help` ([CLI Reference](#cli-reference)) |
 | **MCP** | The same data as tools for other agents (read-only) | `mool mcp setup claude-code` (or another target) ([MCP Server](#mcp-server-inter-agent-api)) |
@@ -217,6 +218,17 @@ first daemon pass after the upgrade fills them from `events.db`, after a backup
 of `workspace.db`; changing `[user] timezone` re-derives them the same way. A
 session whose events are no longer in `events.db` is dated by its last event,
 as before.
+
+**GitHub-only production (change 9).** Followed repos that have cached GitHub
+data (issues or PRs, merged or not) appear in `get_portfolio_production` (MCP
+and `/api/workspace/portfolio/production`) even when they have no local agent
+sessions: effort is `0`, outcome (`merged_prs`, `closed_issues`, `open_issues`,
+and the window counts) is the real cached value, and the row carries
+`sessions_measurable: false` with `sessions_basis: "no_local_sessions"` — never
+a silent zero. This also works in `github_only` containers where `workspace.db`
+has no sessions or does not exist. Rows for projects that do have local sessions
+are unchanged (no new keys). With `[team] per_contributor = true` those rows
+carry the same `contributors` / `contributors_bots` breakdown.
 
 The rollup views (`get_portfolio`, `get_portfolio_grouped` and its client tier,
 `mool workspace portfolio`, the `/portfolio` rows) carry the same figures next
@@ -396,6 +408,22 @@ systemctl --user status moolmesh
 >
 > **Note:** `mool daemon start` auto-detects systemd (`$INVOCATION_ID`) and stays in the foreground, so `Type=simple` works correctly. Outside systemd, it double-forks as usual; `--foreground` forces the same behavior without the environment marker. When managed by systemd, use `systemctl --user stop/restart moolmesh` instead of `mool daemon stop/restart` — MoolMesh warns, but it cannot restart the unit for you.
 
+### Container (Docker)
+
+A small official image is included (`Dockerfile` + `.dockerignore`, base
+`python:3.12-slim`, non-root user, `HOME=/data` as a volume, `EXPOSE 5200` as
+documentation only). It installs MoolMesh from source with no dependencies and
+runs `mool daemon start --host 0.0.0.0 --port 5200` in the foreground; container
+detection (`/.dockerenv`, `/run/.containerenv`, `container=`, or
+`MOOLMESH_FOREGROUND=1`) makes `docker stop` a clean SIGTERM exit in under a
+second. `/health` is `healthy` without local agent folders; set
+`MOOLMESH_GITHUB_ONLY=1` (or `[daemon] github_only = true`) to skip local
+provider watchers explicitly. Secrets can come from files with the `*_FILE`
+convention (`GITHUB_TOKEN_FILE`, `LLM_API_KEY_FILE`, …) and are never logged.
+Build, run without publishing ports, persistence and a neutral Compose example
+are in [`docs/CONTAINER.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/CONTAINER.md)
+(español: [`docs/CONTAINER.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/CONTAINER.es.md)).
+
 ---
 
 ## Supported Agents
@@ -432,11 +460,16 @@ mool repo list                           # Show registered repos
 mool repo remove                         # Unregister current repo
 mool repo sync --all                     # Re-ingest full history
 mool repo backfill-pr-stats --all-registered --limit 200   # +/-, files, closed issues of older PRs
+mool repo backfill-issue-events --all-registered --limit 100   # timeline: closed/reopened/Project status history
 ```
 
 All `repo` subcommands default to the current directory when no path is given.
 
 **Per-PR stats:** the GitHub poll also stores, for each new or updated PR, its additions, deletions, changed files and the issues it closes (`closingIssuesReferences`, qualified as `owner/repo#n` — a PR can close issues in other repos). One GraphQL call covers up to 25 PRs, at most 50 PRs per poll; if the call fails the sync continues and the PR stays without stats. PRs cached before the upgrade (or past the per-poll cap) are filled with `mool repo backfill-pr-stats [PATH | --all-registered] [--limit N]` — bounded and resumable, it only asks for PRs still missing stats. The dashboard's PR pipeline (`/api/github/prs`) carries `additions`, `deletions`, `changed_files` and `closes`; `/api/github/issues` lists only issues (`is_pull_request = 0`), never PRs.
+
+**Coordination data ([`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md), contract `coordination.v1` 1.1, github.db migrations 9, 10, 11, 12, 13 and 14, additive):** every Projects v2 card now stores all its fields with their types — single select, iteration, date, number and text — with date values kept separately; `projectsV2` and `fieldValues` are paginated, cards removed from a board disappear on the next read (failed or incomplete reads keep the board, and legacy `project_id IS NULL` cards are pruned only after a complete read of every project), and a project can be found by owner (organization or user) and number; Projects v2 owned by a repo owner are discovered with `organization.projectsV2`/`user.projectsV2` even when they are not linked to any repository (attached to the owner's home repo, cards read once per cycle), and each card stores/export its `content_repo`. Projects polling is the largest GraphQL consumer: repo-linked and owner-level project lists are cached for 10 minutes (`REPO_PROJECTS_TTL`/`OWNER_PROJECTS_TTL`; failed lists retry after 60 s), each board's cards are read once per cycle across all linked repos (stored under each linked repo, diff events only from the home copy), unchanged boards are skipped by a batched 1-point `ProjectV2.updatedAt` check (`GitHubClient.get_projects_updated_at`, verified read-only against GitHub: card moves (Status edits) advance it; other field edits are covered by the 30-minute full read) and a full card read runs every 30 minutes (`[github] project_full_refresh_minutes`, 0 disables it), with the poll cadence set by `[github] project_interval_seconds` (default 60). Scenario of 50 repos and 22 boards: ~7,200 points/hour before (cached lists, 55 card pages every 60 s) → ~586–610 points/hour after (migration 14 adds `project_updated_at`); GraphQL `RATE_LIMIT`/`remaining: 0` is detected per token and waited out until the reset. Every failed or incomplete board read increments `read_failures` with its reason and date (`github_projects`, migration 13) while keeping the previous cards; a complete read clears it, and `freshness.boards` reports it without marking the repo incomplete. Issues, PRs and comments are scanned for references **before** the body is truncated to 500 characters: `#n`, `owner/repo#n`, issue/PR URLs, closing keywords (`closes`, `fixes`, `resolves` and their forms), configured external codes (`[github] reference_patterns = ["TKT#\\d+", "ACME-\\d+"]` — nothing hardcoded) and parent/sub-issue links from the API; they live in `github_references` with their type and source (title, body, comment, api). The hierarchy marker drains more than 50 issues across polls even on a `304`, `subIssues` paginates past 100, and issues GitHub does not return (deleted or converted) are marked processed (`not_found`) so they do not consume the cap on every poll. The `/coordination` dashboard screen (read-only, no SSE) shows these boards and per-card fields, overdue cards and open issues, epic → sub-issue progress, status history and extracted references, with repo or owner, board and day-window filters; its `/api/coordination/*` JSON API reuses the read-only MCP readers, masks repo/owner/board labels under `hide_project_names`, and hides people (`persona`) unless `[team] per_contributor = true`. Status history lives in `github_issue_events` with previous/new value, actor, date, project and provenance (`source`): closed/reopened from the REST timeline, exact `Status` changes from GraphQL `ProjectV2ItemStatusChangedEvent` when GitHub records them (a failed read stays pending for retry), and poll diffs of `single_select`/`iteration` fields (`source = diff`, poll time, no actor) that capture the option-field changes GitHub no longer writes to the timeline; matching events are deduplicated and diff events are attributed to the card's `content_repo`; `mool repo backfill-issue-events [PATH | --all-registered] [--missing | --all] [--limit N] [--pause SECONDS]` fills older cached issues and PRs resumable, including the GraphQL status history of elements whose REST timeline was already marked (rerun after migration 12): `--missing` (default) asks pending elements with Projects movement first, `--all` re-reads every cached element least-recently-read first, and `--pause` paces API calls; the normal poll reads elements with a Projects poll-diff event before the rest, even on a `304`. It checks the repo before marking 404/410 elements `gone` (`not_found`): an inaccessible repo (HTTP 403/404) leaves everything pending, is reported once and does not fail the run (exit 0), while other check or element failures exit 1; `gone` rows from an access loss are retried when the repo answers again. Dashboard, MCP, mool-ops snapshots and `mool snapshot export` keep their exact shape and bytes; `mool activity export` works read-only even on a `github.db` from before the coordination migrations (coordination fields come out empty, no migration).
+
+**Activity export (`activity.v1` 1.1):** `mool activity export --since YYYY-MM-DD --until YYYY-MM-DD [--repo OWNER/REPO ...] [--reference-sources title,body,comment,api] [--output FILE] [--allow-incomplete]` prints a deterministic JSON document with the issues and PRs active in the range of local days (`[user] timezone`): state, dates, author, labels, milestone, PR stats/closes; the current Projects v2 cards of their boards with every typed field, unique document-wide by `(project_id, item_id)` and with `content_repo` (all cards of the boards, including cross-repo cards — change 1); extracted references (change 2, optionally filtered by origin with `--reference-sources`, default all); and status history (change 3: closed/reopened from the REST timeline, exact GraphQL `ProjectV2ItemStatusChangedEvent` when GitHub records it, and poll diffs of option fields with `source = diff` and poll time; each event carries the additive `event_key` of its canonical fields while `event_id` stays source-specific), per repo with freshness (when a board read failed, `freshness.boards` and a note report its failure count and reason without marking the repo incomplete). Exit codes `0` ok, `1` unknown repo/no data, `2` bad arguments, `3` period not covered by the last sync (override with `--allow-incomplete`). Contract: [`docs/schema/activity.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/activity.v1.md) (español: [`activity.v1.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/activity.v1.es.md)). Read-only over `github.db`, no GitHub API calls; `mool snapshot export`/`snapshot.v1` is unchanged.
 
 **Versioned snapshot export:** `mool snapshot export --repo OWNER/REPO --since YYYY-MM-DD --until YYYY-MM-DD [--format json] [--output FILE]` prints one repo's snapshot for a range of local days (`[user] timezone`): issues opened and closed in the period, totals at the cut, merged PRs with their stats (+/-, files, `closes` as `owner/repo#n`) and a `freshness` field — a stable, documented contract ([`docs/schema/snapshot.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/snapshot.v1.md), `schema_version` `1.0`) for tools that build on MoolMesh. Two exports of the same range are byte-identical (no generation time in the body); `--output` writes atomically. A range the repo's last GitHub sync does not cover (e.g. one that includes today) is refused with exit 3 unless `--allow-incomplete`, which marks it `freshness.complete = false`. Agents get the same payload from the MCP tool `get_snapshot(repo, since, until, allow_incomplete)`. It reads only `github.db` (no new API calls) and excluded repos answer as unregistered.
 
@@ -473,6 +506,16 @@ token = "ghp_xxxxxxxxxxxxxxxxxxxx"
 ```
 
 Without a valid token, `mool repo add` still works — it ingests local git history, but Project Pulse (issues, PRs, milestones) won't have GitHub data.
+
+**Tokens per owner (opt-in):** in `config.toml`, `[github.tokens]` maps an owner (organization or user) to its own token, e.g. `acme = "file:/run/secrets/acme"` or `globex = "env:GLOBEX_TOKEN"`; each value can be `file:PATH`, `env:VAR` or a literal. The client picks the token by the repo owner for REST and GraphQL calls and falls back to the single global token above for owners without one, so existing configurations keep working. Values are never printed or logged; `mool doctor` lists only the owner names that have a token.
+
+**Secrets by file:** every secret environment variable accepts a `*_FILE` companion (`GITHUB_TOKEN_FILE`, `LLM_API_KEY_FILE`, `OPENAI_API_KEY_FILE`, …, and `<NAME>_FILE` for a tmux `key_env`); `[llm] api_key` and `[github] token` also accept `file:`/`env:`. Values are read at run time and never logged.
+
+**Remote commits (opt-in, off by default):** set `[github] remote_commits = true` to read the default branch's commits for clone-less `remote` repos through `GET /repos/{owner}/{repo}/commits` (needs the Contents read permission on the token). Commits are stored in the existing `git_commits` table, idempotently (`UNIQUE(repo_id, sha)` + `INSERT OR IGNORE`), and cloned repos are never fetched this way, so nothing is duplicated; without the flag or the permission those repos simply have no commits. Details in [`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md).
+
+**Projects polling cadence and cost:** `[github] project_interval_seconds` sets how often Projects v2 boards are polled (default `60`); `[github] project_full_refresh_minutes` sets the safety full card read (default `30`, `0` disables it). Each board is read once per cycle across its linked repos, skipped when its batched `updatedAt` did not change, and refreshed in full on that interval; the numbers are in [`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md) §1.
+
+**REST quota and no-harvest daemons:** `[github] issues_interval_seconds` (default `60`, was `15`), `[github] milestones_interval_seconds` (default `60`) and `[github] min_remaining` (default `0`, never pause) tune REST polling. Milestones use an ETag (`304` costs no quota), changed issues and comment polls stop paging at already-known items, and `min_remaining` pauses REST until the reset when `x-ratelimit-remaining` falls below it. ETags live in memory per repo (a restart costs one charged `200` per repo, then `304` again; details in the doc). `mool dashboard --no-harvest`, `mool daemon start --no-harvest` (also `mool daemon restart --no-harvest`) or `MOOLMESH_NO_HARVEST=1` / `[daemon] no_harvest = true` serves every screen and API from stored data without watchers or harvesters; `/health` reports `"mode": "no-harvest"`. The per-endpoint account is in [`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md) §8.
 
 ---
 
@@ -535,7 +578,7 @@ The dashboard adds a read-on-load **`/portfolio`** view over `workspace.db` (the
   "git_remote:github.com/globex/widget-services" = "acme"
   ```
 
-- `[workspace] exclude_owners = ["initech"]`, `exclude_repos = ["globex/secret-plans"]` — confidential repos that are **never read**: no `git fetch`/`git log`, no GitHub API call (issues, PRs, milestones, projects, identity checks), `repo add` (path, `--board`, `--remote`, `--owner`) refuses them (`--owner` on an excluded owner refuses before listing anything), `repo sync`/`backfill-pr-stats` skip them, and they disappear from the portfolio, the MCP tools (`get_portfolio`, `get_portfolio_grouped`, `get_portfolio_production`, `get_board_issues`, `get_snapshot`) and `/api/repos`. Matching is case-insensitive; `exclude_repos` accepts `owner/repo`, `github.com/owner/repo` or a GitHub URL. A repo registered **before** it was excluded keeps its stored data — the daemon just skips it (logged once per repo). To delete that data: `mool repo remove <path | owner/repo>` (config entry and its `github.db` rows). Registering a local clone by path still reads its `origin` URL once to learn the owner, and then stops.
+- `[workspace] exclude_owners = ["initech"]`, `exclude_repos = ["globex/secret-plans"]` — confidential repos that are **never read**: no `git fetch`/`git log`, no GitHub API call (issues, PRs, milestones, projects, identity checks), `repo add` (path, `--board`, `--remote`, `--owner`) refuses them (`--owner` on an excluded owner refuses before listing anything), `repo sync`/`backfill-pr-stats` skip them, and they disappear from the portfolio, the MCP tools (`get_portfolio`, `get_portfolio_grouped`, `get_portfolio_production`, `get_board_issues`, `get_snapshot`, `get_github_projects`, `get_github_references`, `get_github_issue_events`, `get_activity`) and `/api/repos`. Matching is case-insensitive; `exclude_repos` accepts `owner/repo`, `github.com/owner/repo` or a GitHub URL. A repo registered **before** it was excluded keeps its stored data — the daemon just skips it (logged once per repo). To delete that data: `mool repo remove <path | owner/repo>` (config entry and its `github.db` rows). Registering a local clone by path still reads its `origin` URL once to learn the owner, and then stops.
 
 **Per-person breakdown, opt-in (#83)** — the portfolio outcome is contributor-agnostic by default. A team coordinator can turn on a breakdown by GitHub login, read only from what `github.db` already caches (no new GitHub call):
 
@@ -732,11 +775,15 @@ All tools are read-only.
 | `get_workspace_activity` | Per-day activity of one workspace (session / filesystem / git) |
 | `get_portfolio` | Machine-wide portfolio rollup (with `sessions_worked` / `days_worked`) |
 | `get_portfolio_grouped` | The portfolio grouped by client → project → materials, with `freshness` |
-| `get_portfolio_production` | Production strip per project: days worked, outcome (all-time and in the window), optional per-contributor breakdown, `freshness` |
+| `get_portfolio_production` | Production strip per project: days worked, outcome (all-time and in the window), optional per-contributor breakdown, `freshness`; followed GitHub repos with no local sessions appear with `sessions_measurable: false` (change 9) |
 | `get_delivery_candidates` | Likely-delivered work, as candidates with confidence |
 | **GitHub** | |
 | `get_board_issues` | A repo's issues by label, assignee and age, with opened/closed counts per local day |
 | `get_snapshot` | The versioned snapshot of `mool snapshot export` ([`docs/schema/snapshot.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/snapshot.v1.md)) |
+| `get_github_projects` | Projects v2 boards and every card's typed fields (`github_projects`, `github_project_item_fields`) plus `content_repo`, filtered by repo/project and paginated |
+| `get_github_references` | Extracted references (`github_references`) with source-repo and destination filters and pagination |
+| `get_github_issue_events` | Status history (`github_issue_events`) by repo, issue and local-day range, with pagination (`occurred_at` in UTC, `project_id` and `source`) |
+| `get_activity` | The `activity.v1` document, the same output as `mool activity export` with the same filters (`since`, `until`, `repo`, `allow_incomplete`, `reference_sources`) |
 | **Tmux** | |
 | `get_tmux_overview` | Latest tmux observer snapshot from `tmux.db` (lights, categories, phrases and summaries per host/session/window/pane, mapped agent confidence; `only_attention` keeps red/amber); never collects tmux, calls an LLM or includes screen text |
 
@@ -822,7 +869,9 @@ Commands:
   repo remove [PATH]     Unregister a repo (default: current directory; owner/repo if no clone)
   repo sync [PATH]       Re-ingest commit history (--all, --all-registered)
   repo backfill-pr-stats Fetch +/-, files and closed issues of cached PRs
+  repo backfill-issue-events Fetch timeline/GraphQL status history of cached issues and PRs
   snapshot export        Versioned JSON snapshot of a repo for a range of days
+  activity export        Versioned activity JSON: issues, PRs, board fields, links, history
   device init|show       Opt-in device identity for the effort export
   effort export          Per-device effort (listed repos, local days) as JSON
   workspace ...          Workspace axis: backfill, list, session, sessions, touches,
@@ -848,6 +897,7 @@ Dashboard / daemon options:
   --host HOST            Server host (default: localhost)
   --project NAME         Filter to project name
   --providers LIST       Comma-separated: claude,codex,qwen,opencode,cursor,pi,antigravity
+  --no-harvest           Serve screens and API from stored data only (no watchers or harvesters)
   --log-level LEVEL      dashboard only: DEBUG|INFO|WARNING|ERROR (default: INFO)
 
 Backfill options:
@@ -911,11 +961,10 @@ A database that exists but cannot be read answers the same way with `"error": "d
 When the dashboard is running, `GET /health` returns:
 
 ```json
-{"status": "healthy", "pid": 4242, "version": "1.36.1", "uptime_seconds": 3600, "events_count": 45231, "watchers": {"...": "..."}}
+{"status": "healthy", "pid": 4242, "version": "1.36.1", "uptime_seconds": 3600, "events_count": 45231, "watchers": {"...": "..."}, "mode": "harvest"}
 ```
 
-`status` is `degraded` when a running watcher is dead or stalled. `GET /api/freshness`
-returns the same `freshness` block as the MCP tools.
+`status` is `degraded` when a running watcher is dead or stalled. `mode` is `harvest` normally and `no-harvest` when the daemon serves stored data only (`--no-harvest`, `MOOLMESH_NO_HARVEST=1` or `[daemon] no_harvest = true`). `GET /api/freshness` returns the same `freshness` block as the MCP tools.
 
 ---
 
@@ -953,7 +1002,7 @@ All state is persisted in SQLite. Crash-safe, exactly-once semantics via transac
 | Database | Path | Contents |
 |----------|------|----------|
 | `events.db` | `~/.moolmesh/events.db` | AI session events, file offsets, SSE replay buffer |
-| `github.db` | `~/.moolmesh/github.db` | Repos, commits, issues, PRs (and their stats), milestones, digests |
+| `github.db` | `~/.moolmesh/github.db` | Repos, commits, issues, PRs (and their stats), board fields, references, issue status history, milestones, digests |
 | `workspace.db` | `~/.moolmesh/workspace.db` | Workspace attribution, filesystem touches, portfolio rollup, days worked |
 
 The databases are created automatically and migrate on startup (versioned

@@ -1,0 +1,564 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/activity.v1.schema.json",
+  "title": "MoolMesh activity v1",
+  "description": "Output of `mool activity export`. See activity.v1.md.",
+  "type": "object",
+  "required": [
+    "schema",
+    "schema_version",
+    "kind",
+    "timezone",
+    "period",
+    "repos"
+  ],
+  "properties": {
+    "schema": {
+      "const": "activity.v1"
+    },
+    "schema_version": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+$"
+    },
+    "kind": {
+      "const": "moolmesh.activity"
+    },
+    "timezone": {
+      "type": "string"
+    },
+    "period": {
+      "type": "object",
+      "required": [
+        "start",
+        "end",
+        "days"
+      ],
+      "properties": {
+        "start": {
+          "type": "string",
+          "format": "date"
+        },
+        "end": {
+          "type": "string",
+          "format": "date"
+        },
+        "days": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "repos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "repo",
+          "org",
+          "freshness",
+          "elements",
+          "board",
+          "references",
+          "events",
+          "notes"
+        ],
+        "properties": {
+          "repo": {
+            "type": "object",
+            "required": [
+              "id",
+              "label",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string",
+                "pattern": "^[^/]+/[^/]+$"
+              },
+              "kind": {
+                "enum": [
+                  "code",
+                  "board"
+                ]
+              }
+            }
+          },
+          "org": {
+            "type": "string"
+          },
+          "freshness": {
+            "type": "object",
+            "required": [
+              "complete"
+            ],
+            "properties": {
+              "complete": {
+                "type": "boolean"
+              },
+              "last_github_sync_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "boards": {
+                "type": "object",
+                "description": "Present only when one or more board card reads failed; the previous cards are kept and freshness.complete stays as the period coverage",
+                "required": [
+                  "complete",
+                  "failed",
+                  "failures",
+                  "items"
+                ],
+                "properties": {
+                  "complete": {
+                    "type": "boolean"
+                  },
+                  "failed": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "failures": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "project_id",
+                        "project",
+                        "failures",
+                        "last_error",
+                        "last_failed_at",
+                        "last_read_ok_at",
+                        "note"
+                      ],
+                      "properties": {
+                        "project_id": {
+                          "type": "string"
+                        },
+                        "project": {
+                          "type": "string"
+                        },
+                        "failures": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "last_error": {
+                          "type": "string"
+                        },
+                        "last_failed_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "last_read_ok_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "note": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "elements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "number",
+                "type",
+                "title",
+                "state",
+                "author",
+                "assignees",
+                "labels",
+                "milestone",
+                "created_at",
+                "updated_at",
+                "closed_at",
+                "pr"
+              ],
+              "properties": {
+                "number": {
+                  "type": "integer"
+                },
+                "type": {
+                  "enum": [
+                    "issue",
+                    "pull_request"
+                  ]
+                },
+                "title": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "assignees": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "labels": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "milestone": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "required": [
+                    "number",
+                    "title",
+                    "state",
+                    "due_on"
+                  ],
+                  "properties": {
+                    "number": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "state": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "due_on": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "created_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "updated_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "closed_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pr": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "required": [
+                    "state",
+                    "merged_at",
+                    "additions",
+                    "deletions",
+                    "files_changed",
+                    "closes"
+                  ],
+                  "properties": {
+                    "state": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "merged_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "additions": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "deletions": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "files_changed": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "closes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "board": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "item_id",
+                "project_id",
+                "project",
+                "content_type",
+                "content_number",
+                "title",
+                "status",
+                "fields"
+              ],
+              "properties": {
+                "item_id": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": "string"
+                },
+                "project": {
+                  "type": "string"
+                },
+                "content_type": {
+                  "type": "string"
+                },
+                "content_number": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "title": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "name",
+                      "type"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "enum": [
+                          "single_select",
+                          "iteration",
+                          "date",
+                          "number",
+                          "text"
+                        ]
+                      },
+                      "value": {
+                        "type": [
+                          "string",
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "date": {
+                        "type": "string"
+                      },
+                      "number": {
+                        "type": "number"
+                      },
+                      "detail": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                },
+                "content_repo": {
+                  "type": "string",
+                  "description": "owner/repo of the card's issue or PR content (empty for drafts/legacy rows)"
+                }
+              }
+            }
+          },
+          "references": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "source_number",
+                "source_field",
+                "source_id",
+                "ref_type",
+                "target_repo",
+                "target_number",
+                "target_code"
+              ],
+              "properties": {
+                "source_number": {
+                  "type": "integer"
+                },
+                "source_field": {
+                  "enum": [
+                    "title",
+                    "body",
+                    "comment",
+                    "api"
+                  ]
+                },
+                "source_id": {
+                  "type": "string"
+                },
+                "ref_type": {
+                  "enum": [
+                    "issue",
+                    "cross_repo",
+                    "url",
+                    "closing",
+                    "external",
+                    "sub_issue",
+                    "parent"
+                  ]
+                },
+                "target_repo": {
+                  "type": "string"
+                },
+                "target_number": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "target_code": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "item_number",
+                "event_id",
+                "event_type",
+                "field",
+                "old_value",
+                "new_value",
+                "actor",
+                "occurred_at"
+              ],
+              "properties": {
+                "item_number": {
+                  "type": "integer"
+                },
+                "event_id": {
+                  "type": "string"
+                },
+                "event_type": {
+                  "enum": [
+                    "closed",
+                    "reopened",
+                    "status_changed"
+                  ]
+                },
+                "field": {
+                  "type": "string"
+                },
+                "old_value": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "new_value": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "actor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "occurred_at": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": "string",
+                  "description": "Projects v2 node id for status_changed events (empty when unknown/legacy)"
+                },
+                "project": {
+                  "type": "string",
+                  "description": "Projects v2 title for status_changed events when known"
+                },
+                "source": {
+                  "enum": [
+                    "timeline",
+                    "graphql",
+                    "diff"
+                  ],
+                  "description": "Provenance of the event: REST timeline, GraphQL ProjectV2ItemStatusChangedEvent, or poll diff of option fields"
+                },
+                "event_key": {
+                  "type": "string",
+                  "pattern": "^k:[0-9a-f]{40}$",
+                  "description": "Optional stable cross-source key: k: + SHA-1 of the compact JSON array [event_type, field, old_value, new_value, actor, occurred_at, project_id]"
+                }
+              }
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}
