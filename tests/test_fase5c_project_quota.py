@@ -139,6 +139,22 @@ class TestProjectsUpdatedAtClient:
         with patch.object(client, "graphql", return_value=None):
             assert client.get_projects_updated_at(["P1"], owner="acme") is None
 
+    def test_null_updated_at_and_missing_nodes_are_absent(self):
+        client = GitHubClient("t")
+
+        def fake_graphql(query, variables=None, owner=None, **kw):
+            return {"nodes": [
+                {"id": "P1", "updatedAt": None},
+                {"id": "P2", "updatedAt": "2026-12-25T10:00:00Z"},
+                {"id": "P3"},
+                None,
+            ]}
+
+        with patch.object(client, "graphql", side_effect=fake_graphql):
+            res = client.get_projects_updated_at(
+                ["P1", "P2", "P3", "P4"], owner="acme")
+        assert res == {"P2": "2026-12-25T10:00:00Z"}
+
 
 class TestMultiRepoDedupe:
     def test_board_linked_to_several_repos_is_read_once_and_copied(self,

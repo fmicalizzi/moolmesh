@@ -316,6 +316,7 @@ Coordination data lands in v1.40 as an opt-in, read-only data source (contract `
 - **Project Pulse — overdue and epic progress (after v1.40):** show overdue cards and open issues (using the board date field) and epic → sub-issue closed/total progress from the coordination tables, read-only over `github.db`, with the shared filter bar and the single project identity / privacy model (COHERENCIA points 1 and 2). Only when the coordination data options are enabled.
 - **Code Timeline — status changes as events (after v1.40):** surface `github_issue_events` (`closed`/`reopened`/`status_changed`) on the Timeline as dated events with their provenance (`timeline`/`graphql`/`diff`), behind the same shared filter bar.
 - **Coordination views kept private (dev/coordinacion-auditoria):** the `/coordination` audit screen is not shipped in 1.40; revisit it as focused Pulse/Timeline aggregates once the owner decisions on the shared filter bar, project identity and the `hide_project_names` privacy model (P0 (1)) land.
+- **Projects list cache (after v1.40.1):** with unchanged boards skipped, the per-repo `projectsV2` list queries (10-minute cache) are now about 60% of the remaining GraphQL cost (~170 of ~280 points/hour with 28 repos); cache the lists longer or refresh them in one batched query, keeping new boards visible within a bounded delay.
 
 ### Provider pipeline (Breadth — VISION §5)
 

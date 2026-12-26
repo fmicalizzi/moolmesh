@@ -300,9 +300,10 @@ class TestLiteUpdatedAtSkip:
     """The default lite read skips unchanged boards by updatedAt too."""
 
     class _Client(_CountingClient):
-        def __init__(self, updated="2026-10-20T12:00:00Z"):
+        def __init__(self, updated="2026-10-20T12:00:00Z", response="ok"):
             super().__init__()
             self.updated = updated
+            self.response = response
             self.updated_fail = False
             self.lite_pages = 0
 
@@ -310,6 +311,10 @@ class TestLiteUpdatedAtSkip:
             self._rec("get_projects_updated_at")
             if self.updated_fail:
                 return None
+            if self.response == "missing":
+                return {}
+            if self.response == "null":
+                return {pid: None for pid in project_ids}
             return {pid: self.updated for pid in project_ids}
 
         def get_project_items_lite(self, project_id, after=None):
@@ -330,6 +335,17 @@ class TestLiteUpdatedAtSkip:
                      " WHERE project_id = ?", (old, project_id))
         conn.commit()
         conn.close()
+
+    @staticmethod
+    def _raw_project_updated_at(store, project_id):
+        conn = sqlite3.connect(str(store.db_path))
+        try:
+            row = conn.execute(
+                "SELECT project_updated_at FROM github_projects"
+                " WHERE project_id = ?", (project_id,)).fetchone()
+        finally:
+            conn.close()
+        return row[0] if row else None
 
     def test_steady_cycle_costs_one_updated_at_check_and_no_pages(self,
                                                                    store):
@@ -379,6 +395,44 @@ class TestLiteUpdatedAtSkip:
         self._cycle(h, cfg)
         assert client.lite_pages == 2
 
+    def test_null_updated_at_rereads_every_cycle_and_stores_no_baseline(
+            self, store):
+        client = self._Client(response="null")
+        h = GitHubHarvester(store, client)
+        cfg = HubConfig(repos=[_repo_cfg()])
+        self._cycle(h, cfg)
+        client.calls.clear()
+        self._cycle(h, cfg)
+        assert client.calls == ["get_projects_updated_at",
+                                "get_project_items_lite"]
+        assert client.lite_pages == 2  # as in 1.40.0: read every cycle
+        assert [i["item_id"] for i in store.list_project_items(1)] == [
+            "item-1"]
+        link = store.get_project_links("P1")[0]
+        assert link["project_updated_at"] == ""
+        assert link["last_read_ok_at"]
+        assert self._raw_project_updated_at(store, "P1") is None
+        assert _count(store, "github_project_item_fields") == 0
+        assert _count(store, "github_issue_events") == 0
+
+    def test_board_missing_from_nodes_response_rereads_every_cycle(
+            self, store):
+        client = self._Client(response="missing")
+        h = GitHubHarvester(store, client)
+        cfg = HubConfig(repos=[_repo_cfg()])
+        self._cycle(h, cfg)
+        client.calls.clear()
+        self._cycle(h, cfg)
+        assert client.calls == ["get_projects_updated_at",
+                                "get_project_items_lite"]
+        assert client.lite_pages == 2  # missing from nodes(ids:) -> read
+        assert [i["item_id"] for i in store.list_project_items(1)] == [
+            "item-1"]
+        link = store.get_project_links("P1")[0]
+        assert link["project_updated_at"] == ""
+        assert link["last_read_ok_at"]
+        assert self._raw_project_updated_at(store, "P1") is None
+
     def test_lite_steady_cycle_asks_less_than_140_default(self, store):
         # 1.40.0 default steady projects cycle: cached repo list + one lite
         # card page (~2 points). This branch: cached repo list + updatedAt
@@ -393,6 +447,158 @@ class TestLiteUpdatedAtSkip:
         assert client.lite_pages == pages  # 0 pages vs 1 in 1.40.0
         assert client.calls == ["get_projects_updated_at"]
         assert len(client.calls) <= 1  # <= 1.40.0's single lite call
+
+
+class TestLiteMultiRepo:
+    """Boards linked to several repos in the default lite read."""
+
+    class _Client(_CountingClient):
+        def __init__(self, updated="2026-10-20T12:00:00Z"):
+            super().__init__()
+            self.updated = updated
+            self.lite_calls = []
+            self.repo_projects = {
+                "widget": [{"id": "P1", "title": "Board", "number": 4}],
+                "libs": [{"id": "P1", "title": "Board", "number": 4}],
+            }
+            self.items = {
+                "P1": [{
+                    "item_id": "item-1", "content_type": "Issue",
+                    "content_number": 1, "title": "Issue 1",
+                    "status": "Todo", "assignees": [],
+                }],
+            }
+
+        def get_repo_projects_v2(self, owner, repo):
+            self._rec("get_repo_projects_v2")
+            return [dict(p) for p in self.repo_projects.get(repo, [])]
+
+        def get_projects_updated_at(self, project_ids, owner=None):
+            self._rec("get_projects_updated_at")
+            return {pid: self.updated for pid in project_ids}
+
+        def get_project_items_lite(self, project_id, after=None):
+            self._rec("get_project_items_lite")
+            self.lite_calls.append(project_id)
+            items = [dict(i) for i in self.items.get(project_id, [])]
+            return items, None, False
+
+    @staticmethod
+    def _setup(store):
+        return store.register_repo(
+            _repo_cfg("/Users/u/work/acme/libs", "acme", "libs"))
+
+    @staticmethod
+    def _cfg():
+        return HubConfig(repos=[
+            _repo_cfg(),
+            _repo_cfg("/Users/u/work/acme/libs", "acme", "libs"),
+        ])
+
+    @staticmethod
+    def _cycle(h, cfg):
+        with patch.object(h, "_get_cached_config", return_value=cfg):
+            h._running = True
+            h._poll_all_repos(h._poll_projects)
+
+    def test_linked_board_read_once_per_cycle_without_over_dedupe(
+            self, store):
+        rid2 = self._setup(store)
+        client = self._Client()
+        client.repo_projects["widget"].append(
+            {"id": "P2", "title": "Other", "number": 5})
+        client.items["P2"] = [{
+            "item_id": "item-2", "content_type": "Issue",
+            "content_number": 2, "title": "Issue 2",
+            "status": "Done", "assignees": [],
+        }]
+        h = GitHubHarvester(store, client)
+        self._cycle(h, self._cfg())
+        # P1 is linked to both repos and read once; P2 (one repo) once too.
+        assert client.lite_calls == ["P1", "P2"]
+        assert [i["item_id"] for i in store.list_project_items(1)] == [
+            "item-1", "item-2"]
+        assert [i["item_id"] for i in store.list_project_items(rid2)] == [
+            "item-1"]
+        links = store.get_project_links("P1")
+        assert [l["repo_id"] for l in links] == [1, rid2]
+        assert all(l["project_updated_at"] == "2026-10-20T12:00:00Z"
+                   for l in links)
+        assert all(l["last_read_ok_at"] for l in links)
+        assert _count(store, "github_project_item_fields") == 0
+        assert _count(store, "github_issue_events") == 0
+
+    def test_unchanged_board_reads_no_pages_in_any_repo(self, store):
+        self._setup(store)
+        client = self._Client()
+        h = GitHubHarvester(store, client)
+        cfg = self._cfg()
+        self._cycle(h, cfg)
+        assert client.lite_calls == ["P1"]
+        client.calls.clear()
+        self._cycle(h, cfg)
+        assert client.calls == ["get_projects_updated_at"]
+        assert client.lite_calls == ["P1"]
+
+    def test_skipped_board_copies_cards_into_all_linked_repos(self, store):
+        rid2 = self._setup(store)
+        client = self._Client()
+        h = GitHubHarvester(store, client)
+        cfg = self._cfg()
+        self._cycle(h, cfg)
+        conn = sqlite3.connect(str(store.db_path))
+        conn.execute("DELETE FROM github_project_items WHERE repo_id = ?",
+                     (rid2,))
+        conn.commit()
+        conn.close()
+        assert store.list_project_items(rid2) == []
+        client.calls.clear()
+        self._cycle(h, cfg)  # skipped; _ensure_project_copies restores it
+        assert client.calls == ["get_projects_updated_at"]
+        assert client.lite_calls == ["P1"]  # no card page read
+        copied = store.list_project_items(rid2)
+        assert [c["item_id"] for c in copied] == ["item-1"]
+        assert copied[0]["status"] == "Todo"
+        assert copied[0]["project_id"] == "P1"
+
+    def test_changed_updated_at_rereads_once_and_updates_all_repos(
+            self, store):
+        rid2 = self._setup(store)
+        client = self._Client()
+        h = GitHubHarvester(store, client)
+        cfg = self._cfg()
+        self._cycle(h, cfg)
+        client.updated = "2026-10-21T09:30:00Z"
+        client.items["P1"][0]["status"] = "Done"
+        client.calls.clear()
+        self._cycle(h, cfg)
+        assert client.calls == ["get_projects_updated_at",
+                                "get_project_items_lite"]
+        assert client.lite_calls == ["P1", "P1"]
+        for rid in (1, rid2):
+            cards = store.list_project_items(rid)
+            assert [c["item_id"] for c in cards] == ["item-1"]
+            assert cards[0]["status"] == "Done"
+        links = store.get_project_links("P1")
+        assert all(l["project_updated_at"] == "2026-10-21T09:30:00Z"
+                   for l in links)
+        assert _count(store, "github_project_item_fields") == 0
+        assert _count(store, "github_issue_events") == 0
+
+    def test_newly_linked_repo_reads_once_and_gets_the_cards(self, store):
+        rid2 = self._setup(store)
+        client = self._Client()
+        h = GitHubHarvester(store, client)
+        self._cycle(h, HubConfig(repos=[_repo_cfg()]))
+        assert client.lite_calls == ["P1"]
+        assert store.list_project_items(rid2) == []
+        # libs links the same board later: its new link forces one read.
+        self._cycle(h, self._cfg())
+        assert client.lite_calls == ["P1", "P1"]
+        for rid in (1, rid2):
+            assert [i["item_id"] for i in store.list_project_items(rid)] == [
+                "item-1"]
+        assert len(store.get_project_links("P1")) == 2
 
 
 class TestRepoBackfillGating:
