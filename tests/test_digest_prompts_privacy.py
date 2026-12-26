@@ -6,6 +6,7 @@ import pytest
 from hub.cache.git_store import GitStore
 from hub.config import RepoConfig
 from hub.digests.engine import DigestEngine
+from hub.digests.privacy import mask_repo_text
 from hub.integrations.local_llm_client import LocalLLMClient
 from hub.integrations.openai_compat_client import OpenAICompatClient
 from hub.llm_servers import LLMServer
@@ -217,6 +218,175 @@ def test_qwen_local_without_hide_sends_real_names(tmp_path):
     assert "feature/acme-widget" in prompt
     assert "acme/widget/src/app.py" in prompt
     assert '#1 "Fix acme/widget auth bug"' in prompt
+    store.close()
+
+
+def _underscore_seed(tmp_path):
+    commits = [{
+        "sha": "u1", "author_name": "ACME_bot",
+        "author_email": "bot@example.com",
+        "timestamp": "2026-04-16T10:00:00", "message": "acme_widget docs",
+        "branch": "feature/acme_widget",
+        "insertions": 3, "deletions": 1,
+        "files": [{"file_path": "src/widget_helper.py",
+                   "insertions": 3, "deletions": 1}],
+    }]
+    issues = [
+        _pr(5, "acme_widget docs", "ACME_bot", merged="2026-04-16T12:00:00"),
+        _issue(6, "acme_widget docs followup", "closed", "ACME_bot",
+               "2026-04-16T09:00:00", closed="2026-04-16T13:00:00"),
+        _issue(7, "Open acme_widget docs", "open", "ACME_bot",
+               "2026-04-16T11:00:00"),
+    ]
+    return _seed(tmp_path, commits=commits, issues=issues)
+
+
+def test_mask_repo_text_handles_underscore_unicode_and_camelcase_limit():
+    text = ("feature/acme_widget ACME_bot src/widget_helper.py "
+            "acme_widget docs")
+    masked = mask_repo_text(text, "acme/widget")
+    assert "acme" not in masked.lower()
+    assert "widget" not in masked.lower()
+    assert masked.count("hidden:") == 6
+
+    unicode_masked = mask_repo_text("café_widget", "café/widget")
+    assert "café" not in unicode_masked.lower()
+    assert "widget" not in unicode_masked.lower()
+    assert mask_repo_text("caféé", "café/widget") == "caféé"
+
+    assert mask_repo_text("acmeWidget", "acme/widget") == "acmeWidget"
+    assert mask_repo_text("WidgetHelper", "acme/widget") == "WidgetHelper"
+
+
+@pytest.mark.parametrize("hide,local", [(True, True), (False, False)])
+def test_underscore_identifiers_masked_in_daily_and_weekly_prompts(
+        tmp_path, hide, local):
+    store, rid = _underscore_seed(tmp_path)
+    store.store_digest(rid, "2026-04-06", "weekly", 3, {
+        "level": 3, "period": "weekly", "date": "2026-04-06",
+        "narrative": ("Semana previa: feature/acme_widget, ACME_bot, "
+                      "src/widget_helper.py, acme_widget docs"),
+        "text": ("Semana previa: feature/acme_widget, ACME_bot, "
+                 "src/widget_helper.py, acme_widget docs"),
+        "stats": {},
+    })
+    client = _CaptureClient(local=local)
+    engine = DigestEngine(store, client, hide_project_names=hide)
+    engine.get_daily_digest(rid, "2026-04-16", "acme/widget")
+    daily = _daily_prompt(client)
+    engine.get_weekly_digest(rid, "2026-04-13", "acme/widget",
+                             force_refresh=True)
+    weekly = _daily_prompt(client)
+    for prompt in (daily, weekly):
+        lowered = prompt.lower()
+        assert "acme" not in lowered
+        assert "widget" not in lowered
+        assert "hidden:" in lowered
+    store.close()
+
+
+@pytest.mark.parametrize("hide,local", [(True, True), (False, False)])
+def test_weekly_context_l3_underscore_is_masked(tmp_path, hide, local):
+    store, rid = _underscore_seed(tmp_path)
+    store.store_digest(rid, "2026-04-06", "weekly", 3, {
+        "level": 3, "period": "weekly", "date": "2026-04-06",
+        "narrative": ("Contexto previo: feature/acme_widget y ACME_bot en "
+                      "src/widget_helper.py; acme_widget docs"),
+        "text": ("Contexto previo: feature/acme_widget y ACME_bot en "
+                 "src/widget_helper.py; acme_widget docs"),
+        "stats": {},
+    })
+    client = _CaptureClient(local=local)
+    engine = DigestEngine(store, client, hide_project_names=hide)
+    engine.get_weekly_digest(rid, "2026-04-13", "acme/widget",
+                             force_refresh=True)
+    prompt = _daily_prompt(client)
+    lowered = prompt.lower()
+    assert "fuente: L3" in prompt
+    assert "acme" not in lowered
+    assert "widget" not in lowered
+    assert "hidden:" in lowered
+    store.close()
+
+
+@pytest.mark.parametrize("hide,local", [(True, True), (False, False)])
+def test_weekly_context_l2_underscore_is_masked(tmp_path, hide, local):
+    commits = [
+        {"sha": "p1", "author_name": "ACME_bot",
+         "author_email": "bot@example.com",
+         "timestamp": "2026-04-07T10:00:00", "message": "prev",
+         "files": [{"file_path": "src/widget_helper.py",
+                    "insertions": 1, "deletions": 0}]},
+        {"sha": "c1", "author_name": "Bob",
+         "author_email": "bob@example.com",
+         "timestamp": "2026-04-16T10:00:00", "message": "current",
+         "files": []},
+    ]
+    issues = [
+        _pr(7, "acme_widget docs", "ACME_bot",
+            merged="2026-04-07T12:00:00", created="2026-04-06T09:00:00"),
+        _issue(8, "Current issue", "closed", "Bob",
+               "2026-04-16T09:00:00", closed="2026-04-16T12:00:00"),
+    ]
+    store, rid = _seed(tmp_path, commits=commits, issues=issues)
+    client = _CaptureClient(local=local)
+    engine = DigestEngine(store, client, hide_project_names=hide)
+    engine.get_weekly_digest(rid, "2026-04-13", "acme/widget",
+                             force_refresh=True)
+    prompt = _daily_prompt(client)
+    lowered = prompt.lower()
+    assert "fuente: L2" in prompt
+    assert "acme" not in lowered
+    assert "widget" not in lowered
+    assert "hidden:" in lowered
+    store.close()
+
+
+@pytest.mark.parametrize("hide,local", [(True, True), (False, False)])
+def test_repo_name_with_underscore_masked_inside_longer_identifier(
+        tmp_path, hide, local):
+    commits = [{
+        "sha": "u1", "author_name": "ACME_bot",
+        "author_email": "bot@example.com",
+        "timestamp": "2026-04-16T10:00:00", "message": "rollout",
+        "branch": "feature/my_widget_services",
+        "insertions": 2, "deletions": 0,
+        "files": [{"file_path": "src/my_widget_helper.py",
+                   "insertions": 2, "deletions": 0}],
+    }]
+    issues = [
+        _pr(9, "my_widget_services rollout", "ACME_bot",
+            merged="2026-04-16T12:00:00"),
+        _issue(10, "prefix_my_widget docs", "closed", "ACME_bot",
+               "2026-04-16T09:00:00", closed="2026-04-16T13:00:00"),
+    ]
+    store, rid = _seed(
+        tmp_path, owner="acme", repo="my_widget",
+        commits=commits, issues=issues)
+    client = _CaptureClient(local=local)
+    engine = DigestEngine(store, client, hide_project_names=hide)
+    engine.get_daily_digest(rid, "2026-04-16", "acme/my_widget")
+    prompt = _daily_prompt(client)
+    lowered = prompt.lower()
+    assert "my_widget" not in lowered
+    assert "acme" not in lowered
+    assert "widget" not in lowered
+    assert "hidden:" in lowered
+    store.close()
+
+
+def test_qwen_local_without_hide_keeps_underscore_real_names(tmp_path):
+    store, rid = _underscore_seed(tmp_path)
+    with stub_llm([_ok("narrativa")]) as stub:
+        client = LocalLLMClient([
+            LLMServer(name="primary", url=stub.url, model="model-a")])
+        engine = DigestEngine(store, client, hide_project_names=False)
+        engine.get_daily_digest(rid, "2026-04-16", "acme/widget")
+        prompt = stub.hits[0]["body"]["messages"][1]["content"]
+    assert "feature/acme_widget" in prompt
+    assert "ACME_bot" in prompt
+    assert "src/widget_helper.py" in prompt
+    assert "acme_widget docs" in prompt
     store.close()
 
 

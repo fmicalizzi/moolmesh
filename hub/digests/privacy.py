@@ -30,8 +30,8 @@ def mask_repo_text(text: str, repo_name: str) -> str:
             tokens.append(repo)
     for token in sorted({t for t in tokens if t}, key=len, reverse=True):
         replacement = masked_label(token, True)
-        pattern = (r"(?<![A-Za-z0-9_])" + re.escape(token)
-                   + r"(?![A-Za-z0-9_])")
+        pattern = (r"(?<![^\W_])" + re.escape(token)
+                   + r"(?![^\W_])")
         text = re.sub(pattern, lambda _m, r=replacement: r, text,
                       flags=re.IGNORECASE)
     return text

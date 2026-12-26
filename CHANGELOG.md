@@ -14,6 +14,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ### Fixed
 - **`force_refresh` no longer downgrades a cached L3 when the LLM fails** — `DigestEngine` reads the existing L3 row before calling the LLM and never deletes it in advance: a successful regeneration replaces it, a failed regeneration preserves and returns the previous L3 (and does not update L2 when an L3 existed), and L2 is updated only when there was no previous L3. `LocalLLMError` from the local client is treated as an LLM failure with the same L2 fallback.
+- **Digest prompt masking missed identifiers joined by `_`** — `mask_repo_text` now treats `_` as a separator and uses Unicode letter/digit token boundaries, so branches, paths, titles, authors and the previous-week context such as `feature/acme_widget`, `ACME_bot`, `src/widget_helper.py`, `acme_widget docs` and a repo like `my_widget` inside `my_widget_services` are masked with `hide_project_names` and for external providers; camelCase concatenations without a separator (`acmeWidget`, `WidgetHelper`) remain a documented limitation.
 
 ---
 
