@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ## [Unreleased]
 
+---
+
+## [1.40.0] — 2026-12-26
+
 GitHub coordination data for the sentinel work: complete Projects v2 boards,
 references extracted before the body is truncated, and status history from the
 timeline — MoolMesh can now serve as a local, read-only **coordination data

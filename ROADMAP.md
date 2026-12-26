@@ -1,6 +1,6 @@
 # MoolMesh Roadmap
 
-Last updated: December 2026 — v1.39.1
+Last updated: December 2026 — v1.40.0
 
 ---
 
@@ -271,6 +271,7 @@ The rest of the audit decisions ([#36](https://github.com/fmicalizzi/moolmesh/is
 - **v1.38.0**: `/tmux` UX — an attention board as an alternative view (Te necesita / Para revisar / Trabajando / Quietos), columns (auto/1–5) and density (comfortable/compact/minimal) saved per browser, keyboard shortcuts with a help dialog, local search and `#pane=` deep links, time in state for red/amber/working panes (`state_since_s`), `provider` and `unchanged_since_s` in `/api/tmux`, a shorter live panel (collapsible filters, phrases chip, grouped transitions), and the live panel no longer covers the header and the attention filter.
 - **v1.39.0**: `/api/tmux` for agents — `?light=`, `?attention=1` and `?host=` filters (AND, empty levels pruned, global `counts`, a `filter` echo) with `400` JSON errors for invalid queries, a JSON Schema at `/api/tmux/schema` linked as `schema_url` (enums from the code, window vs pane colour fields), one filtering function shared with the MCP tool, and query strings no longer answer 404 in the daemon. `version` stays `1`.
 - **v1.39.1**: REST quota fix. The milestones poll sends `If-None-Match` (an unchanged repo answers `304` and spends nothing; before, 53 repos cost ~3,180 charged requests an hour, most of the 5,000 limit), the issues poll stops paging at items already seen, and `[github]` gains `issues_interval_seconds`, `milestones_interval_seconds` and an optional `min_remaining` pause.
+- **v1.40.0**: MoolMesh as a coordination data source. `github.db` keeps complete Projects v2 boards, references and status history, exported through `mool activity export` (`activity.v1` 1.1) and read-only MCP tools; per-owner tokens, container mode and remote commits. Everything that spends extra quota or disk is off by default (`[github] board_fields`, `references`, `status_history`), so a default install asks GitHub for the same or fewer requests than 1.39.1. Also: Projects quota work, a `min_remaining` pause, `--no-harvest`, case-insensitive rate-limit and ETag headers, and the P0 fixes (Pulse counts issues only, real UTC "last N hours", Timeline "Today", `status`/`doctor` use the daemon's real port). Migrations 9–14 are additive.
 
 ---
 

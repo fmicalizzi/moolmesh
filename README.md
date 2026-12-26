@@ -298,6 +298,12 @@ code. Every agent session keeps its own `hub.mcp_server` alive until it closes, 
 it keeps serving the old version after the upgrade and `mool daemon restart`;
 `mool doctor` lists the ones running old code.
 
+**Upgrading to 1.40:** the first start applies `github.db` migrations 9–14
+(additive and instant; 1.39.1 still reads the migrated database). The new
+coordination data is off by default, so nothing new is fetched until you set
+`[github] board_fields`, `references` or `status_history` to `true`
+([`docs/COORDINATION.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/COORDINATION.md)).
+
 **If you come from 1.38.0:** run `mool daemon restart` (and `mool tmux serve` if
 you use it). `/api/tmux` now accepts filters and answers `400` to unknown query
 parameters; a client that added its own parameters (for example a cache-buster)
@@ -1082,6 +1088,7 @@ MoolMesh started with coding-agent sessions, but the vision is to **observe the 
 | **Shipped** | v1.37 | **Tmux observer:** read-only local/SSH tmux panes with two-axis statuses (activity + attention), rule A amber (review expires after 1 h) and optional `@mool-role`, question detection, a TOML per-agent pattern registry (`~/.moolmesh/tmux-patterns.toml`), category-shaped cards, per-category Spanish phrases and window summaries from configurable OpenAI-compatible LLM servers (local or opt-in cloud with `key_env`, `timeout`, `max_concurrent`, `local`), exact/probable agent mapping, typing and 📨 indication events, a 24 h live panel with server-side filters, custom tab order (`POST /api/tmux/order`), redacted tails and `mool tmux demo`; [`docs/TMUX.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.md) / [`docs/TMUX.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/TMUX.es.md) |
 | **Shipped** | v1.38 | **`/tmux` UX:** an attention board as an alternative view, columns (auto/1–5) and density (comfortable/compact/minimal) saved per browser, keyboard shortcuts, local search and `#pane=` deep links, time in state for red/amber/working panes, a shorter live panel with a phrases chip and grouped transitions, and the live panel no longer covers the header |
 | **Shipped** | v1.39 | **`/api/tmux` for agents:** `?light=`, `?attention=1` and `?host=` filters with clear `400` errors, a JSON Schema at `/api/tmux/schema` (`schema_url`), filtering shared with the MCP tool, and query strings no longer answer 404 in the daemon |
+| **Shipped** | v1.40 | **MoolMesh as a coordination data source:** complete Projects v2 boards, references and status history in `github.db`, `mool activity export` (`activity.v1` 1.1) and read-only MCP tools, per-owner tokens, container mode; extra quota and disk are opt-in under `[github]` (off by default, same or fewer requests than 1.39.1); P0 fixes |
 | **Next** | — | **mool-ops engine**, a companion package in its own repo (`fmicalizzi/mool-ops`, private until its first release) that reads MoolMesh only through `mool snapshot export` and `mool effort export` (#84); built and validated on real repos, its first release is the owner's call ([Relation to mool-ops](#relation-to-mool-ops)). The container split (#30) was closed as won't-do for now. Org-scale team visibility stays deferred to `v2.x`; core offers only the opt-in `[team]` breakdown. |
 | **Future** | v2.x | Workspace Phase D (cross-machine, opt-in); autonomous agents; org-scale observability |
 
