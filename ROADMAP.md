@@ -1,6 +1,6 @@
 # MoolMesh Roadmap
 
-Last updated: December 2026 — v1.40.0
+Last updated: December 2026 — v1.40.1
 
 ---
 
@@ -272,6 +272,7 @@ The rest of the audit decisions ([#36](https://github.com/fmicalizzi/moolmesh/is
 - **v1.39.0**: `/api/tmux` for agents — `?light=`, `?attention=1` and `?host=` filters (AND, empty levels pruned, global `counts`, a `filter` echo) with `400` JSON errors for invalid queries, a JSON Schema at `/api/tmux/schema` linked as `schema_url` (enums from the code, window vs pane colour fields), one filtering function shared with the MCP tool, and query strings no longer answer 404 in the daemon. `version` stays `1`.
 - **v1.39.1**: REST quota fix. The milestones poll sends `If-None-Match` (an unchanged repo answers `304` and spends nothing; before, 53 repos cost ~3,180 charged requests an hour, most of the 5,000 limit), the issues poll stops paging at items already seen, and `[github]` gains `issues_interval_seconds`, `milestones_interval_seconds` and an optional `min_remaining` pause.
 - **v1.40.0**: MoolMesh as a coordination data source. `github.db` keeps complete Projects v2 boards, references and status history, exported through `mool activity export` (`activity.v1` 1.1) and read-only MCP tools; per-owner tokens, container mode and remote commits. Everything that spends extra quota or disk is off by default (`[github] board_fields`, `references`, `status_history`), so a default install asks GitHub for the same or fewer requests than 1.39.1. Also: Projects quota work, a `min_remaining` pause, `--no-harvest`, case-insensitive rate-limit and ETag headers, and the P0 fixes (Pulse counts issues only, real UTC "last N hours", Timeline "Today", `status`/`doctor` use the daemon's real port). Migrations 9–14 are additive.
+- **v1.40.1**: GraphQL quota fix for the default Projects read. Unchanged boards are skipped with the batched `updatedAt` check (and read in full every `project_full_refresh_minutes`, 30 by default) also with `board_fields = false`: an unchanged board costs ~1 point per cycle and no card pages. Measured on a 28-repo, 3-board install: ~1,150 → ~280 points/hour, same 60 s freshness.
 
 ---
 

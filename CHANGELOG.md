@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ## [Unreleased]
 
+---
+
+## [1.40.1] — 2026-12-26
+
 ### Fixed
 - **Projects lite read spends ~1 point per cycle on unchanged boards** — the batched `ProjectV2.updatedAt` skip (`GitHubClient.get_projects_updated_at`) and the periodic safety full read (`[github] project_full_refresh_minutes`, 30 minutes by default) now apply to the default lite read (`board_fields = false`) too, not only with `board_fields = true`. With the default config an unchanged board is skipped: only the ~1-point batched `updatedAt` check runs (plus the repo lists when their cache expires) and 0 card pages are read. A newly linked repo, read failures, a missing `project_updated_at` baseline, an expired refresh or a changed `updatedAt` read the board, and a failed `updatedAt` check falls back to reading it as before. `project_updated_at` and `last_read_ok_at` are stored by the lite read too (migration 14, already present); the lite mode adds nothing else (no owner-level boards, typed fields, pruning or diffs).
 
