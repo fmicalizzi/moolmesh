@@ -852,9 +852,24 @@ max_concurrent = 3
 local          = true
 ```
 
-Each server accepts `name`, `url`, `model`, `key_file`, `key_var`, `key_env`, and optional `timeout` (seconds, default 120), `max_concurrent` (default 3) and `local` (boolean). The key is read at request time from `key_env` or `key_file`/`key_var`; never write the key itself in `config.toml`. `qwen_local` only accepts local servers (`localhost`, private networks or a tailnet; `local = true` marks an entry as local), and a non-local server is rejected with a clear error. Failover to the next server happens only on a network error/000, HTTP 502, HTTP 503 or a server timeout; any other response (400/401/500, invalid JSON) fails the operation without trying another server. If every server fails, the request fails without falling back to another provider, and the digest falls back to L2. At most `max_concurrent` requests are in flight per server (3 by default). The local client sends `stream = false`, a low temperature and `chat_template_kwargs = {"enable_thinking": false}`.
+Each server accepts `name`, `url`, `model`, `key_file`, `key_var`, `key_env`, and optional `timeout` (seconds, default 120), `max_concurrent` (default 3) and `local` (boolean). The key is read at request time from `key_env` or `key_file`/`key_var`; never write the key itself in `config.toml`. `qwen_local` only accepts local server URLs (`localhost`, private networks or a tailnet); a non-local URL is rejected with a clear error even if `local = true`. Failover to the next server happens only on a network error/000, HTTP 502, HTTP 503 or a server timeout; any other response (400/401/500, invalid JSON) fails the operation without trying another server. If every server fails, the request fails without falling back to another provider, and the digest falls back to L2. At most `max_concurrent` requests are in flight per server (3 by default). The local client sends `stream = false`, a low temperature and `chat_template_kwargs = {"enable_thinking": false}`.
+
+**Prompt content and privacy.** L3 prompts are in Spanish, explicitly prohibit inventing (every claim must come from the prompt data), and name the real PRs and issues with number and title. The weekly prompt receives a short context from the previous week (its cached L3 if it exists, otherwise its L2 figures) and asks what continued and what changed without inventing; unsupported asks such as review speed or week-over-week trends without data are not included. With `[workspace] hide_project_names = true`, every prompt (any provider) masks the repo with `masked_label` and masks owner/repo occurrences inside branches, paths and titles. With it off, real names go only to `qwen_local` (validated as a local server); any other provider (`ollama` or an external OpenAI-compatible endpoint) gets the same masked prompt as with `hide_project_names` on. A failed L3 keeps an existing L3 when `force=1` is used and falls back to L2 otherwise.
 
 Supported providers: OpenRouter, OpenAI, Together, Groq, Ollama and `qwen_local`. If the LLM is unavailable, digests fall back to L2 automatically.
+
+### Digest backfill
+
+Generate missing L3 narratives for past local days (ending yesterday) with the local `qwen_local` provider:
+
+```bash
+mool digest backfill --since 60d              # daily, yesterday backwards
+mool digest backfill --since 8w --period weekly
+mool digest backfill --since 60d --repo ownerhandle/acme --dry-run
+mool digest backfill --since 2026-01-01 --max-concurrent 1
+```
+
+`--since` accepts `Nd`, `Nw` or `YYYY-MM-DD` and always ends yesterday (local day); weekly backfill covers only complete Monday-Sunday weeks. Days or weeks without activity are skipped (`skip (sin actividad)`), and anything with an existing L3 is skipped (`skip (L3 existente)`); existing L2 rows are attempted directly without being served from the L2 cache. Each L3 is written as soon as it is obtained, so the command is idempotent and resumable after an interruption. `--dry-run` lists what it would do and estimates time without calling the LLM or writing. `--max-concurrent` caps requests per server for this run (default 1). The command requires `[llm] provider = "qwen_local"` and fails with a clear error otherwise; it never switches provider mid-run. The daemon's own client allows up to 3 requests per server: if the daemon is running, the combined total must stay at or below 3 per server (lower the limits or run the backfill with the daemon stopped).
 
 ---
 
@@ -893,6 +908,7 @@ Commands:
   install                Install mool command globally (~/.local/bin)
   discover [--json]      List all discovered AI agent projects
   backfill               Import session history outside the live window
+  digest backfill        Generate missing L3 digests for past days or complete weeks
   sessions               List sessions with metadata (--hours, --provider, --branch, --json)
   export SESSION_ID      Export a session transcript (--format markdown|json, --output FILE)
   link SOURCE TARGET     Link two related sessions (--type continues|references|reviews)
@@ -941,6 +957,15 @@ Backfill options:
   --dry-run              Count what would be processed; write nothing
   --limit N              At most N files with new data per run (re-run continues)
   --reparse codex|opencode  Re-ingest with the current parser (simulates; --yes applies, after a backup)
+
+Digest backfill options:
+  --since ND|NW|YYYY-MM-DD  Range ending yesterday (local day); weekly: complete weeks only
+  --repo OWNER/REPO         Only that repo (owner/repo, name or path)
+  --period daily|weekly     Digest period (default: daily)
+  --dry-run                 List what would be generated and estimate time; no LLM calls or writes
+  --max-concurrent N        Max concurrent requests per server for this run (default: 1);
+                            with the daemon running, the combined total must stay <= 3 per
+                            server (lower the limits or run with the daemon stopped)
 
 Report options:
   --complete             Full-content mode: no truncation

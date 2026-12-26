@@ -1122,6 +1122,48 @@ def _parse_since(value: str | None) -> float | None:
         sys.exit(2)
 
 
+def cmd_digest_backfill(args: argparse.Namespace) -> int:
+    """Backfill missing L3 digests using the configured local Qwen provider."""
+    from hub.cache.git_store import GitStore
+    from hub.config import load_config
+    from hub.digests.backfill import BackfillError, run_backfill
+    from hub.integrations import LocalLLMClient, build_llm_client
+
+    config = load_config()
+    if getattr(config, "llm_provider", "") != "qwen_local":
+        print(red("Error: mool digest backfill requiere [llm] provider = "
+                  "\"qwen_local\" (servidores locales de la tailnet o de "
+                  "la máquina)."), file=sys.stderr)
+        return 2
+    try:
+        client = build_llm_client(config)
+    except ValueError as exc:
+        print(red(f"Error: {exc}"), file=sys.stderr)
+        return 2
+    if not isinstance(client, LocalLLMClient):
+        print(red("Error: no se pudo construir el proveedor local qwen_local."),
+              file=sys.stderr)
+        return 2
+    max_concurrent = getattr(args, "max_concurrent", 1)
+    store = GitStore()
+    try:
+        report = run_backfill(
+            store, client,
+            since=getattr(args, "since", ""),
+            period=getattr(args, "period", "daily"),
+            repo_filter=getattr(args, "repo", None),
+            dry_run=bool(getattr(args, "dry_run", False)),
+            hide_project_names=bool(getattr(config, "hide_project_names", False)),
+            max_concurrent=max_concurrent,
+        )
+    except BackfillError as exc:
+        print(red(f"Error: {exc}"), file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+    return 1 if report.get("failed") else 0
+
+
 def _print_backfill_report(report, verbose: bool) -> None:
     from hub.config import load_config, masked_label
     hide = load_config().hide_project_names
@@ -2221,6 +2263,26 @@ def main() -> None:
                     help="Confirm --reparse (without it, --reparse only simulates)")
     bf.add_argument("--full", action="store_true", help=argparse.SUPPRESS)  # legacy no-op
 
+    # digest (L3 narratives)
+    digest_parser = subparsers.add_parser(
+        "digest", help="Daily and weekly repo digest tools")
+    digest_sub = digest_parser.add_subparsers(dest="digest_command")
+    dg_bf = digest_sub.add_parser(
+        "backfill",
+        help="Generate missing L3 digests for past days or complete weeks")
+    dg_bf.add_argument("--since", required=True, metavar="ND|NW|YYYY-MM-DD",
+                       help="Range ending yesterday (local day): 60d, Nw or a date")
+    dg_bf.add_argument("--repo", metavar="OWNER/REPO",
+                       help="Only this repo (owner/repo, name or path)")
+    dg_bf.add_argument("--period", choices=["daily", "weekly"], default="daily",
+                       help="Digest period (default: daily)")
+    dg_bf.add_argument("--dry-run", action="store_true",
+                       help="List what would be generated and estimate time; "
+                            "no LLM calls, no writes")
+    dg_bf.add_argument("--max-concurrent", type=int, default=1, metavar="N",
+                       help="Max concurrent requests per server in this "
+                            "backfill (default: 1)")
+
     # repo (con sub-subcommands)
     repo_parser = subparsers.add_parser("repo", help="Manage monitored git repositories")
     repo_sub = repo_parser.add_subparsers(dest="repo_command")
@@ -2637,6 +2699,10 @@ def main() -> None:
             cmd_export(args)
         case "backfill":
             cmd_backfill(args)
+        case "digest":
+            if getattr(args, "digest_command", None) == "backfill":
+                sys.exit(cmd_digest_backfill(args))
+            digest_parser.print_help()
         case "repo":
             cmd_repo(args)
         case "query":

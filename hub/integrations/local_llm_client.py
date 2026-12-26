@@ -8,12 +8,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from hub import USER_AGENT
-from hub.llm_servers import (LLMServer, resolve_key, server_from_dict,
-                             server_is_local)
+from hub.llm_servers import (LLMServer, _host_is_local, _url_host,
+                             resolve_key, server_from_dict, server_is_local)
 from hub.log import get as get_logger
 
 _log = get_logger("LocalLLMClient")
@@ -56,6 +56,7 @@ def _default_transport(url: str, headers: dict[str, str], body: bytes,
 class LocalLLMClient:
     """OpenAI-compatible local client: ordered failover, bounded concurrency."""
 
+    is_local = True
     FAILOVER_STATUSES = frozenset((0, 502, 503))
 
     def __init__(self, servers: list[LLMServer | dict[str, Any]],
@@ -73,7 +74,8 @@ class LocalLLMClient:
                 server = server_from_dict(entry)
             except (TypeError, ValueError) as exc:
                 raise ValueError("servidor LLM local inválido") from exc
-            if not server_is_local(server):
+            if (not server_is_local(server)
+                    or not _host_is_local(_url_host(server.url))):
                 raise ValueError(
                     f"el servidor LLM '{server.name or server.url}' no es "
                     f"local: {server.url}; qwen_local solo admite servidores "
@@ -89,6 +91,7 @@ class LocalLLMClient:
         self._timeout = float(timeout)
         self._temperature = float(temperature)
         self._lock = threading.RLock()
+        self._local = threading.local()
         self.last_server = ""
         self.last_error = ""
         self.last_attempts: list[dict[str, Any]] = []
@@ -108,6 +111,9 @@ class LocalLLMClient:
             self.last_server = server
             self.last_error = last_error
             self.last_attempts = attempts
+        self._local.last_server = server
+        self._local.last_error = last_error
+        self._local.last_attempts = attempts
 
     def _record_failure(self, last_error: str,
                         attempts: list[dict[str, Any]]) -> None:
@@ -115,6 +121,31 @@ class LocalLLMClient:
             self.last_server = ""
             self.last_error = last_error
             self.last_attempts = attempts
+        self._local.last_server = ""
+        self._local.last_error = last_error
+        self._local.last_attempts = attempts
+
+    @property
+    def last_call_server(self) -> str:
+        return getattr(self._local, "last_server", self.last_server)
+
+    @property
+    def last_call_error(self) -> str:
+        return getattr(self._local, "last_error", self.last_error)
+
+    def with_max_concurrent(self, limit: int) -> "LocalLLMClient":
+        cap = max(1, int(limit))
+        servers = [
+            replace(
+                server,
+                max_concurrent=(min(server.max_concurrent, cap)
+                                if server.max_concurrent else cap),
+            )
+            for server in self.servers
+        ]
+        return LocalLLMClient(
+            servers, transport=self._transport, timeout=self._timeout,
+            max_concurrent=cap, temperature=self._temperature)
 
     def chat(self, messages: list[dict], max_tokens: int = 500) -> str:
         text, _ = self.chat_with_server(messages, max_tokens=max_tokens)

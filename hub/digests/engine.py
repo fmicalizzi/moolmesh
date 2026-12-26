@@ -7,6 +7,7 @@ from hub.cache.git_store import GitStore
 from hub.digests.stats import compute_daily_stats, compute_weekly_stats
 from hub.digests.template import render_daily, render_weekly, render_technical_summary
 from hub.digests.llm import generate_daily_narrative, generate_weekly_narrative
+from hub.digests.privacy import mask_repo_text, should_mask_prompt
 from hub.integrations.local_llm_client import LocalLLMError
 from hub.localtime import local_day, shift_day, system_naive_range, user_timezone
 
@@ -24,12 +25,14 @@ class DigestEngine:
     El digest siempre retorna al menos L2. L3 es un upgrade.
     """
 
-    def __init__(self, git_store: GitStore, ollama_client=None, team=None):
+    def __init__(self, git_store: GitStore, ollama_client=None, team=None,
+                 hide_project_names: bool = False):
         self._store = git_store
         self._ollama = ollama_client
         # [team] (#83): None = read config.toml on each digest, so turning
         # the option on or off needs no restart.
         self._team = team
+        self._hide_project_names = bool(hide_project_names)
 
     def _team_config(self):
         if self._team is not None:
@@ -89,9 +92,12 @@ class DigestEngine:
         ollama_status = "not_configured"
         if self._ollama and (allow_llm or force_refresh):
             ollama_status = "attempted"
+            mask_repo = should_mask_prompt(
+                self._hide_project_names, self._ollama)
             try:
                 result = generate_daily_narrative(
-                    stats, repo_name, date, self._ollama, context=context)
+                    stats, repo_name, date, self._ollama, context=context,
+                    mask_repo=mask_repo)
             except LocalLLMError:
                 result = None
             if result:
@@ -152,11 +158,17 @@ class DigestEngine:
         # Solo llamar Ollama si está permitido Y disponible
         narrative = ""
         ollama_status = "not_configured"
+        weekly_context = {}
         if self._ollama and (allow_llm or force_refresh):
             ollama_status = "attempted"
+            mask_repo = should_mask_prompt(
+                self._hide_project_names, self._ollama)
+            weekly_context = self._build_weekly_context(
+                repo_id, week_start, repo_name, mask_repo)
             try:
                 result = generate_weekly_narrative(
-                    stats, repo_name, week_start, self._ollama)
+                    stats, repo_name, week_start, self._ollama,
+                    context=weekly_context, mask_repo=mask_repo)
             except LocalLLMError:
                 result = None
             if result:
@@ -185,6 +197,32 @@ class DigestEngine:
         return self._store_generated(
             repo_id, week_start, "weekly", level, digest, force_refresh,
             prev_l3)
+
+    def _build_weekly_context(self, repo_id: int, week_start: str,
+                              repo_name: str, mask_repo: bool) -> dict:
+        prev_week = shift_day(week_start, -7)
+        cached = self._store.get_digest(repo_id, prev_week, "weekly", 3)
+        if cached:
+            text = (cached.get("narrative") or cached.get("text") or "").strip()
+            if text:
+                summary = text[:1200] + ("…" if len(text) > 1200 else "")
+                if mask_repo:
+                    summary = mask_repo_text(summary, repo_name)
+                return {
+                    "previous_week_start": prev_week,
+                    "source": "L3",
+                    "previous_week_summary": summary,
+                }
+        stats = compute_weekly_stats(self._store, repo_id, prev_week,
+                                     team=self._team_config())
+        summary = _weekly_figures_summary(stats)
+        if mask_repo:
+            summary = mask_repo_text(summary, repo_name)
+        return {
+            "previous_week_start": prev_week,
+            "source": "L2",
+            "previous_week_summary": summary,
+        }
 
     def _build_continuity_context(self, repo_id: int, date: str, repo_name: str) -> dict:
         """Construye contexto del día anterior + issues stale para continuidad."""
@@ -274,3 +312,36 @@ class DigestEngine:
                      level: int, digest: dict) -> None:
         """Guarda en cache."""
         self._store.store_digest(repo_id, date, period, level, digest)
+
+def _weekly_figures_summary(stats: dict) -> str:
+    parts = [
+        f"Commits: {stats.get('commits', 0)}",
+        f"Líneas: +{stats.get('loc_added', 0)}/-{stats.get('loc_removed', 0)}",
+        f"Autores activos: {len(stats.get('authors', []))}",
+        f"PRs mergeados: {len(stats.get('prs_merged', []))}",
+        f"PRs nuevos: {len(stats.get('prs_opened', []))}",
+        f"Issues cerrados: {len(stats.get('issues_closed', []))}",
+        f"Issues nuevos: {len(stats.get('issues_opened', []))}",
+    ]
+    authors = stats.get("authors", [])
+    if authors:
+        top = ", ".join(
+            f"{a.get('author_name', '')} ({a.get('commits', 0)})"
+            for a in authors[:3])
+        parts.append(f"Top autores: {top}")
+    merged = stats.get("prs_merged", [])
+    if merged:
+        parts.append("PRs mergeados destacados: " + ", ".join(
+            f'#{pr.get("number", "?")} "{pr.get("title", "")}"'
+            for pr in merged[:5]))
+    closed = stats.get("issues_closed", [])
+    if closed:
+        parts.append("Issues cerrados destacados: " + ", ".join(
+            f'#{i.get("number", "?")} "{i.get("title", "")}"'
+            for i in closed[:5]))
+    hot = stats.get("hot_files", [])
+    if hot:
+        parts.append("Archivos calientes: " + ", ".join(
+            f"{f.get('file_path', '')} ({f.get('changes', 0)}x)"
+            for f in hot[:3]))
+    return "; ".join(parts)

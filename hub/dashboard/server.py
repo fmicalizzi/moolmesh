@@ -320,7 +320,10 @@ class DashboardServer:
             self.ollama_client = llm_client
 
             from hub.digests.engine import DigestEngine
-            self.digest_engine = DigestEngine(self.git_store, llm_client)
+            self.digest_engine = DigestEngine(
+                self.git_store, llm_client,
+                hide_project_names=bool(
+                    getattr(config, "hide_project_names", False)))
 
         # WorkspaceWatcher — filesystem path-touches (issue #21, strictly opt-in).
         # Writes to workspace.db only; never imports EventStore / the SSE hot path.

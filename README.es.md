@@ -867,9 +867,24 @@ max_concurrent = 3
 local          = true
 ```
 
-Cada servidor acepta `name`, `url`, `model`, `key_file`, `key_var`, `key_env`, y opcionales `timeout` (segundos, 120 por defecto), `max_concurrent` (3 por defecto) y `local` (booleano). La clave se lee al momento del pedido desde `key_env` o `key_file`/`key_var`; nunca escribas la clave en `config.toml`. `qwen_local` solo acepta servidores locales (`localhost`, redes privadas o una tailnet; `local = true` marca una entrada como local), y un servidor no local se rechaza con un error claro. El failover al siguiente servidor ocurre solo ante error de red/000, HTTP 502, HTTP 503 o timeout del servidor; cualquier otra respuesta (400/401/500, JSON inválido) falla la operación sin probar otro servidor. Si fallan todos los servidores, el pedido falla sin caer a otro proveedor y el resumen usa L2. Como máximo hay `max_concurrent` pedidos en vuelo por servidor (3 por defecto). El cliente local manda `stream = false`, temperatura baja y `chat_template_kwargs = {"enable_thinking": false}`.
+Cada servidor acepta `name`, `url`, `model`, `key_file`, `key_var`, `key_env`, y opcionales `timeout` (segundos, 120 por defecto), `max_concurrent` (3 por defecto) y `local` (booleano). La clave se lee al momento del pedido desde `key_env` o `key_file`/`key_var`; nunca escribas la clave en `config.toml`. `qwen_local` solo acepta URLs de servidores locales (`localhost`, redes privadas o una tailnet); una URL no local se rechaza con un error claro aunque tenga `local = true`. El failover al siguiente servidor ocurre solo ante error de red/000, HTTP 502, HTTP 503 o timeout del servidor; cualquier otra respuesta (400/401/500, JSON inválido) falla la operación sin probar otro servidor. Si fallan todos los servidores, el pedido falla sin caer a otro proveedor y el resumen usa L2. Como máximo hay `max_concurrent` pedidos en vuelo por servidor (3 por defecto). El cliente local manda `stream = false`, temperatura baja y `chat_template_kwargs = {"enable_thinking": false}`.
+
+**Contenido y privacidad del prompt.** Los prompts L3 están en español, prohíben inventar en forma explícita (cada afirmación debe salir de los datos del prompt) y nombran los PRs e issues reales con número y título. El prompt semanal recibe un contexto corto de la semana anterior (su L3 cacheado si existe; si no, sus cifras L2) y pide qué siguió y qué cambió sin inventar; no se piden datos ausentes como velocidad de review ni tendencias contra semanas anteriores sin datos. Con `[workspace] hide_project_names = true`, todos los prompts (con cualquier proveedor) enmascaran el repo con `masked_label` y enmascaran las apariciones de owner/repo en branches, paths y títulos. Con el flag apagado, los nombres reales van solo a `qwen_local` (validado como servidor local); cualquier otro proveedor (`ollama` o un endpoint OpenAI-compatible externo) recibe el mismo prompt enmascarado que con `hide_project_names` activo. Si un L3 falla, con `force=1` se conserva el L3 previo y si no se cae a L2.
 
 Proveedores soportados: OpenRouter, OpenAI, Together, Groq, Ollama y `qwen_local`. Si el LLM no está disponible, los resúmenes caen automáticamente a L2.
+
+### Backfill de digests
+
+Genera narrativas L3 faltantes para días locales pasados (hasta ayer) con el proveedor local `qwen_local`:
+
+```bash
+mool digest backfill --since 60d              # diario, desde ayer hacia atrás
+mool digest backfill --since 8w --period weekly
+mool digest backfill --since 60d --repo ownerhandle/acme --dry-run
+mool digest backfill --since 2026-01-01 --max-concurrent 1
+```
+
+`--since` acepta `Nd`, `Nw` o `YYYY-MM-DD` y siempre termina ayer (día local); el backfill semanal cubre solo semanas completas de lunes a domingo. Los días o semanas sin actividad se saltean (`skip (sin actividad)`) y lo que ya tiene L3 también (`skip (L3 existente)`); las filas L2 existentes se intentan directamente sin servirse del caché L2. Cada L3 se escribe apenas se obtiene, así el comando es idempotente y reanudable tras un corte. `--dry-run` lista lo que haría y estima el tiempo sin llamar al LLM ni escribir. `--max-concurrent` limita los pedidos por servidor en esta corrida (1 por defecto). El comando exige `[llm] provider = "qwen_local"` y falla con un error claro si no está; nunca cambia de proveedor a mitad de corrida. El cliente del daemon permite hasta 3 pedidos por servidor: si el daemon está prendido, la suma total debe quedar en 3 o menos por servidor (bajá los límites o corré el backfill con el daemon parado).
 
 ---
 
@@ -908,6 +923,7 @@ Comandos:
   install                Instalar comando mool globalmente (~/.local/bin)
   discover [--json]      Listar todos los proyectos de agentes de IA descubiertos
   backfill               Importar historia de sesiones fuera de la ventana en vivo
+  digest backfill        Generar digests L3 faltantes de días o semanas completas pasadas
   sessions               Listar sesiones con metadata (--hours, --provider, --branch, --json)
   export SESSION_ID      Exportar el transcript de una sesión (--format markdown|json, --output ARCHIVO)
   link ORIGEN DESTINO    Vincular dos sesiones relacionadas (--type continues|references|reviews)
@@ -956,6 +972,15 @@ Opciones de backfill:
   --dry-run              Contar lo que se procesaría; no escribe nada
   --limit N              Como mucho N archivos con datos nuevos por corrida (volver a correr continúa)
   --reparse codex|opencode  Re-ingestar con el parser actual (simula; --yes aplica, después de un respaldo)
+
+Opciones de digest backfill:
+  --since ND|NW|AAAA-MM-DD  Rango hasta ayer (día local); semanal: solo semanas completas
+  --repo OWNER/REPO         Solo ese repo (owner/repo, nombre o ruta)
+  --period daily|weekly     Período del digest (por defecto: daily)
+  --dry-run                 Listar lo que se generaría y estimar el tiempo; sin LLM ni escrituras
+  --max-concurrent N        Máximo de pedidos concurrentes por servidor en esta corrida (1 por defecto);
+                            con el daemon prendido, la suma total debe quedar <= 3 por servidor
+                            (bajá los límites o corré con el daemon parado)
 
 Opciones de reportes:
   --complete             Modo contenido completo: sin truncar
