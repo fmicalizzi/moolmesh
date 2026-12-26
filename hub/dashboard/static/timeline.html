@@ -338,7 +338,7 @@
 let currentRepoId = null;
 let repos = [];
 let pollInterval = null;
-let selectedDate = null;  // null = hoy, formato "YYYY-MM-DD"
+let selectedDate = null;  // null = ayer (default), formato "YYYY-MM-DD"
 
 function getToday() {
   const d = new Date();
@@ -985,7 +985,7 @@ function navigateToday() {
     const today = getToday();
     document.getElementById('digestDateNav').value = today;
     document.getElementById('dateSelect').value = today;
-    selectedDate = null;
+    selectedDate = today;
     loadAllData();
     loadDigestHistory();
 }

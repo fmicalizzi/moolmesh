@@ -1035,9 +1035,11 @@ class EventStore:
         """Query sessions with optional filters."""
         where_parts = ["1=1"]
         params: list[Any] = []
-        if hours:
-            where_parts.append("s.last_event_at >= datetime('now', '-' || ? || ' hours')")
-            params.append(hours)
+        if hours is not None:
+            from hub import localtime
+            where_parts.append("julianday(s.last_event_at) >= julianday(?)")
+            params.append(
+                localtime.hours_cutoff(hours).strftime("%Y-%m-%d %H:%M:%S.%f"))
         if provider:
             where_parts.append("s.provider = ?")
             params.append(provider)

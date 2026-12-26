@@ -116,7 +116,7 @@ mool daemon start
 # → abrir http://localhost:5200
 ```
 
-El daemon funciona en todas las plataformas (macOS, Linux, Windows). Usá `mool daemon stop` para detenerlo y `mool daemon status` para verificarlo (sale con código 1 si un watcher está degradado).
+El daemon funciona en todas las plataformas (macOS, Linux, Windows). Usá `mool daemon stop` para detenerlo y `mool daemon status` para verificarlo (sale con código 1 si un watcher está degradado). El daemon registra su host/puerto real junto al pidfile, así `mool status` y `mool doctor` consultan el puerto real (también tras `mool daemon start --port P`) y sólo aceptan `/health` cuando su `pid` coincide con el pidfile.
 
 `mool daemon stop` vuelve sólo cuando el proceso terminó; a los 30 s informa "still shutting down (PID N)" y sale con código 1. `mool daemon start`/`restart` esperan a un daemon que todavía se está apagando y a uno que todavía está arrancando (por ejemplo, mientras una migración respalda una base: un aviso único `starting (migrating databases?) …` pasados 10 s, hasta 180 s), así que un stop seguido de un start nunca lo deja caído.
 
@@ -448,7 +448,7 @@ mool repo backfill-pr-stats --all-registered --limit 200   # +/-, archivos e iss
 
 Todos los subcomandos de `repo` usan el directorio actual cuando no se especifica una ruta.
 
-**Stats por PR:** el poll de GitHub guarda también, para cada PR nueva o actualizada, sus líneas agregadas y borradas, los archivos cambiados y las issues que cierra (`closingIssuesReferences`, calificadas como `owner/repo#n` — una PR puede cerrar issues de otro repo). Una llamada GraphQL cubre hasta 25 PRs, con un tope de 50 PRs por poll; si la llamada falla, el sync sigue y la PR queda sin stats. Las PRs cacheadas antes del upgrade (o que pasaron el tope) se completan con `mool repo backfill-pr-stats [PATH | --all-registered] [--limit N]` — acotado y reanudable: solo pide las PRs que todavía no tienen stats. El pipeline de PRs del dashboard (`/api/github/prs`) incluye `additions`, `deletions`, `changed_files` y `closes`.
+**Stats por PR:** el poll de GitHub guarda también, para cada PR nueva o actualizada, sus líneas agregadas y borradas, los archivos cambiados y las issues que cierra (`closingIssuesReferences`, calificadas como `owner/repo#n` — una PR puede cerrar issues de otro repo). Una llamada GraphQL cubre hasta 25 PRs, con un tope de 50 PRs por poll; si la llamada falla, el sync sigue y la PR queda sin stats. Las PRs cacheadas antes del upgrade (o que pasaron el tope) se completan con `mool repo backfill-pr-stats [PATH | --all-registered] [--limit N]` — acotado y reanudable: solo pide las PRs que todavía no tienen stats. El pipeline de PRs del dashboard (`/api/github/prs`) incluye `additions`, `deletions`, `changed_files` y `closes`; `/api/github/issues` lista sólo issues (`is_pull_request = 0`), nunca PRs.
 
 **Export versionado de snapshots:** `mool snapshot export --repo OWNER/REPO --since AAAA-MM-DD --until AAAA-MM-DD [--format json] [--output ARCHIVO]` imprime el snapshot de un repo para un rango de días locales (`[user] timezone`): issues abiertas y cerradas en el período, totales al corte, PRs mergeadas con sus stats (+/-, archivos, `closes` como `owner/repo#n`) y un campo `freshness` — un contrato estable y documentado ([`docs/schema/snapshot.v1.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/snapshot.v1.md), `schema_version` `1.0`) para herramientas que se apoyan en MoolMesh. Dos exports del mismo rango son idénticos byte a byte (sin hora de generación en el cuerpo); `--output` escribe de forma atómica. Un rango que el último sync de GitHub del repo no cubre (p. ej. uno que incluye hoy) se rechaza con exit 3 salvo `--allow-incomplete`, que lo marca `freshness.complete = false`. Los agentes obtienen el mismo payload con la herramienta MCP `get_snapshot(repo, since, until, allow_incomplete)`. Sólo lee `github.db` (ninguna llamada nueva a la API) y los repos excluidos responden como no registrados.
 
@@ -652,7 +652,7 @@ allowed_hosts = ["devbox.example.ts.net", "100.64.0.10"]
 
 **Escrituras.** Los endpoints de escritura de tmux (`/api/tmux/seen`, `/api/tmux/mute`, `/api/tmux/order`) y `/api/generate-reports` exigen `POST`, `Content-Type: application/json`, `Origin` del mismo origen cuando viene y un cuerpo con un objeto JSON; `/api/generate-reports` antes era `GET` y ahora responde `405` (`Allow: POST`) a `GET`.
 
-**Diagnóstico.** `mool doctor` sale con `1` cuando falla un chequeo (`N passed, M failed`); los avisos (sin token de GitHub, daemon apagado, servidores MCP viejos) no cuentan y mantienen el código `0`.
+**Diagnóstico.** `mool doctor` sale con `1` cuando falla un chequeo (`N passed, M failed`); los avisos (sin token de GitHub, daemon apagado, servidores MCP viejos) no cuentan y mantienen el código `0`. Su chequeo de puerto usa el endpoint registrado del daemon en ejecución e informa una discrepancia cuando `/health` responde por un PID distinto del pidfile.
 
 ---
 
@@ -724,8 +724,8 @@ Todas las herramientas son de sólo lectura.
 | `get_server_info` | Versión en ejecución vs instalada de este servidor MCP, más un bloque `freshness` — llamala si los resultados parecen inconsistentes: un servidor desactualizado hay que reiniciarlo |
 | **Eventos y sesiones** | |
 | `get_recent_events` | Últimos N eventos de todos los proveedores (`offset` para paginar) |
-| `get_active_sessions` | Sesiones activas en las últimas N horas |
-| `get_sessions` | Sesiones con metadata (título, modelo, branch, cwd), filtrables por proveedor y branch |
+| `get_active_sessions` | Sesiones activas en las últimas N horas (tiempo transcurrido real: UTC `now` menos N horas, independiente del formato de texto del timestamp) |
+| `get_sessions` | Sesiones con metadata (título, modelo, branch, cwd), filtrables por proveedor y branch (misma ventana real de horas) |
 | `get_session_detail` | Metadata, estadísticas y `linked_sessions` de una sesión |
 | `get_session_events` | Eventos de una sesión, paginados (hasta 500 por página), con `text_mode` none / snippet / full; las sesiones de Pi muestran sólo la rama activa |
 | `get_token_usage` | Consumo de tokens por proveedor |
@@ -766,7 +766,7 @@ liste los que corren código viejo — es estado propio de MoolMesh, no datos de
 
 ## Resúmenes narrativos (Digests)
 
-Code Timeline genera resúmenes diarios y semanales para cada repositorio registrado:
+Code Timeline genera resúmenes diarios y semanales para cada repositorio registrado. Abre en el resumen de ayer (el último día completo); el botón `Hoy ↻` cambia la fecha y carga hoy.
 
 | Nivel | Qué contiene | Cuándo |
 |-------|-------------|--------|
@@ -893,7 +893,7 @@ Para agentes sin soporte MCP, `mool query` expone los mismos datos del servidor 
 # Últimos 10 eventos
 mool query events -n 10
 
-# Sesiones activas en las últimas 2 horas
+# Sesiones activas en las últimas 2 horas (tiempo real: UTC now - 2 h)
 mool query sessions --hours 2
 
 # Consumo de tokens por proveedor desde una fecha

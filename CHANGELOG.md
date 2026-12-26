@@ -8,6 +8,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ## [Unreleased]
 
+### Fixed
+- **Project Pulse counts PRs as issues** — `GET /api/github/issues` now filters `is_pull_request = 0` (`GitStore.get_issues(..., issues_only=True)`), so open PRs are no longer listed or counted as open issues.
+- **“Last N hours” window in MCP and CLI** — `get_active_sessions`, `get_sessions`, `mool sessions --hours`, `mool query sessions --hours` and `EventStore.get_sessions` now compare real UTC instants (`now - hours`) against timestamps stored as `Z`, `+00:00` or with a space, instead of comparing the ISO text lexicographically against `datetime('now', …)`.
+- **Code Timeline `Hoy ↻` loaded yesterday** — the button now sets the selected date to today (the default on load stays yesterday, the last complete day), so the digest and inputs both show today.
+- **`mool status` and `mool doctor` used the wrong port and mixed PIDs** — the daemon records its real host/port next to the pidfile (`daemon.endpoint.json`); both commands probe that port (including `--port` non-default) and check that `/health.pid` matches the pidfile before reporting the daemon's events/status.
+
+---
+
 ## [1.39.1] — 2026-12-25
 
 ### Fixed

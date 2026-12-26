@@ -24,6 +24,7 @@ from typing import Any, Dict, Optional
 
 # Default ``tz`` of the portfolio: the ``[user] timezone`` zone (#81).
 from hub.adapters.codex_adapter import dir_extra_sql
+from hub import localtime as _localtime
 from hub.localtime import CONFIGURED as _CONFIGURED_TZ
 
 _log = logging.getLogger("hub.mcp_server")
@@ -293,8 +294,9 @@ def _get_recent_events(db_path: str, limit: int = 50, offset: int = 0) -> list[d
 
 
 def _get_active_sessions(db_path: str, hours: int = 4, limit: int = 50) -> list[dict[str, Any]]:
-    """Lista sesiones con actividad en las últimas N horas."""
+    """Lista sesiones con actividad en las últimas N horas (instante UTC real)."""
     limit = min(limit, 200)
+    cutoff = _localtime.hours_cutoff(hours)
     conn = _connect(db_path)
     extra_sql = dir_extra_sql(conn)
     rows = conn.execute(f"""
@@ -310,11 +312,11 @@ def _get_active_sessions(db_path: str, hours: int = 4, limit: int = 50) -> list[
             MAX(timestamp) AS last_event,
             MIN(timestamp) AS first_event
         FROM events
-        WHERE timestamp >= datetime('now', '-' || ? || ' hours')
+        WHERE {_EVENT_JULIANDAY} >= julianday(?)
         GROUP BY provider, project, session_id
         ORDER BY last_event DESC
         LIMIT ?
-    """, (hours, limit)).fetchall()
+    """, (cutoff.strftime("%Y-%m-%d %H:%M:%S.%f"), limit)).fetchall()
     conn.close()
     return _rows_to_dicts(rows)
 
@@ -502,9 +504,10 @@ def _get_sessions(
     conn = _connect(db_path)
     where_parts = ["1=1"]
     params: list = []
-    if hours:
-        where_parts.append("s.last_event_at >= datetime('now', '-' || ? || ' hours')")
-        params.append(hours)
+    if hours is not None:
+        where_parts.append("julianday(s.last_event_at) >= julianday(?)")
+        params.append(
+            _localtime.hours_cutoff(hours).strftime("%Y-%m-%d %H:%M:%S.%f"))
     if provider:
         where_parts.append("s.provider = ?")
         params.append(provider)

@@ -1141,7 +1141,8 @@ class DashboardServer:
                 repo_id = self._parse_int(params, "repo_id")
                 state = params.get("state", [None])[0]
                 if server_ref.git_store and repo_id:
-                    self._serve_json(server_ref.git_store.get_issues(repo_id, state))
+                    self._serve_json(server_ref.git_store.get_issues(
+                        repo_id, state, issues_only=True))
                 else:
                     self._serve_json([])
 

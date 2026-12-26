@@ -1001,7 +1001,8 @@ class GitStore:
                 )
             conn.commit()
 
-    def get_issues(self, repo_id: int, state: str | None = None) -> list[dict]:
+    def get_issues(self, repo_id: int, state: str | None = None,
+                   *, issues_only: bool = False) -> list[dict]:
         """SELECT con filtro opcional de state. Parsear assignees/labels de JSON."""
         with self._lock:
             where = "repo_id = ?"
@@ -1009,6 +1010,8 @@ class GitStore:
             if state:
                 where += " AND state = ?"
                 params.append(state)
+            if issues_only:
+                where += " AND COALESCE(is_pull_request, 0) = 0"
             
             rows = self._get_conn().execute(
                 f"""SELECT number, title, state, author, assignees, labels,
