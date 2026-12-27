@@ -893,6 +893,18 @@ mool digest backfill --since 2026-01-01 --max-concurrent 1
 
 `--since` acepta `Nd`, `Nw` o `YYYY-MM-DD` y siempre termina ayer (día local); el backfill semanal cubre solo semanas completas de lunes a domingo. Los días o semanas sin actividad se saltean (`skip (sin actividad)`) y lo que ya tiene L3 también (`skip (L3 existente)`); las filas L2 existentes se intentan directamente sin servirse del caché L2. Cada L3 se escribe apenas se obtiene, así el comando es idempotente y reanudable tras un corte. `--dry-run` lista lo que haría y estima el tiempo sin llamar al LLM ni escribir. `--max-concurrent` limita los pedidos por servidor en esta corrida (1 por defecto). El comando exige `[llm] provider = "qwen_local"` y falla con un error claro si no está; nunca cambia de proveedor a mitad de corrida. El cliente del daemon permite hasta 3 pedidos por servidor: si el daemon está prendido, la suma total debe quedar en 3 o menos por servidor (bajá los límites o corré el backfill con el daemon parado).
 
+### Export de digests
+
+Exporta los digests **ya guardados** en `daily_digests` como Markdown y JSON — nunca llama al LLM ni genera digests:
+
+```bash
+mool digest export --since 30d --dir ./digests
+mool digest export --since 2026-04-01 --until 2026-04-20 --period weekly --dir ./digests
+mool digest export --since 30d --repo ownerhandle/acme --min-level 2 --dir ./digests
+```
+
+Cada digest se escribe en `DIR/<slug-del-repo>/<period>-<fecha>.md` y `.json` (esquema [`moolmesh.digest.v1`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/digest.v1.schema.json), contrato en [`docs/DIGEST-EXPORT.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/DIGEST-EXPORT.es.md), inglés: [`docs/DIGEST-EXPORT.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/DIGEST-EXPORT.md)). `--since`/`--until` aceptan `Nd`, `Nw` o `YYYY-MM-DD` (fin por defecto: ayer; el semanal cubre semanas completas de lunes a domingo); para cada período se elige el nivel guardado más alto que cumpla `--min-level` (por defecto 3: L3 si existe; si no, L2, y así) y los períodos que sólo tienen niveles menores se informan como salteados por nivel. Con `hide_project_names` se enmascaran el repo, el slug del directorio y las apariciones de owner/repo dentro de la narrativa (branches, paths, títulos, autores) con `masked_label` / `mask_repo_text`, aunque el digest guardado se haya generado con nombres reales. Las escrituras son atómicas (`.tmp` + `fsync` + `os.replace`), idempotentes por hash de contenido (el contenido idéntico no reescribe los archivos ni toca su mtime; un L3 nuevo reemplaza un L2 exportado), los directorios nuevos quedan `0700` y los archivos `0600`, y no se escriben rutas absolutas ni datos del host. El informe final cuenta escritos, sin cambios y salteados por nivel.
+
 ---
 
 ## Reportes por lotes
@@ -931,6 +943,7 @@ Comandos:
   discover [--json]      Listar todos los proyectos de agentes de IA descubiertos
   backfill               Importar historia de sesiones fuera de la ventana en vivo
   digest backfill        Generar digests L3 faltantes de días o semanas completas pasadas
+  digest export          Exportar digests guardados a Markdown y JSON (sin llamadas al LLM)
   sessions               Listar sesiones con metadata (--hours, --provider, --branch, --json)
   export SESSION_ID      Exportar el transcript de una sesión (--format markdown|json, --output ARCHIVO)
   link ORIGEN DESTINO    Vincular dos sesiones relacionadas (--type continues|references|reviews)
@@ -988,6 +1001,14 @@ Opciones de digest backfill:
   --max-concurrent N        Máximo de pedidos concurrentes por servidor en esta corrida (1 por defecto);
                             con el daemon prendido, la suma total debe quedar <= 3 por servidor
                             (bajá los límites o corré con el daemon parado)
+
+Opciones de digest export:
+  --since ND|NW|AAAA-MM-DD  Inicio del rango (día local); 60d, Nw o una fecha
+  --until ND|NW|AAAA-MM-DD  Fin del rango (inclusive); por defecto: ayer
+  --period daily|weekly     Período del digest (por defecto: daily); semanal: solo semanas completas
+  --repo OWNER/REPO         Solo ese repo (owner/repo, nombre o ruta)
+  --dir DIR                 Directorio de salida (DIR/<slug-del-repo>/<period>-<fecha>.md|json)
+  --min-level N             Nivel mínimo de digest 1-3 (por defecto: 3); elige el nivel guardado más alto
 
 Opciones de reportes:
   --complete             Modo contenido completo: sin truncar

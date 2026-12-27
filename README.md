@@ -877,6 +877,18 @@ mool digest backfill --since 2026-01-01 --max-concurrent 1
 
 `--since` accepts `Nd`, `Nw` or `YYYY-MM-DD` and always ends yesterday (local day); weekly backfill covers only complete Monday-Sunday weeks. Days or weeks without activity are skipped (`skip (sin actividad)`), and anything with an existing L3 is skipped (`skip (L3 existente)`); existing L2 rows are attempted directly without being served from the L2 cache. Each L3 is written as soon as it is obtained, so the command is idempotent and resumable after an interruption. `--dry-run` lists what it would do and estimates time without calling the LLM or writing. `--max-concurrent` caps requests per server for this run (default 1). The command requires `[llm] provider = "qwen_local"` and fails with a clear error otherwise; it never switches provider mid-run. The daemon's own client allows up to 3 requests per server: if the daemon is running, the combined total must stay at or below 3 per server (lower the limits or run the backfill with the daemon stopped).
 
+### Digest export
+
+Export the digests **already saved** in `daily_digests` as Markdown and JSON — never calls the LLM and never generates digests:
+
+```bash
+mool digest export --since 30d --dir ./digests
+mool digest export --since 2026-04-01 --until 2026-04-20 --period weekly --dir ./digests
+mool digest export --since 30d --repo ownerhandle/acme --min-level 2 --dir ./digests
+```
+
+Each digest is written to `DIR/<repo-slug>/<period>-<date>.md` and `.json` (schema [`moolmesh.digest.v1`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/digest.v1.schema.json), contract in [`docs/DIGEST-EXPORT.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/DIGEST-EXPORT.md), Spanish: [`docs/DIGEST-EXPORT.es.md`](https://github.com/fmicalizzi/moolmesh/blob/main/docs/DIGEST-EXPORT.es.md)). `--since`/`--until` accept `Nd`, `Nw` or `YYYY-MM-DD` (default end: yesterday; weekly covers complete Monday-Sunday weeks); for each period the highest stored level that meets `--min-level` is chosen (default 3: L3 if it exists, otherwise L2, and so on) and lower-only periods are reported as skipped by level. With `hide_project_names`, the repo, the directory slug and owner/repo occurrences inside the narrative (branches, paths, titles, authors) are masked with `masked_label` / `mask_repo_text`, even if the stored digest was generated with real names. Writes are atomic (`.tmp` + `fsync` + `os.replace`), idempotent by content hash (identical content keeps the files and their mtime untouched; a new L3 replaces an old L2 export), new directories are `0700` and files `0600`, and no absolute paths or host data are written. The final report counts written, unchanged and skipped-by-level entries.
+
 ---
 
 ## Batch Reports
@@ -915,6 +927,7 @@ Commands:
   discover [--json]      List all discovered AI agent projects
   backfill               Import session history outside the live window
   digest backfill        Generate missing L3 digests for past days or complete weeks
+  digest export          Export saved digests to Markdown and JSON (no LLM calls)
   sessions               List sessions with metadata (--hours, --provider, --branch, --json)
   export SESSION_ID      Export a session transcript (--format markdown|json, --output FILE)
   link SOURCE TARGET     Link two related sessions (--type continues|references|reviews)
@@ -972,6 +985,14 @@ Digest backfill options:
   --max-concurrent N        Max concurrent requests per server for this run (default: 1);
                             with the daemon running, the combined total must stay <= 3 per
                             server (lower the limits or run with the daemon stopped)
+
+Digest export options:
+  --since ND|NW|YYYY-MM-DD  Range start (local day); 60d, Nw or a date
+  --until ND|NW|YYYY-MM-DD  Range end (inclusive); default: yesterday
+  --period daily|weekly     Digest period (default: daily); weekly: complete weeks only
+  --repo OWNER/REPO         Only that repo (owner/repo, name or path)
+  --dir DIR                 Output directory (DIR/<repo-slug>/<period>-<date>.md|json)
+  --min-level N             Minimum digest level 1-3 (default: 3); picks the highest stored level
 
 Report options:
   --complete             Full-content mode: no truncation

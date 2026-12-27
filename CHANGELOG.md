@@ -8,6 +8,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ## [Unreleased]
 
+### Added
+- **Digest export (`mool digest export`)** — `mool digest export --since S [--until U] [--period daily|weekly] [--repo R] --dir DIR [--min-level 3]` exports the digests already stored in `daily_digests` as `DIR/<repo-slug>/<period>-<date>.md` and `.json` (schema `moolmesh.digest.v1`, described in `docs/DIGEST-EXPORT.md` / `docs/DIGEST-EXPORT.es.md` and `docs/schema/digest.v1.schema.json`). It is read-only over `github.db` and **never calls an LLM** or generates digests. `--since`/`--until` accept the digest-backfill formats (`Nd`, `Nw`, `YYYY-MM-DD`; default end yesterday; weekly covers complete Monday–Sunday weeks), `--repo` reuses the repo selector, and each period exports the highest stored level meeting `--min-level` (default 3). The JSON carries `repo`, `period`, `date`/`week_start`, `level`, `narrative` (L3 if present, else L2 text), `figures` from L1 stats (commits, lines, authors, PRs, issues), `generated_at`, `exported_at` and `moolmesh_version`; the `.md` has the same key fields as YAML front matter followed by the narrative. With `hide_project_names`, the repo, the directory slug and owner/repo occurrences inside the narrative and figures (branches, paths, titles, authors) are masked via `masked_label` / `mask_repo_text`, including digests stored with real names. Writes are atomic (`.tmp`, `fsync`, `os.replace`), idempotent by content hash (identical content keeps files and mtimes; an L3 replaces an older L2 export), create new directories `0700` and files `0600`, never include absolute paths or host data, and the final report counts written, unchanged and skipped-by-level entries.
+
 ---
 
 ## [1.41.0] — 2026-12-27

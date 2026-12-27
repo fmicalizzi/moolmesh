@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fmicalizzi/moolmesh/blob/main/docs/schema/digest.v1.schema.json",
+  "title": "MoolMesh digest export v1",
+  "description": "Output of `mool digest export` (one .json file per repo, period and date). See docs/DIGEST-EXPORT.md.",
+  "type": "object",
+  "required": [
+    "schema",
+    "repo",
+    "period",
+    "level",
+    "narrative",
+    "figures",
+    "generated_at",
+    "exported_at",
+    "moolmesh_version"
+  ],
+  "properties": {
+    "schema": {"const": "moolmesh.digest.v1"},
+    "repo": {"type": "string", "minLength": 1},
+    "period": {"enum": ["daily", "weekly"]},
+    "date": {"type": "string", "format": "date"},
+    "week_start": {"type": "string", "format": "date"},
+    "level": {"type": "integer", "minimum": 1, "maximum": 3},
+    "narrative": {"type": "string"},
+    "figures": {
+      "type": "object",
+      "required": [
+        "commits",
+        "lines_added",
+        "lines_removed",
+        "authors",
+        "prs_merged",
+        "prs_opened",
+        "issues_closed",
+        "issues_opened"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "commits": {"type": "integer", "minimum": 0},
+        "lines_added": {"type": "integer", "minimum": 0},
+        "lines_removed": {"type": "integer", "minimum": 0},
+        "authors": {"type": "integer", "minimum": 0},
+        "prs_merged": {"type": "integer", "minimum": 0},
+        "prs_opened": {"type": "integer", "minimum": 0},
+        "issues_closed": {"type": "integer", "minimum": 0},
+        "issues_opened": {"type": "integer", "minimum": 0}
+      }
+    },
+    "generated_at": {"type": "string"},
+    "exported_at": {"type": "string"},
+    "moolmesh_version": {"type": "string"}
+  },
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "required": ["date"],
+      "properties": {"period": {"const": "daily"}},
+      "not": {"required": ["week_start"]}
+    },
+    {
+      "required": ["week_start"],
+      "properties": {"period": {"const": "weekly"}},
+      "not": {"required": ["date"]}
+    }
+  ]
+}

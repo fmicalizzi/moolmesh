@@ -1164,6 +1164,31 @@ def cmd_digest_backfill(args: argparse.Namespace) -> int:
     return 1 if report.get("failed") else 0
 
 
+def cmd_digest_export(args: argparse.Namespace) -> int:
+    """Export already-saved digests to Markdown + JSON. Never calls an LLM."""
+    from hub.cache.git_store import GitStore
+    from hub.config import load_config
+    from hub.digests.export import ExportError, run_export
+
+    config = load_config()
+    try:
+        run_export(
+            GitStore.DEFAULT_DB_PATH,
+            since=args.since,
+            until=getattr(args, "until", None),
+            period=getattr(args, "period", "daily"),
+            repo_filter=getattr(args, "repo", None),
+            out_dir=args.dir,
+            min_level=getattr(args, "min_level", 3),
+            hide_project_names=bool(
+                getattr(config, "hide_project_names", False)),
+        )
+    except ExportError as exc:
+        print(red(f"Error: {exc}"), file=sys.stderr)
+        return 2
+    return 0
+
+
 def _print_backfill_report(report, verbose: bool) -> None:
     from hub.config import load_config, masked_label
     hide = load_config().hide_project_names
@@ -2283,6 +2308,31 @@ def main() -> None:
                        help="Max concurrent requests per server in this "
                             "backfill (default: 1)")
 
+    dg_exp = digest_sub.add_parser(
+        "export",
+        help="Export already-saved digests to Markdown and JSON (no LLM calls)",
+        description="Exports the digests already stored in daily_digests for a "
+                    "range of local days, per repo, as DIR/<repo>/<period>-"
+                    "<date>.md and .json (schema moolmesh.digest.v1; "
+                    "docs/DIGEST-EXPORT.md). Never calls the LLM and never "
+                    "generates digests. Writes atomically, is idempotent by "
+                    "content hash and masks repo/owner names under "
+                    "hide_project_names.")
+    dg_exp.add_argument("--since", required=True, metavar="ND|NW|YYYY-MM-DD",
+                        help="Range start (local day): 60d, Nw or a date")
+    dg_exp.add_argument("--until", metavar="ND|NW|YYYY-MM-DD", default=None,
+                        help="Range end (local day, inclusive): 60d, Nw or a "
+                             "date (default: yesterday)")
+    dg_exp.add_argument("--period", choices=["daily", "weekly"], default="daily",
+                        help="Digest period (default: daily)")
+    dg_exp.add_argument("--repo", metavar="OWNER/REPO",
+                        help="Only this repo (owner/repo, name or path)")
+    dg_exp.add_argument("--dir", required=True, metavar="DIR",
+                        help="Output directory (DIR/<repo>/<period>-<date>.md|json)")
+    dg_exp.add_argument("--min-level", dest="min_level", type=int, default=3,
+                        metavar="N",
+                        help="Minimum digest level to export, 1-3 (default: 3)")
+
     # repo (con sub-subcommands)
     repo_parser = subparsers.add_parser("repo", help="Manage monitored git repositories")
     repo_sub = repo_parser.add_subparsers(dest="repo_command")
@@ -2702,6 +2752,8 @@ def main() -> None:
         case "digest":
             if getattr(args, "digest_command", None) == "backfill":
                 sys.exit(cmd_digest_backfill(args))
+            if getattr(args, "digest_command", None) == "export":
+                sys.exit(cmd_digest_export(args))
             digest_parser.print_help()
         case "repo":
             cmd_repo(args)
