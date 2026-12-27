@@ -444,6 +444,68 @@ def test_cli_help_lists_digest_export(monkeypatch, capsys):
         assert flag in out
 
 
+def test_partial_pair_repair_keeps_exported_at_coherent(tmp_path):
+    db, _ = _seed(tmp_path)
+    out = tmp_path / "out"
+    _run(db, out, since="2026-04-15", until="2026-04-15",
+         repo_filter="acme/widget", now="2026-04-20T10:00:00Z")
+    folder = out / repo_slug("acme/widget")
+    json_path = folder / "daily-2026-04-15.json"
+    md_path = folder / "daily-2026-04-15.md"
+    first_stamp = json.loads(json_path.read_text())["exported_at"]
+    assert first_stamp == "2026-04-20T10:00:00Z"
+
+    json_path.unlink()
+    report = _run(db, out, since="2026-04-15", until="2026-04-15",
+                  repo_filter="acme/widget", now="2026-04-21T11:00:00Z")
+    assert report["written"] == 1
+    json_doc = json.loads(json_path.read_text())
+    md_text = md_path.read_text()
+    assert json_doc["exported_at"] == first_stamp
+    assert f'exported_at: "{first_stamp}"' in md_text
+
+    md_path.unlink()
+    report = _run(db, out, since="2026-04-15", until="2026-04-15",
+                  repo_filter="acme/widget", now="2026-04-22T12:00:00Z")
+    assert report["written"] == 1
+    assert json.loads(json_path.read_text())["exported_at"] == first_stamp
+    assert f'exported_at: "{first_stamp}"' in md_path.read_text()
+
+    os.utime(json_path, (1_000_000_000, 1_000_000_000))
+    os.utime(md_path, (1_000_000_000, 1_000_000_000))
+    report = _run(db, out, since="2026-04-15", until="2026-04-15",
+                  repo_filter="acme/widget", now="2026-04-23T13:00:00Z")
+    assert report["unchanged"] == 1 and report["written"] == 0
+    assert json_path.stat().st_mtime == 1_000_000_000
+    assert md_path.stat().st_mtime == 1_000_000_000
+
+
+def test_slug_does_not_collide_when_slash_position_differs(tmp_path):
+    assert repo_slug("a-b/c") == "a-b__c"
+    assert repo_slug("a/b-c") == "a__b-c"
+    assert repo_slug("a-b/c") != repo_slug("a/b-c")
+    db = tmp_path / "github.db"
+    store = GitStore(db_path=db)
+    for owner, name in (("a-b", "c"), ("a", "b-c")):
+        rid = store.register_repo(RepoConfig(
+            path=f"/Users/u/work/{owner}/{name}",
+            remote_url=f"github.com/{owner}/{name}",
+            owner=owner, repo=name, added_at="2026-01-01T00:00:00"))
+        _store_digest(store, rid, "2026-04-15",
+                      narrative=f"L3 {owner}/{name}")
+    store.close()
+    out = tmp_path / "out"
+    report = _run(db, out, since="2026-04-15", until="2026-04-15")
+    assert report["written"] == 2
+    assert sorted(p.name for p in out.iterdir()) == ["a-b__c", "a__b-c"]
+    doc_left = json.loads(
+        (out / "a-b__c" / "daily-2026-04-15.json").read_text())
+    doc_right = json.loads(
+        (out / "a__b-c" / "daily-2026-04-15.json").read_text())
+    assert doc_left["repo"] == "a-b/c"
+    assert doc_right["repo"] == "a/b-c"
+
+
 def test_hash_and_render_are_deterministic():
     doc = {
         "schema": SCHEMA, "repo": "acme/widget", "period": "daily",

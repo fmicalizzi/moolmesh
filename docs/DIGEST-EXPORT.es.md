@@ -13,7 +13,7 @@ mool digest export --since S [--until U] [--period daily|weekly] \
 
 | Opción | Significado |
 |---|---|
-| `--since S` | Inicio del rango. Mismos formatos que `mool digest backfill`: `Nd`, `Nw` o `AAAA-MM-DD`. Los valores relativos cuentan hacia atrás desde hoy (`60d` = hace 60 días); el fin por defecto es ayer (día local). |
+| `--since S` | Inicio del rango. Mismos formatos que `mool digest backfill`: `Nd`, `Nw` o `AAAA-MM-DD`. Los valores relativos cuentan hacia atrás desde hoy (`60d` = hace 60 días); el fin por defecto es ayer (día local). Una fecha fija de hoy o posterior se rechaza (`--since` debe dejar lugar hasta ayer, la regla del backfill), incluso si se pasa un `--until` explícito posterior. |
 | `--until U` | Fin inclusivo opcional del rango, con los mismos formatos (`Nd`, `Nw` o `AAAA-MM-DD`; los relativos cuentan hacia atrás desde hoy). Por defecto: ayer. |
 | `--period daily\|weekly` | Período del digest (por defecto `daily`). Los rangos semanales cubren sólo semanas completas de lunes a domingo, como `digest backfill`; la fecha del archivo es el lunes (`week_start`). |
 | `--repo R` | Sólo ese repo (`OWNER/REPO`, nombre del repo o ruta registrada); por defecto: todos los repos registrados. |
@@ -30,9 +30,12 @@ DIR/<slug-del-repo>/<period>-<fecha>.md
 - `<period>` es `daily` o `weekly`; `<fecha>` es `AAAA-MM-DD` (en el semanal es
   el lunes de la semana, `week_start`).
 - `<slug-del-repo>` es un slug seguro para el sistema de archivos derivado de
-  la etiqueta del repo: los caracteres fuera de `A-Z`, `a-z`, `0-9`, `.`, `_` y
+  la etiqueta del repo: la `/` que une owner y repo pasa a `__` y cada segmento
+  se sanea por separado (los caracteres fuera de `A-Z`, `a-z`, `0-9`, `.`, `_` y
   `-` pasan a `-`, las secuencias de puntos se colapsan y se recortan los
-  extremos. `acme/widget` queda `acme-widget`.
+  extremos). `acme/widget` queda `acme__widget`; como el separador se conserva,
+  las etiquetas que sólo difieren en dónde cae la barra no colisionan
+  (`a-b/c` es `a-b__c` y `a/b-c` es `a__b-c`).
 - Con `[workspace] hide_project_names = true`, la etiqueta se enmascara primero
   con `masked_label` y el slug se deriva de **esa** etiqueta enmascarada: el
   owner/repo real nunca aparece en el nombre del directorio ni en los archivos.
@@ -121,12 +124,13 @@ Con `[workspace] hide_project_names = true`:
 
 - `repo` es `masked_label(owner/name, true)` y el slug del directorio se deriva
   de esa etiqueta enmascarada.
-- `narrative` y cualquier string de `figures` pasan por
-  `hub.digests.privacy.mask_repo_text`: las apariciones de la etiqueta completa
-  del repo, del owner y del nombre del repo se reemplazan por `masked_label`
-  (sin distinguir mayúsculas; los límites de token tratan `/`, `-`, `_` y la
-  puntuación como separadores), cubriendo branches, paths, títulos de PR/issue
-  y nombres de autores que los contengan.
+- `narrative` pasa por `hub.digests.privacy.mask_repo_text`: las apariciones
+  de la etiqueta completa del repo, del owner y del nombre del repo se
+  reemplazan por `masked_label` (sin distinguir mayúsculas; los límites de
+  token tratan `/`, `-`, `_` y la puntuación como separadores), cubriendo
+  branches, paths, títulos de PR/issue y nombres de autores que los contengan.
+  `figures` lleva sólo los ocho conteos L1 (enteros no negativos), así que no
+  contiene nombres.
 - Esto también se aplica a un digest que se **guardó** con nombres reales (por
   ejemplo generado por el proveedor local con `hide_project_names` apagado): el
   export lo enmascara al salir.
@@ -144,6 +148,12 @@ Igual que en los prompts de digests, los nombres camelCase pegados
   ya está en disco, los archivos **no se reescriben** y su mtime no cambia. Si
   el contenido cambió (por ejemplo apareció un L3 donde se exportaba un L2), se
   reemplazan ambos.
+- **Par coherente:** el `.md` y el `.json` de un digest siempre comparten el
+  mismo `exported_at`. Cuando falta un lado o está dañado y el otro todavía
+  coincide con el contenido, sólo se escribe el lado faltante y reutiliza el
+  `exported_at` del lado existente (el archivo existente no se toca). Un par
+  preexistente cuyos dos `exported_at` difieren se reconcilia igual en la
+  próxima corrida, conservando el valor del JSON.
 - **Informe:** la línea final imprime los contadores: `escritos`,
   `sin cambios` y `salteados por nivel` (salteados porque el nivel guardado
   quedó por debajo de `--min-level`), más el total. Las líneas por entrada

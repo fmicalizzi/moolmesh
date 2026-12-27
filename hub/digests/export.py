@@ -38,16 +38,23 @@ class ExportError(ValueError):
     """Invalid arguments or prerequisites for ``mool digest export``."""
 
 
-def repo_slug(label: str, hide: bool = False) -> str:
-    """Filesystem-safe directory name for a repo label.
+def _slug_segment(value: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(value or ""))
+    return re.sub(r"\.{2,}", "_", slug).strip(".-")
 
+
+def repo_slug(label: str, hide: bool = False) -> str:
+    """Filesystem-safe, collision-resistant directory name for a repo label.
+
+    The ``/`` separating owner and repo becomes ``__`` and each segment is
+    sanitized separately, so labels that only differ in where the slash falls
+    do not collide (``a-b/c`` -> ``a-b__c``, ``a/b-c`` -> ``a__b-c``).
     With ``hide`` the label is first masked with ``masked_label``; the slug is
     derived from that masked label, never from the real owner/repo.
     """
     raw = masked_label(label, True) if hide else label
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(raw or "repo"))
-    slug = re.sub(r"\.{2,}", "_", slug).strip(".-")
-    return slug or "repo"
+    parts = [_slug_segment(part) for part in str(raw or "").split("/")]
+    return "__".join(part for part in parts if part) or "repo"
 
 
 def resolve_until(value: str, today_day: str | None = None) -> str:
@@ -141,16 +148,6 @@ def build_figures(stats: dict[str, Any] | None) -> dict[str, int]:
     }
 
 
-def _mask_value(value: Any, repo_label: str) -> Any:
-    if isinstance(value, str):
-        return mask_repo_text(value, repo_label)
-    if isinstance(value, dict):
-        return {k: _mask_value(v, repo_label) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_mask_value(v, repo_label) for v in value]
-    return value
-
-
 def build_document(*, repo: str, period: str, date_value: str, level: int,
                    narrative: str, figures: dict[str, int],
                    generated_at: str, exported_at: str,
@@ -162,7 +159,6 @@ def build_document(*, repo: str, period: str, date_value: str, level: int,
     if hide_project_names:
         repo_out = masked_label(real_label, True)
         narrative = mask_repo_text(narrative, real_label)
-        figures = _mask_value(figures, real_label)
     else:
         repo_out = repo
     doc: dict[str, Any] = {
@@ -232,8 +228,29 @@ def _existing_json_payload(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _existing_exported_at(payload: dict[str, Any] | None) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get("exported_at")
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def _md_comparable(text: str) -> str:
     return _EXPORTED_LINE.sub('exported_at: "__volatile__"', text)
+
+
+def _md_exported_at(text: str | None) -> str | None:
+    if not text:
+        return None
+    match = re.search(r"^exported_at:\s*(.+?)\s*$", text, re.MULTILINE)
+    if not match:
+        return None
+    raw = match.group(1)
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        value = raw.strip('"')
+    return value if isinstance(value, str) and value.strip() else None
 
 
 def _ensure_private_dir(path: Path) -> None:
@@ -422,32 +439,48 @@ def run_export(
                         if isinstance(digest.get("generated_at"), str)
                         and digest.get("generated_at")
                         else str(chosen["created_at"] or ""))
-        doc = build_document(
-            repo=entry["real_label"], period=period,
-            date_value=entry["date"], level=level, narrative=narrative,
-            figures=figures, generated_at=generated_at,
-            exported_at=exported_at, moolmesh_version=moolmesh_version,
-            hide_project_names=hide_project_names,
-            real_repo_label=entry["real_label"])
+        def _doc_for(stamp: str) -> dict[str, Any]:
+            return build_document(
+                repo=entry["real_label"], period=period,
+                date_value=entry["date"], level=level, narrative=narrative,
+                figures=figures, generated_at=generated_at,
+                exported_at=stamp, moolmesh_version=moolmesh_version,
+                hide_project_names=hide_project_names,
+                real_repo_label=entry["real_label"])
+
         slug = repo_slug(entry["real_label"], hide=hide_project_names)
         directory = out_root / slug
         base = f"{period}-{entry['date']}"
         json_path = directory / f"{base}.json"
         md_path = directory / f"{base}.md"
 
-        json_text = dumps(doc)
-        md_text = render_markdown(doc)
+        doc = _doc_for(exported_at)
         payload_hash = content_hash(doc)
-
         existing_json = _existing_json_payload(json_path)
-        json_same = (existing_json is not None
-                     and content_hash(existing_json) == payload_hash)
         try:
             existing_md = md_path.read_text(encoding="utf-8")
         except OSError:
             existing_md = None
-        md_same = (existing_md is not None
-                   and _md_comparable(existing_md) == _md_comparable(md_text))
+        json_content_same = (existing_json is not None
+                             and content_hash(existing_json) == payload_hash)
+        md_content_same = (existing_md is not None
+                           and _md_comparable(existing_md)
+                           == _md_comparable(render_markdown(doc)))
+        json_exported = (_existing_exported_at(existing_json)
+                         if json_content_same else None)
+        md_exported = _md_exported_at(existing_md) if md_content_same else None
+        if json_content_same and json_exported:
+            chosen_exported = json_exported
+        elif md_content_same and md_exported:
+            chosen_exported = md_exported
+        else:
+            chosen_exported = exported_at
+        if chosen_exported != exported_at:
+            doc = _doc_for(chosen_exported)
+        json_text = dumps(doc)
+        md_text = render_markdown(doc)
+        json_same = json_content_same and json_exported == chosen_exported
+        md_same = md_content_same and md_exported == chosen_exported
 
         if json_same and md_same:
             unchanged += 1
