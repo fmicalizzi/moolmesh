@@ -118,6 +118,29 @@ def test_weekly_prompt_names_real_items_and_drops_unsupported_asks(tmp_path):
     store.close()
 
 
+def test_daily_and_weekly_prompts_forbid_speculation_without_cause_bait():
+    from hub.digests.llm import SYSTEM_PROMPT_DAILY, SYSTEM_PROMPT_WEEKLY
+    forbidden_words = (
+        "probablemente", "sugiere", "posiblemente", "parece",
+        "podría deberse",
+    )
+    cause_bait = (
+        "explicá", "explica", "explicar", "implicación", "priorizar",
+        "priorizarse", "conviene priorizar", "analizá", "análisis",
+        "perspectiva",
+    )
+    for system in (SYSTEM_PROMPT_DAILY, SYSTEM_PROMPT_WEEKLY):
+        lowered = system.lower()
+        assert "regla de no especulación" in lowered
+        assert "solo\nhechos" in lowered or "solo hechos" in lowered
+        assert "causas, motivos ni" in lowered and "intenciones" in lowered
+        assert "si algo no está en los datos, no" in lowered
+        for word in forbidden_words:
+            assert word in lowered
+        for bait in cause_bait:
+            assert bait not in lowered, (bait, system)
+
+
 def test_weekly_context_uses_previous_l3_when_it_exists(tmp_path):
     store, rid = _seed(tmp_path)
     store.store_digest(rid, "2026-04-06", "weekly", 3, {
