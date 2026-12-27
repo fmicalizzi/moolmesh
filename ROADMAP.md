@@ -320,6 +320,10 @@ Coordination data lands in v1.40 as an opt-in, read-only data source (contract `
 - **Coordination views kept private (dev/coordinacion-auditoria):** the `/coordination` audit screen is not shipped in 1.40; revisit it as focused Pulse/Timeline aggregates once the owner decisions on the shared filter bar, project identity and the `hide_project_names` privacy model (P0 (1)) land.
 - **Projects list cache (after v1.40.1):** with unchanged boards skipped, the per-repo `projectsV2` list queries (10-minute cache) are now about 60% of the remaining GraphQL cost (~170 of ~280 points/hour with 28 repos); cache the lists longer or refresh them in one batched query, keeping new boards visible within a bounded delay.
 
+### Digests with local models (after v1.41.0)
+
+- **Raw key files for `qwen_local` (minor):** `key_file` without `key_var` should read the whole file (stripped) as the key, so a one-line key file works without the `NAME=value` format. Today `read_key` needs `key_var` and a `.env`-style line; the workaround is to write the file as `NAME=value` and set `key_var`.
+
 ### Provider pipeline (Breadth — VISION §5)
 
 Low-effort first: **Aider**, **Pi**, **Goose**; autonomous agents (Hermes, Odysseus) after schema confirmation; Copilot CLI once its format is confirmed. Enabler first: a provider template + auto-detection so a provider is only its quartet. The Workspace filesystem floor (Phase B) gives never-seen agents baseline output visibility for free — lowering the cost of every future provider.
