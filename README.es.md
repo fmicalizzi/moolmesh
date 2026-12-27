@@ -304,6 +304,13 @@ que carguen el código nuevo. Cada sesión de agente mantiene vivo su propio
 después de actualizar y de `mool daemon restart`; `mool doctor` lista los que
 corren código viejo.
 
+**Al actualizar a 1.41:** no hay migración. Si usás un proveedor `[llm]`
+externo (Ollama Cloud, OpenRouter, OpenAI…), los prompts de los digests ahora
+le llegan con los nombres de repo, owner, branches, paths y títulos
+enmascarados aunque `hide_project_names` esté apagado; los nombres reales van
+solo al nuevo proveedor local `qwen_local`. Para completar narrativas L3
+pasadas, mirá `mool digest backfill`.
+
 **Al actualizar a 1.40:** el primer arranque aplica las migraciones 9–14 de
 `github.db` (aditivas e instantáneas; la 1.39.1 sigue leyendo la base migrada).
 Los nuevos datos de coordinación están apagados por defecto, así que no se pide
@@ -1162,6 +1169,7 @@ MoolMesh empezó con sesiones de agentes de programación, pero la visión es **
 | **Entregado** | v1.38 | **UX de `/tmux`:** tablero de atención como vista alternativa, columnas (auto/1–5) y densidad (cómoda/compacta/mínima) guardadas por navegador, atajos de teclado, búsqueda local y enlaces `#pane=`, tiempo en el estado para panes rojos/ámbar/trabajando, un panel en vivo más corto con chip de frases y transiciones agrupadas, y el panel en vivo ya no tapa el encabezado |
 | **Entregado** | v1.39 | **`/api/tmux` para agentes:** filtros `?light=`, `?attention=1` y `?host=` con errores `400` claros, un JSON Schema en `/api/tmux/schema` (`schema_url`), filtrado compartido con la herramienta MCP, y las query strings ya no responden 404 en el daemon |
 | **Entregado** | v1.40 | **MoolMesh como fuente de datos de coordinación:** tableros Projects v2 completos, referencias e historial de estados en `github.db`, `mool activity export` (`activity.v1` 1.1) y herramientas MCP de sólo lectura, tokens por dueño, modo contenedor; la cuota y el disco extra son opt-in en `[github]` (apagados por defecto, mismos o menos pedidos que 1.39.1); arreglos P0; v1.40.1 saltea los tableros sin cambios en la lectura por defecto (~4× menos puntos GraphQL) |
+| **Entregado** | v1.41 | **Daily con modelos locales:** proveedor LLM de digests `qwen_local` (servidores de la tailnet o locales en orden, sin caer a otro proveedor), `mool digest backfill` para completar narrativas L3 pasadas, prompts en español que prohíben inventar y especular, continuidad semanal y enmascarado del prompt con `hide_project_names` y hacia proveedores no locales |
 | **Siguiente** | — | **Motor mool-ops**, un paquete complementario en su propio repo (`fmicalizzi/mool-ops`, privado hasta su primer release) que lee MoolMesh sólo por `mool snapshot export` y `mool effort export` (#84); está construido y validado con repos reales, y su primer release lo decide el owner ([Relación con mool-ops](#relación-con-mool-ops)). La división de contenedores (#30) se cerró como "no por ahora". La visibilidad de equipo a escala de organización sigue diferida a `v2.x`; el core sólo ofrece el desglose opt-in de `[team]`. |
 | **Futuro** | v2.x | Workspace Fase D (entre máquinas, opt-in); agentes autónomos; observabilidad a escala de organización |
 

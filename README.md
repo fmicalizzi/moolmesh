@@ -298,6 +298,12 @@ code. Every agent session keeps its own `hub.mcp_server` alive until it closes, 
 it keeps serving the old version after the upgrade and `mool daemon restart`;
 `mool doctor` lists the ones running old code.
 
+**Upgrading to 1.41:** no migration. If you use an external `[llm]` provider
+(Ollama Cloud, OpenRouter, OpenAI…), digest prompts now reach it with repo,
+owner, branch, path and title names masked even when `hide_project_names` is
+off; real names go only to the new local `qwen_local` provider. To fill past
+L3 narratives, see `mool digest backfill`.
+
 **Upgrading to 1.40:** the first start applies `github.db` migrations 9–14
 (additive and instant; 1.39.1 still reads the migrated database). The new
 coordination data is off by default, so nothing new is fetched until you set
@@ -1142,6 +1148,7 @@ MoolMesh started with coding-agent sessions, but the vision is to **observe the 
 | **Shipped** | v1.38 | **`/tmux` UX:** an attention board as an alternative view, columns (auto/1–5) and density (comfortable/compact/minimal) saved per browser, keyboard shortcuts, local search and `#pane=` deep links, time in state for red/amber/working panes, a shorter live panel with a phrases chip and grouped transitions, and the live panel no longer covers the header |
 | **Shipped** | v1.39 | **`/api/tmux` for agents:** `?light=`, `?attention=1` and `?host=` filters with clear `400` errors, a JSON Schema at `/api/tmux/schema` (`schema_url`), filtering shared with the MCP tool, and query strings no longer answer 404 in the daemon |
 | **Shipped** | v1.40 | **MoolMesh as a coordination data source:** complete Projects v2 boards, references and status history in `github.db`, `mool activity export` (`activity.v1` 1.1) and read-only MCP tools, per-owner tokens, container mode; extra quota and disk are opt-in under `[github]` (off by default, same or fewer requests than 1.39.1); P0 fixes; v1.40.1 skips unchanged boards in the default read (~4× fewer GraphQL points) |
+| **Shipped** | v1.41 | **Daily with local models:** a `qwen_local` digest LLM provider (ordered tailnet/local servers, no fallback to another provider), `mool digest backfill` to fill past L3 narratives, Spanish prompts that forbid inventing and speculating, weekly continuity, and prompt masking under `hide_project_names` and for non-local providers |
 | **Next** | — | **mool-ops engine**, a companion package in its own repo (`fmicalizzi/mool-ops`, private until its first release) that reads MoolMesh only through `mool snapshot export` and `mool effort export` (#84); built and validated on real repos, its first release is the owner's call ([Relation to mool-ops](#relation-to-mool-ops)). The container split (#30) was closed as won't-do for now. Org-scale team visibility stays deferred to `v2.x`; core offers only the opt-in `[team]` breakdown. |
 | **Future** | v2.x | Workspace Phase D (cross-machine, opt-in); autonomous agents; org-scale observability |
 
