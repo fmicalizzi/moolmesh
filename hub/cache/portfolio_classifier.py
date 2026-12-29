@@ -49,6 +49,16 @@ Collapse (A) resolves the real project two ways, in order:
      resolve it exactly by matching the encoded segment against the *forward*
      encoding of directories we already know are real (``encode_match``), and
      only as a last resort walk the filesystem to disambiguate (``fs_decode``).
+
+Identity fixes without configuration (#143): a historical ``git_root`` row
+whose exact path now resolves to a ``git_remote`` (in ``known_git_roots``, a
+``git_remote`` workspace on that path, or the disk) folds into that remote at
+classification time — a linked worktree folds into its repo; a path under an OS
+system root (``/etc``, ``/usr``, ``/var``, ``/bin``, ``/sbin``) is never a
+project even with a ``.git``; a ``path_hash`` row resolves through the identity
+memory; and ``reference_paths`` also applies inside the harness collapse.
+``FOLD_STALE_GIT_ROOTS = False`` reverses all of these read-time fixes on the
+next classification pass. ``_`` and ``-`` are never unified.
 """
 
 from __future__ import annotations
@@ -104,6 +114,20 @@ def _split(p: str) -> list[str]:
 _TEMP_ROOTS = (("tmp",), ("private", "tmp"), ("var",), ("private", "var"),
                ("usr",))
 
+# OS system trees that are never a project root, even when they happen to hold
+# a ``.git`` (an agent's stray ``git init`` in ``/etc``). Deliberately narrow:
+# ``/home``, ``/opt``, ``/srv`` and a checkout under ``/tmp`` keep their own
+# rules (temp roots above; ``/opt``/``/srv`` stay real projects).
+_SYSTEM_ROOTS = ("etc", "usr", "var", "bin", "sbin")
+
+# Reversibility switch for the #143 read-time identity fixes: True (default)
+# folds a historical ``git_root`` into the ``git_remote`` of the same path,
+# applies the OS-system-root rule and the identity memory to ``path_hash``
+# rows, and propagates ``reference_paths`` into the harness collapse. False
+# turns all of them off and restores the previous classification on the next
+# pass. Read-layer only — classification does not rewrite durable tables.
+FOLD_STALE_GIT_ROOTS = True
+
 
 def config_path(p: str) -> str:
     """Normalize a config-supplied path (``~`` and Windows separators, #64p2).
@@ -131,6 +155,12 @@ def is_temp_path(abspath: str) -> bool:
     """True for a path at or below an OS temp/system root (see ``_TEMP_ROOTS``)."""
     parts = _split(abspath)
     return any(tuple(parts[: len(r)]) == r for r in _TEMP_ROOTS)
+
+
+def is_system_path(abspath: str) -> bool:
+    """True for a path at or below an OS system root (see ``_SYSTEM_ROOTS``)."""
+    parts = _split(abspath)
+    return bool(parts) and parts[0] in _SYSTEM_ROOTS
 
 
 def _harness_tmp_roots() -> tuple[str, ...]:
@@ -187,6 +217,8 @@ def is_app_bundle_path(abspath: str) -> bool:
 def noise_subtype(abspath: str, home: str | None = None) -> str | None:
     """The D2 subtype of a gitless dir that is never a project, else ``None``."""
     if is_temp_path(abspath):
+        return "temporary"
+    if FOLD_STALE_GIT_ROOTS and is_system_path(abspath):
         return "temporary"
     if is_home_library_path(abspath, home):
         return "temporary"
@@ -403,7 +435,7 @@ class Classification:
     role: str          # project | collapse | nest | orphan
     project_key: str | None
     project_label: str | None
-    resolved_via: str  # self | session_cwd | encode_match | fs_decode | subdir | materials | dotchild | home_dot | degenerate | tool | unresolved | noise
+    resolved_via: str  # self | folded | session_cwd | encode_match | fs_decode | subdir | materials | dotchild | home_dot | degenerate | tool | unresolved | noise
 
 
 def _orphan(subtype: str, via: str) -> Classification:
@@ -445,6 +477,8 @@ def classify(
     exists=os.path.exists,
     reference_paths: tuple[str, ...] = (),
     resolve=None,
+    git_remote_roots: dict[str, str] | None = None,
+    ambiguous_git_roots: set[str] | frozenset[str] = frozenset(),
 ) -> Classification:
     """Classify one workspace into the #24 taxonomy.
 
@@ -456,12 +490,22 @@ def classify(
     ``reference_paths`` (decisión 4c, #36) are owner-configured reference
     containers: the folder AND its children are never projects — they surface in
     the "contenedores / referencia" section. The match is textual over stored
-    paths, so it works even when the folder no longer exists on disk.
+    paths, so it works even when the folder no longer exists.
 
     ``resolve`` (#161) replaces ``resolve_dir`` for a harness's session cwd:
     the store passes its identity memory, so the scratchpad of a session that
     ran in a since-removed worktree collapses into the worktree's repo.
+
+    ``git_remote_roots`` maps a stored git root path to the ``git_remote:`` key
+    recorded for that same path (``known_git_roots`` and the git_remote
+    workspaces); together with ``resolve`` on disk it folds a historical
+    ``git_root`` row into the remote's project (and a worktree into its repo)
+    at classification time. ``ambiguous_git_roots`` are paths claimed by two
+    different remotes: they never fold, not even through ``resolve``.
+    ``FOLD_STALE_GIT_ROOTS`` turns all the #143 read-time fixes off.
     """
+    fixes = FOLD_STALE_GIT_ROOTS
+    ref_paths = reference_paths if fixes else ()
     d = _workspace_path(kind, root_path, dir_path)
 
     # 0. Reference containers (decisión 4c) win over everything: a folder the
@@ -479,9 +523,17 @@ def classify(
     #    worktree under /tmp), so it stays the remote's project.
     if kind == "git_root":
         throwaway = _throwaway_git(d, session_cwds, enc_index, exists, home,
-                                   resolve)
+                                   resolve, reference_paths=ref_paths)
         if throwaway is not None:
             return throwaway
+        if fixes:
+            if d and is_system_path(d):
+                return _orphan("temporary", "noise")
+            folded = _fold_git_root(d, git_remote_roots, resolve,
+                                    ambiguous_git_roots)
+            if folded is not None:
+                return Classification("root", "project", "project", folded,
+                                      folded[len("git_remote:"):], "folded")
     if kind in ("git_remote", "git_root"):
         label = remote_url or ProjectDiscovery.extract_project_name(root_path or "")
         return Classification("root", "project", "project", _git_key(kind, remote_url, root_path),
@@ -495,7 +547,7 @@ def classify(
     if m:
         return _collapse_from_encoded(
             m.group("enc"), m.group("uuid"), session_cwds, enc_index, exists, home,
-            resolve,
+            resolve, reference_paths=ref_paths,
         )
 
     # 3. Any other <tmp>/claude-* path (macOS, Linux, $TMPDIR — #161) is
@@ -510,7 +562,8 @@ def classify(
         seg = d[len(proj_root):].split("/", 1)[0]
         if seg.startswith("-"):
             return _collapse_from_encoded(seg, None, session_cwds, enc_index,
-                                          exists, home, resolve)
+                                          exists, home, resolve,
+                                          reference_paths=ref_paths)
 
     # 5. D2 — home-level dotfolders and tooling (~/.config, ~/.claude/plugins…).
     if d.startswith(home + "/."):
@@ -527,7 +580,7 @@ def classify(
             return _orphan(sub, "noise")
 
     # 7. Real dir under a container → project root, or a nested child.
-    anchor = anchor_of_realpath(d)
+    anchor = anchor_of_realpath(d, resolve if fixes else None)
     if anchor is None:
         return _orphan("degenerate", "degenerate")
 
@@ -540,7 +593,8 @@ def classify(
     # A gitless dir inside a throwaway repo (#161) follows that repo.
     if anchor.key.startswith("git_root:"):
         throwaway = _throwaway_git(anchor.path, session_cwds, enc_index,
-                                   exists, home, resolve)
+                                   exists, home, resolve,
+                                   reference_paths=ref_paths)
         if throwaway is not None:
             return throwaway
 
@@ -557,6 +611,37 @@ def classify(
     return Classification("B", "subdir", "nest", anchor.key, anchor.label, "subdir")
 
 
+def _fold_git_root(
+    root: str,
+    git_remote_roots: dict[str, str] | None,
+    resolve=None,
+    ambiguous_roots: set[str] | frozenset[str] = frozenset(),
+) -> str | None:
+    """The ``git_remote:`` project key a historical ``git_root`` folds into.
+
+    Evidence is the SAME path, never a name guess: either the stored registry
+    (``git_remote_roots``: ``known_git_roots`` / a ``git_remote`` workspace on
+    that exact root) or the path resolving today to a remote (``resolve`` —
+    the store's identity memory, which also recalls a removed worktree's
+    recorded repo). A remote-less repo or an ambiguous path folds nowhere; an
+    ambiguous path never falls back to ``resolve`` (the registry may still
+    remember one of its remotes).
+    """
+    if not root:
+        return None
+    norm = root.rstrip("/") or "/"
+    if norm in ambiguous_roots:
+        return None
+    key = (git_remote_roots or {}).get(norm)
+    if key and key.startswith("git_remote:"):
+        return key
+    ident = (resolve or resolve_dir)(root)
+    if ident is not None and ident.kind == "git_remote" \
+            and ident.key.startswith("git_remote:"):
+        return ident.key
+    return None
+
+
 def _throwaway_git(
     root: str,
     session_cwds: dict[str, str],
@@ -565,6 +650,7 @@ def _throwaway_git(
     home: str | None = None,
     resolve=None,
     _depth: int = 0,
+    reference_paths: tuple[str, ...] = (),
 ) -> Classification | None:
     """How a remote-less git repo at ``root`` is shown when it is not a
     project (#161).
@@ -572,7 +658,9 @@ def _throwaway_git(
     A repo in a harness scratchpad collapses into the session's project (the
     same resolution as the gitless scratchpad around it); one elsewhere in a
     harness's ``<tmp>/claude-<uid>`` dir is tooling; one under an OS temp root
-    (``_TEMP_ROOTS``) is ``temporary``. ``None``: a project.
+    (``_TEMP_ROOTS``) is ``temporary``. ``reference_paths`` is forwarded to a
+    scratchpad collapse (the reference-container rule itself is checked by the
+    callers: ``classify`` step 0 and ``_target``). ``None``: a project.
     """
     if not root:
         return None
@@ -580,7 +668,7 @@ def _throwaway_git(
     if m:
         return _collapse_from_encoded(
             m.group("enc"), m.group("uuid"), session_cwds, enc_index, exists, home,
-            resolve, _depth)
+            resolve, _depth, reference_paths=reference_paths)
     if is_harness_tool_path(root):
         return _orphan("home_config", "tool")
     return _orphan("temporary", "noise") if temp_git_root(root) else None
@@ -609,6 +697,7 @@ def _collapse_from_encoded(
     home: str | None = None,
     resolve=None,
     _depth: int = 0,
+    reference_paths: tuple[str, ...] = (),
 ) -> Classification:
     """Resolve a harness folder to the real project it collapses onto.
 
@@ -619,15 +708,26 @@ def _collapse_from_encoded(
 
     A session that ran inside an agent's throwaway repo (#161) does not mint
     that repo as a project: it follows the repo's own rule (``_throwaway_git``,
-    one level deep — a deeper chain is shown as temporary).
+    one level deep — a deeper chain is shown as temporary). A session whose
+    real cwd sits inside a ``reference_paths`` container is ``reference``,
+    exactly like the container itself (step 0 of :func:`classify`).
     """
     def _target(anchor: Anchor, path: str, via: str) -> Classification:
+        if FOLD_STALE_GIT_ROOTS and reference_paths and (
+                any(is_under(path, r) for r in reference_paths)
+                or any(is_under(anchor.path, r) for r in reference_paths)):
+            return _orphan("reference", "reference")
+        if FOLD_STALE_GIT_ROOTS \
+                and anchor.key.startswith(("path_hash:", "git_root:")) \
+                and (is_system_path(anchor.path) or is_system_path(path)):
+            return _orphan("temporary", "noise")
         if anchor.key.startswith("git_root:"):
             if _depth >= 1 and (_SCRATCH.match(anchor.path.rstrip("/") + "/")
                                 or temp_git_root(anchor.path)):
                 return _orphan("temporary", "noise")
             throwaway = _throwaway_git(anchor.path, session_cwds, enc_index,
-                                       exists, home, resolve, _depth + 1)
+                                       exists, home, resolve, _depth + 1,
+                                       reference_paths=reference_paths)
             if throwaway is not None:
                 return throwaway
         # A harness whose real project is itself noise (a session run from

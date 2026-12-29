@@ -268,6 +268,28 @@ para la misma ruta no pliega nada. No hace falta tocar la configuración;
 evidencia. El scratchpad de una sesión que corrió dentro de un worktree borrado
 también se pliega en el repo del worktree.
 
+**Identidades viejas, sin configurar.** Una fila histórica `git_root` cuyo
+mismo path hoy resuelve a un remoto de git — registrado en `known_git_roots`
+(incluido el repo de un worktree vinculado), en un workspace `git_remote` del
+mismo path, o en disco hoy — se pliega en ese proyecto `git_remote` al
+clasificar, así un worktree cuenta para su repo aunque su fila vieja no tuviera
+remoto; un path reclamado por dos remotos distintos es ambiguo y no se pliega
+nunca. Una fila `path_hash` cuyo directorio ya no existe resuelve por esa misma
+memoria de identidad. Las raíces de sistema (`/etc`, `/usr`, `/var`, `/bin`,
+`/sbin`) nunca son proyectos para anclas `path_hash` ni `git_root` aunque
+tengan un `.git` (un checkout `git_remote` bajo `/var` o `/usr` conserva su
+repo), y `reference_containers` también aplica dentro del colapso de harness
+(una sesión cuyo cwd real cae dentro de un contenedor de referencia es
+`reference`, nunca un proyecto sintético). `_` y `-` **no** se fusionan:
+`acme/widget-services` y `acme/widget_services` siguen siendo dos proyectos. La
+clasificación es sólo de lectura: no reescribe `workspaces`, `workspace_rollup`,
+las atribuciones ni `known_git_roots` (la pasada pendiente de recuperación de
+worktrees sí puede registrar worktrees borrados en `known_git_roots`).
+Desactivar la constante interna `FOLD_STALE_GIT_ROOTS = False` en
+`hub/cache/portfolio_classifier.py` apaga todos estos arreglos (plegado, rutas
+de sistema, memoria de identidad en `path_hash` y `reference_containers` en el
+colapso de harness) y al reclasificar restaura la clasificación anterior.
+
 **Scratchpads de agentes y repos descartables.** El scratchpad de un agente se
 pliega en el proyecto de la sesión que lo usó, en macOS
 (`/private/tmp/claude-<uid>/…`), en Linux (`/tmp/claude-<uid>/…`) o bajo otra
