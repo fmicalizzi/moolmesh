@@ -1,6 +1,7 @@
 """Tmux observer service: sweeps, signals, LLM phrases and the API document."""
 from __future__ import annotations
 
+import copy
 import re
 import socket
 import threading
@@ -302,6 +303,18 @@ class TmuxService:
         self._summary_recent: list[float] = []
         self._summary_semaphore = threading.BoundedSemaphore(max(
             1, int(getattr(config, "tmux_summary_max_concurrent", 2) or 2)))
+        # Windows whose regeneration is running now (never started twice).
+        self._summary_inflight: set[str] = set()
+        # Windows whose last attempt failed at the LLM (still pending), and
+        # the ones that already used their single automatic retry.
+        self._summary_failed: set[str] = set()
+        self._summary_retried: set[str] = set()
+        self._summary_threads: list[threading.Thread] = []
+        # In the service loop (start()) summaries run in background threads
+        # and the phrase loop never waits for them; direct calls to
+        # refresh_phrases() (tests, one-shot use) wait for the ones they
+        # launched.
+        self._summary_background = False
         self._queue = 0
         self._scheduler = None
         self._retry_after: dict[str, float] = {}
@@ -613,7 +626,7 @@ class TmuxService:
             sig.light = new_light
             if new_light != old_lights.get(raw.key):
                 win_key = f"{raw.host}/{raw.session}/{raw.window_id}"
-                self._summary_dirty.setdefault(win_key, float(now))
+                self._mark_summary_dirty_locked(win_key, now)
         return auto_seen
 
     def _apply_categories(self, raws: dict[str, PaneRaw],
@@ -977,7 +990,7 @@ class TmuxService:
                 if (saved.text != previous_text
                         or saved.detail != previous_detail):
                     with self._lock:
-                        self._summary_dirty.setdefault(win_key, float(now))
+                        self._mark_summary_dirty_locked(win_key, now)
 
         self._maybe_regenerate_summaries(self._clock())
 
@@ -1030,87 +1043,169 @@ class TmuxService:
             return phrase
         return job
 
-    def _maybe_regenerate_summaries(self, now: float) -> None:
-        now = float(now)
+    def _mark_summary_dirty_locked(self, win_key: str, now: float) -> None:
+        """A real change (phrase text/detail or light): the summary is stale.
+
+        Call with ``self._lock`` held. A real change also re-arms the single
+        automatic retry after an LLM failure.
+        """
+        self._summary_dirty.setdefault(win_key, float(now))
+        self._summary_retried.discard(win_key)
+
+    def summary_pending_windows(self) -> set[str]:
+        """Window keys whose summary does not reflect a real change yet."""
         with self._lock:
-            if not self._summary_dirty:
-                return
-            raws = dict(self._raws)
-            signals = dict(self._signals)
-            phrases = dict(self._phrases)
-            dirty = dict(self._summary_dirty)
-            last_map = dict(self._summary_last)
-            recent = [t for t in self._summary_recent if t > now - 60.0]
-            self._summary_recent = recent
+            return (set(self._summary_dirty) | set(self._summary_inflight)
+                    | set(self._summary_failed))
+
+    def wait_summaries(self, timeout: float | None = None) -> None:
+        """Wait for the summary regenerations launched so far."""
+        with self._lock:
+            threads = list(self._summary_threads)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        for thread in threads:
+            remaining = (None if deadline is None
+                         else max(0.0, deadline - time.monotonic()))
+            thread.join(remaining)
+        with self._lock:
+            self._summary_threads = [t for t in self._summary_threads
+                                     if t.is_alive()]
+
+    def _maybe_regenerate_summaries(self, now: float) -> None:
+        """Launch the regenerations that are due, without waiting for them.
+
+        At most the free concurrency capacity (``summary_max_concurrent``
+        minus the ones in flight) and the rest of the per-minute budget are
+        launched per pass; the other dirty windows wait for a later pass.
+        The window list, the snapshot of its panes and the bookkeeping are
+        taken under one lock, so a change that lands while a call runs marks
+        the window dirty again for the next pass.
+        """
+        now = float(now)
         debounce = float(getattr(self.config, "tmux_summary_debounce_s",
                                  15.0) or 0.0)
         max_per_minute = max(1, int(
             getattr(self.config, "tmux_summary_max_per_minute", 12) or 12))
-        budget = max_per_minute - len(recent)
-        if budget <= 0:
-            return
+        max_concurrent = max(1, int(
+            getattr(self.config, "tmux_summary_max_concurrent", 2) or 2))
         muted = self.muted_keys()
-        groups: dict[str, list[PaneRaw]] = {}
-        for raw in raws.values():
-            win_key = f"{raw.host}/{raw.session}/{raw.window_id}"
-            groups.setdefault(win_key, []).append(raw)
-        eligible: list[str] = []
-        drop: list[str] = []
-        for win_key, _since in sorted(dirty.items(),
-                                      key=lambda item: (item[1], item[0])):
-            group = groups.get(win_key)
-            if not group:
-                drop.append(win_key)
-                continue
-            group = sorted(group, key=lambda raw: raw.pane_index)
-            if mute_key(group[0]) in muted:
-                continue
-            last = last_map.get(win_key)
-            if last is not None and (now - last) < debounce:
-                continue
-            eligible.append(win_key)
-            if len(eligible) >= budget:
-                break
+        launched: list[tuple[str, list[PaneRaw]]] = []
         with self._lock:
-            for win_key in drop:
-                self._summary_dirty.pop(win_key, None)
-            if not eligible:
+            self._summary_recent = [t for t in self._summary_recent
+                                    if t > now - 60.0]
+            if not self._summary_dirty:
                 return
-            self._summary_recent.extend([now] * len(eligible))
-            for win_key in eligible:
-                self._summary_last[win_key] = now
+            groups: dict[str, list[PaneRaw]] = {}
+            for raw in self._raws.values():
+                win_key = f"{raw.host}/{raw.session}/{raw.window_id}"
+                groups.setdefault(win_key, []).append(raw)
+            for win_key in [key for key in self._summary_dirty
+                            if key not in groups]:
                 self._summary_dirty.pop(win_key, None)
+            budget = min(max_per_minute - len(self._summary_recent),
+                         max_concurrent - len(self._summary_inflight))
+            if budget <= 0:
+                return
+            for win_key, _since in sorted(self._summary_dirty.items(),
+                                          key=lambda item: (item[1], item[0])):
+                if win_key in self._summary_inflight:
+                    continue
+                group = sorted(groups[win_key],
+                               key=lambda raw: raw.pane_index)
+                if mute_key(group[0]) in muted:
+                    continue
+                last = self._summary_last.get(win_key)
+                if last is not None and (now - last) < debounce:
+                    continue
+                launched.append((win_key, group))
+                if len(launched) >= budget:
+                    break
+            if not launched:
+                return
+            keys = {raw.key for _win, group in launched for raw in group}
+            raws = {key: raw for key, raw in self._raws.items() if key in keys}
+            # Copies: the sweep updates Signals in place.
+            signals = {key: copy.copy(sig)
+                       for key, sig in self._signals.items() if key in keys}
+            phrases = {key: ph for key, ph in self._phrases.items()
+                       if key in keys}
+            for win_key, _group in launched:
+                self._summary_dirty.pop(win_key, None)
+                self._summary_inflight.add(win_key)
+                self._summary_last[win_key] = now
+                self._summary_recent.append(now)
 
-        def regenerate(win_key: str) -> None:
-            group = sorted(groups[win_key], key=lambda raw: raw.pane_index)
-            window_name = group[0].window_name
-            pane_keys = [raw.key for raw in group]
-            with self._summary_semaphore:
-                try:
-                    summary = self._summarize(
-                        window_name, pane_keys, signals, phrases, raws, now)
-                    with self._lock:
-                        previous = self._summaries.get(win_key)
-                        revision = int(getattr(previous, "revision", 0) or 0)
-                        summary.revision = revision + 1
-                        summary.text = redact(summary.text)
-                        summary.error = redact(summary.error)
-                    self.store.save_summary(win_key, summary)
-                    with self._lock:
-                        self._summaries[win_key] = summary
-                except Exception:
-                    log.warning("resumen tmux falló para %s", win_key,
-                                exc_info=True)
-
-        if len(eligible) == 1:
-            regenerate(eligible[0])
-            return
-        threads = [threading.Thread(target=regenerate, args=(win_key,),
-                                    daemon=True) for win_key in eligible]
+        threads = []
+        for win_key, group in launched:
+            thread = threading.Thread(
+                target=self._regenerate_summary,
+                args=(win_key, group, signals, phrases, raws, now),
+                name="tmux-summary", daemon=True)
+            threads.append(thread)
+        with self._lock:
+            self._summary_threads = [t for t in self._summary_threads
+                                     if t.is_alive()] + threads
         for thread in threads:
             thread.start()
-        for thread in threads:
-            thread.join()
+        if not self._summary_background:
+            for thread in threads:
+                thread.join()
+
+    @staticmethod
+    def _summary_is_good(summary: Phrase | None) -> bool:
+        """A summary worth keeping when a later LLM call fails."""
+        if summary is None or not summary.text:
+            return False
+        return bool(getattr(summary, "from_llm", False)) or not summary.error
+
+    def _regenerate_summary(self, win_key: str, group: list[PaneRaw],
+                            signals: dict[str, Signals],
+                            phrases: dict[str, Phrase],
+                            raws: dict[str, PaneRaw],
+                            snapshot_at: float) -> None:
+        try:
+            with self._summary_semaphore:
+                summary = self._summarize(
+                    group[0].window_name, [raw.key for raw in group],
+                    signals, phrases, raws, snapshot_at)
+            failed = bool(getattr(summary, "llm_failed", False))
+            with self._lock:
+                previous = self._summaries.get(win_key)
+                revision = int(getattr(previous, "revision", 0) or 0)
+                if failed and self._summary_is_good(previous):
+                    # Keep the last good summary (same content, time and
+                    # revision); only the error is new.
+                    kept = Phrase(
+                        text=previous.text, generated_at=previous.generated_at,
+                        server=previous.server, error=summary.error,
+                        bullets=list(previous.bullets),
+                        full_text=previous.full_text,
+                        pane_ids=list(previous.pane_ids), revision=revision)
+                    kept.from_llm = True
+                    summary = kept
+                else:
+                    summary.revision = revision + 1
+                summary.text = redact(summary.text)
+                summary.error = redact(summary.error)
+                if failed:
+                    self._summary_failed.add(win_key)
+                    if win_key not in self._summary_retried:
+                        # One automatic retry after the debounce interval
+                        # (counted from this launch); then wait for a real
+                        # change.
+                        self._summary_retried.add(win_key)
+                        self._summary_dirty.setdefault(win_key, snapshot_at)
+                else:
+                    self._summary_failed.discard(win_key)
+                    self._summary_retried.discard(win_key)
+            self.store.save_summary(win_key, summary)
+            with self._lock:
+                self._summaries[win_key] = summary
+        except Exception:
+            log.warning("resumen tmux falló para %s", win_key, exc_info=True)
+        finally:
+            with self._lock:
+                self._summary_inflight.discard(win_key)
 
     @staticmethod
     def _summary_names(window_name: str,
@@ -1224,8 +1319,10 @@ class TmuxService:
                         else _fallback_summary(states))
             summary = Phrase(
                 text=cut_words(redact(privacy(fallback)), SUMMARY_LIMIT),
-                generated_at=self._clock(),
+                generated_at=now,
                 error=redact(privacy(error)) if error else "")
+            # The LLM was asked and failed (not "no client" / "no phrases").
+            summary.llm_failed = bool(llm_mod is not None and error)
             summary.bullets = self._fallback_bullets(items, privacy)
             summary.full_text = self._fallback_full(items, privacy,
                                                     summary.text)
@@ -1256,7 +1353,10 @@ class TmuxService:
             summary.full_text = self._fallback_full(
                 items, privacy, summary.text)
         summary.pane_ids = covered or list(pane_keys)
-        summary.generated_at = self._clock()
+        # The snapshot time (the phrases and lights the prompt was built
+        # from), not the end of the call.
+        summary.generated_at = now
+        summary.from_llm = True
         summary.text = cut_words(redact(privacy(summary.text)),
                                  SUMMARY_LIMIT)
         summary.error = redact(privacy(error)) if error else ""
@@ -1277,6 +1377,7 @@ class TmuxService:
             phrases = dict(self._phrases)
             summaries = dict(self._summaries)
             queue = self._queue
+            pending_windows = self.summary_pending_windows()
         views = [
             PaneView(raw=raw, signals=signals[raw.key],
                      phrase=phrases.get(raw.key),
@@ -1296,7 +1397,8 @@ class TmuxService:
             hosts, views, summaries, llm_status, now,
             agent_url=getattr(self.config, "tmux_dashboard_url", ""),
             hide_project_names=getattr(self.config, "hide_project_names", False),
-            muted=self.muted_keys(), orders=self.orders())
+            muted=self.muted_keys(), orders=self.orders(),
+            pending_windows=pending_windows)
 
     def pane_tail(self, key: str) -> dict:
         with self._lock:
@@ -1339,6 +1441,7 @@ class TmuxService:
     def start(self) -> None:
         self._warn_cloud_servers()
         self._stop.clear()
+        self._summary_background = True
         self._threads = []
         self._start_thread("tmux-local",
                            lambda: self._loop(self.sweep_local,
@@ -1384,3 +1487,4 @@ class TmuxService:
         for thread in self._threads:
             thread.join(timeout=5)
         self._threads = []
+        self.wait_summaries(timeout=5)

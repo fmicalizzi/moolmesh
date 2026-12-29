@@ -227,7 +227,8 @@ def test_invalid_json_and_llm_failure_fall_back_deterministically(
         assert window["summary_bullets"][0] == "R0: frase screen 0"
         assert window["summary_full"]
         assert window["summary_revision"] == 1
-        assert window["summary_pending"] is False
+        # The LLM failed: the window stays pending (one retry is scheduled).
+        assert window["summary_pending"] is True
         assert window["summary_pane_ids"] == [
             f"devbox/%{i + 1}" for i in range(5)]
     finally:
@@ -416,6 +417,13 @@ def test_global_concurrent_cap_is_respected(tmp_path, monkeypatch):
     try:
         service.sweep_local()
         service.refresh_phrases()
+        # Only the free capacity is launched per pass; the rest wait dirty.
+        assert len(fake_llm.summary_calls) == 1
+        pending = [w["summary_pending"] for w in
+                   service.document()["hosts"][0]["sessions"][0]["windows"]]
+        assert pending == [False, True, True]
+        service.refresh_phrases()
+        service.refresh_phrases()
         assert len(fake_llm.summary_calls) == 3
         assert state["peak"] == 1
     finally:
@@ -599,3 +607,414 @@ def test_summary_persistence_round_trip_and_config_defaults(tmp_path,
     assert again.tmux_summary_debounce_s == 20.0
     assert again.tmux_summary_max_concurrent == 1
     assert again.tmux_summary_max_per_minute == 5
+
+
+# --- Regression tests for the E29-b verification findings -------------------
+
+
+def test_pending_ignores_identical_phrase_regeneration(tmp_path, monkeypatch):
+    """Finding 1: pending only reflects real changes (text, detail, light)."""
+    clock = Clock(1000.0)
+    state = {"text": "misma frase", "detail": "d"}
+    panes = [_raw("%1", content="screen")]
+
+    def phrase_fn(now_clock, ctx, summary):
+        return Phrase(state["text"], generated_at=now_clock.now,
+                      detail=state["detail"])
+
+    fake_llm = FakeLLM(clock, phrase_fn=phrase_fn)
+    service, store = _setup(monkeypatch, tmp_path, clock, fake_llm, panes,
+                            client=SimpleNamespace())
+    try:
+        service.sweep_local()
+        service.refresh_phrases()
+        assert _window(service)["summary_pending"] is False
+        assert len(fake_llm.summary_calls) == 1
+
+        # New screen: the phrase is regenerated at T2 with identical text.
+        service.collector.panes = [_raw("%1", content="screen 2")]
+        clock.now = 1100.0
+        service.sweep_local()
+        service.refresh_phrases()
+        assert service._phrases["devbox/%1"].generated_at == 1100.0
+        # Same text and detail: the phrase does not mark the window dirty.
+        assert "devbox/lab/@1" not in service._summary_dirty
+        calls = len(fake_llm.summary_calls)
+        updated = _window(service)["summary_updated_at"]
+        clock.now = 1200.0
+        service.refresh_phrases()
+        assert service._phrases["devbox/%1"].generated_at == 1200.0
+        assert service.summary_pending_windows() == set()
+        window = _window(service)
+        assert window["summary_pending"] is False
+        assert window["summary_updated_at"] == updated < 1200.0
+        assert len(fake_llm.summary_calls) == calls
+
+        # A real detail change marks it pending until the next regeneration.
+        service.collector.panes = [_raw("%1", content="screen 3")]
+        state["detail"] = "otro detalle"
+        clock.now = 1300.0
+        service._summary_last["devbox/lab/@1"] = 1295.0   # inside debounce
+        service.sweep_local()
+        service.refresh_phrases()
+        assert len(fake_llm.summary_calls) == calls
+        assert _window(service)["summary_pending"] is True
+        clock.now = 1310.0
+        service.refresh_phrases()
+        assert len(fake_llm.summary_calls) == calls + 1
+        assert _window(service)["summary_pending"] is False
+
+        # A real text change too.
+        service.collector.panes = [_raw("%1", content="screen 4")]
+        state["text"] = "frase nueva"
+        clock.now = 1320.0
+        service.sweep_local()
+        service.refresh_phrases()
+        assert _window(service)["summary_pending"] is True
+        clock.now = 1330.0
+        service.refresh_phrases()
+        assert len(fake_llm.summary_calls) == calls + 2
+        assert _window(service)["summary_pending"] is False
+    finally:
+        store.close()
+
+
+def _gated_service(monkeypatch, tmp_path, clock, windows, config,
+                   phrase_state):
+    gate = threading.Event()
+    lock = threading.Lock()
+    stats = {"inflight": 0, "peak": 0, "starts": []}
+    panes = [_raw(f"%{i + 1}", widx=i, wid=f"@{i + 1}", wname=f"w{i}",
+                  content=f"screen {i}") for i in range(windows)]
+
+    def phrase_fn(now_clock, ctx, summary):
+        return Phrase(f"{ctx[:12]} v{phrase_state['v']}",
+                      generated_at=now_clock.now)
+
+    def slow_summary(now_clock, client, window_name, texts):
+        with lock:
+            stats["inflight"] += 1
+            stats["peak"] = max(stats["peak"], stats["inflight"])
+            stats["starts"].append((now_clock.now, window_name))
+        gate.wait(5.0)
+        with lock:
+            stats["inflight"] -= 1
+        return Phrase("resumen " + window_name, generated_at=now_clock.now,
+                      bullets=["b"], full_text="full", bullet_panes=[0])
+
+    fake_llm = FakeLLM(clock, phrase_fn=phrase_fn, summary_fn=slow_summary)
+    service, store = _setup(monkeypatch, tmp_path, clock, fake_llm, panes,
+                            config=config, client=SimpleNamespace())
+    service._summary_background = True   # as in the service loop
+    return service, store, fake_llm, gate, stats
+
+
+def _wait_until(predicate, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return predicate()
+
+
+def test_summaries_never_block_the_phrase_loop(tmp_path, monkeypatch):
+    """Finding 2: a slow LLM does not stall refresh_phrases; caps hold."""
+    clock = Clock(1000.0)
+    phrase_state = {"v": 0}
+    config = HubConfig(tmux_denylist_file="", tmux_summary_max_concurrent=2,
+                       tmux_summary_max_per_minute=3,
+                       tmux_summary_debounce_s=15.0)
+    service, store, fake_llm, gate, stats = _gated_service(
+        monkeypatch, tmp_path, clock, 4, config, phrase_state)
+    try:
+        service.sweep_local()
+        started = time.monotonic()
+        service.refresh_phrases()
+        assert time.monotonic() - started < 1.0
+        assert _wait_until(lambda: stats["inflight"] == 2)
+        assert len(service._summary_inflight) == 2
+        windows = service.document()["hosts"][0]["sessions"][0]["windows"]
+        assert all(w["summary_pending"] for w in windows)
+
+        # Further passes keep refreshing phrases while the calls hang, and
+        # neither start more (no free capacity) nor restart in-flight ones.
+        phrase_calls = len(fake_llm.phrase_calls)
+        for step in range(1, 4):
+            clock.now = 1000.0 + 5 * step
+            phrase_state["v"] = step
+            started = time.monotonic()
+            service.refresh_phrases()
+            assert time.monotonic() - started < 1.0
+        assert len(fake_llm.phrase_calls) > phrase_calls
+        assert len(fake_llm.summary_calls) == 2
+        assert stats["peak"] == 2
+
+        gate.set()
+        service.wait_summaries(timeout=5.0)
+        assert service._summary_inflight == set()
+
+        # Free capacity again, but the per-minute cap (3) allows one more.
+        clock.now = 1020.0
+        service.refresh_phrases()
+        service.wait_summaries(timeout=5.0)
+        assert len(fake_llm.summary_calls) == 3
+        clock.now = 1050.0
+        service.refresh_phrases()
+        service.wait_summaries(timeout=5.0)
+        assert len(fake_llm.summary_calls) == 3
+        clock.now = 1061.0
+        service.refresh_phrases()
+        service.wait_summaries(timeout=5.0)
+        assert len(fake_llm.summary_calls) == 5
+        assert stats["peak"] <= 2
+
+        per_window = {}
+        for moment, name in stats["starts"]:
+            per_window.setdefault(name, []).append(moment)
+        for name, moments in per_window.items():
+            assert all(b - a >= 15.0 for a, b in zip(moments, moments[1:])), (
+                name, moments)
+    finally:
+        gate.set()
+        service.wait_summaries(timeout=5.0)
+        store.close()
+
+
+def test_summary_time_is_the_snapshot_and_late_change_stays_dirty(
+        tmp_path, monkeypatch):
+    """Finding 3: summary_updated_at is the snapshot time; a change that
+    lands during the call keeps the window pending and dirty."""
+    clock = Clock(1000.0)
+    config = HubConfig(tmux_denylist_file="")
+    service, store, fake_llm, gate, stats = _gated_service(
+        monkeypatch, tmp_path, clock, 1, config, {"v": 0})
+    tracker = LightTracker(clock)
+    service._attention_tracker = tracker
+    try:
+        service.sweep_local()
+        service.refresh_phrases()
+        assert _wait_until(lambda: stats["inflight"] == 1)
+        # While the call runs (30 s later): the pane's light changes.
+        clock.now = 1030.0
+        tracker.light = LIGHT_RED
+        tracker.changed_at = 1030.0
+        service.sweep_local()
+        # Dirty, debounce elapsed and capacity free (2 - 1), but in flight:
+        # never started twice.
+        service.refresh_phrases()
+        time.sleep(0.05)
+        assert len(fake_llm.summary_calls) == 1
+        assert stats["peak"] == 1
+        gate.set()
+        service.wait_summaries(timeout=5.0)
+        window = _window(service)
+        assert window["summary_updated_at"] == 1000.0
+        assert window["summary_pending"] is True
+        assert "devbox/lab/@1" in service._summary_dirty
+
+        clock.now = 1035.0
+        service.refresh_phrases()
+        service.wait_summaries(timeout=5.0)
+        assert len(fake_llm.summary_calls) == 2
+        window = _window(service)
+        assert window["summary_updated_at"] == 1035.0
+        assert window["summary_pending"] is False
+    finally:
+        gate.set()
+        service.wait_summaries(timeout=5.0)
+        store.close()
+
+
+def test_llm_failure_keeps_last_good_summary_and_retries_once(
+        tmp_path, monkeypatch):
+    """Finding 5: keep the good summary, flag the error, one retry only."""
+    clock = Clock(1000.0)
+    state = {"text": "uno", "fail": False}
+    panes = [_raw("%1", role_label="ROL", content="screen")]
+
+    def phrase_fn(now_clock, ctx, summary):
+        return Phrase(state["text"], generated_at=now_clock.now)
+
+    def summary_fn(now_clock, client, window_name, texts):
+        if state["fail"]:
+            raise RuntimeError("llm caído")
+        return Phrase(f"resumen {state['text']}", generated_at=now_clock.now,
+                      bullets=["bueno"], full_text="completo bueno",
+                      bullet_panes=[0])
+
+    fake_llm = FakeLLM(clock, phrase_fn=phrase_fn, summary_fn=summary_fn)
+    service, store = _setup(monkeypatch, tmp_path, clock, fake_llm, panes,
+                            client=SimpleNamespace())
+    try:
+        service.sweep_local()
+        service.refresh_phrases()
+        good = _window(service)
+        assert good["summary"] == "resumen uno"
+        assert good["summary_revision"] == 1
+
+        state.update(text="dos", fail=True)
+        clock.now = 1015.0
+        service.refresh_phrases()
+        assert len(fake_llm.summary_calls) == 2
+        window = _window(service)
+        assert window["summary"] == "resumen uno"
+        assert window["summary_bullets"] == ["ROL: bueno"]
+        assert window["summary_full"] == "completo bueno"
+        assert window["summary_revision"] == 1
+        assert window["summary_updated_at"] == 1000.0
+        assert window["summary_error"] == "llm caído"
+        assert window["summary_pending"] is True
+        assert store.load_summaries()["devbox/lab/@1"].text == "resumen uno"
+
+        # Exactly one retry, after the debounce interval; no storm.
+        for moment in range(1020, 1200, 5):
+            clock.now = float(moment)
+            service.refresh_phrases()
+        assert len(fake_llm.summary_calls) == 3
+        window = _window(service)
+        assert window["summary"] == "resumen uno"
+        assert window["summary_pending"] is True
+
+        # The LLM is back and a real change arrives: a fresh summary.
+        state.update(text="tres", fail=False)
+        clock.now = 1200.0
+        service.refresh_phrases()
+        assert len(fake_llm.summary_calls) == 4
+        window = _window(service)
+        assert window["summary"] == "resumen tres"
+        assert window["summary_revision"] == 2
+        assert window["summary_error"] is None
+        assert window["summary_pending"] is False
+    finally:
+        store.close()
+
+
+def test_llm_failure_retry_recovers_without_new_change(tmp_path, monkeypatch):
+    """Finding 5: the single retry can recover once the LLM is back."""
+    clock = Clock(1000.0)
+    state = {"fail": True}
+
+    def summary_fn(now_clock, client, window_name, texts):
+        if state["fail"]:
+            raise RuntimeError("llm caído")
+        return Phrase("resumen bueno", generated_at=now_clock.now,
+                      bullets=["b"], full_text="f", bullet_panes=[0])
+
+    fake_llm = FakeLLM(clock, summary_fn=summary_fn)
+    service, store = _setup(monkeypatch, tmp_path, clock, fake_llm,
+                            [_raw("%1", content="s")],
+                            client=SimpleNamespace())
+    try:
+        service.sweep_local()
+        service.refresh_phrases()
+        window = _window(service)
+        assert window["summary"].startswith("1 pane:")   # no good one yet
+        assert window["summary_error"] == "llm caído"
+        assert window["summary_pending"] is True
+        state["fail"] = False
+        clock.now = 1010.0
+        service.refresh_phrases()
+        assert len(fake_llm.summary_calls) == 1
+        clock.now = 1015.0
+        service.refresh_phrases()
+        assert len(fake_llm.summary_calls) == 2
+        window = _window(service)
+        assert window["summary"] == "resumen bueno"
+        assert window["summary_error"] is None
+        assert window["summary_pending"] is False
+        assert window["summary_revision"] == 2
+    finally:
+        store.close()
+
+
+def test_service_layer_masks_and_redacts_stored_bullets(tmp_path,
+                                                        monkeypatch):
+    """Finding 4 (service layer): what is stored is already masked."""
+    clock = Clock(1000.0)
+    token = "ghp_" + "b" * 24
+    panes = [_raw("%1", wname="acme", path="/tmp/acme", content="acme",
+                  role_label="ROL acme")]
+
+    def summary_fn(now_clock, client, window_name, texts):
+        return Phrase(f"resumen acme {token}", generated_at=now_clock.now,
+                      bullets=[f"viñeta acme {token}"],
+                      full_text=f"completo acme {token}", bullet_panes=[0])
+
+    fake_llm = FakeLLM(clock, summary_fn=summary_fn)
+    config = HubConfig(hide_project_names=True, tmux_denylist_file="")
+    service, store = _setup(monkeypatch, tmp_path, clock, fake_llm, panes,
+                            config=config, client=SimpleNamespace())
+    saved = []
+    original = store.save_summary
+
+    def spy(key, summary):
+        saved.append((summary.text, list(summary.bullets),
+                      summary.full_text))
+        return original(key, summary)
+    store.save_summary = spy
+    try:
+        service.sweep_local()
+        service.refresh_phrases()
+        assert len(saved) == 1
+        text, bullets, full = saved[0]
+        blob = json.dumps([text, bullets, full], ensure_ascii=False)
+        alias = masked_label("acme", True)
+        assert "acme" not in blob.lower()
+        assert token not in blob
+        assert bullets[0].startswith("ROL " + alias)
+        assert alias in full
+    finally:
+        store.close()
+
+
+def _doc_window(summaries, hide=True, wname="acme"):
+    raw = _raw("%1", wname=wname, path=f"/tmp/{wname}")
+    views = [PaneView(raw, Signals("QUIETO", LIGHT_GREY),
+                      Phrase("frase", generated_at=100.0))]
+    doc = api_document([HostStatus("devbox", True)], views, summaries, {},
+                       100.0, hide_project_names=hide)
+    return doc["hosts"][0]["sessions"][0]["windows"][0]
+
+
+def test_document_layer_masks_and_redacts_raw_summary_bullets():
+    """Finding 4 (document layer): a raw stored summary is masked on read."""
+    token = "ghp_" + "c" * 24
+    summaries = {"devbox/lab/@1": Phrase(
+        f"resumen acme {token}", generated_at=100.0,
+        bullets=[f"ROL acme: viñeta acme {token}"],
+        full_text=f"completo acme {token}", revision=1)}
+    window = _doc_window(summaries)
+    alias = masked_label("acme", True)
+    blob = json.dumps([window["summary"], window["summary_bullets"],
+                       window["summary_full"]], ensure_ascii=False)
+    assert "acme" not in blob.lower()
+    assert token not in blob
+    assert "[REDACTADO]" in window["summary_bullets"][0]
+    assert window["summary_bullets"][0].startswith(f"ROL {alias}:")
+    assert alias in window["summary_full"]
+    assert "[REDACTADO]" in window["summary_full"]
+
+
+def test_bullets_and_full_are_cut_again_after_masking():
+    """Finding 6: aliases longer than the real names are cut by word."""
+    words = " ".join(["ab"] * 52)            # 155 characters
+    full_words = " ".join(["ab"] * 132)      # 395 characters
+    assert len(words) <= 160 and len(full_words) <= 400
+    summaries = {"devbox/lab/@1": Phrase(
+        "resumen ab", generated_at=100.0, bullets=[words, "corta"],
+        full_text=full_words, revision=1)}
+    window = _doc_window(summaries, wname="ab")
+    alias = masked_label("ab", True)
+    masked_bullet = " ".join([alias] * 52)
+    masked_full = " ".join([alias] * 132)
+    bullet = window["summary_bullets"][0]
+    assert 0 < len(bullet) <= 160
+    assert masked_bullet.startswith(bullet)
+    assert masked_bullet[len(bullet)] == " "
+    assert window["summary_bullets"][1] == "corta"
+    full = window["summary_full"]
+    assert 0 < len(full) <= 400
+    assert masked_full.startswith(full)
+    assert masked_full[len(full)] == " "
+    assert "ab" not in full.replace(alias, "")

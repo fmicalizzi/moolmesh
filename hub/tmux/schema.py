@@ -384,12 +384,15 @@ def api_schema() -> dict[str, Any]:
                                                 "summary_pending": {
                                                     "type": "boolean",
                                                     "description": (
-                                                        "True when some pane "
-                                                        "of the window has a "
-                                                        "phrase, detail or "
-                                                        "light newer than "
-                                                        "the stored summary, "
-                                                        "or when there is no "
+                                                        "True when the window "
+                                                        "has a real phrase, "
+                                                        "detail or light "
+                                                        "change not yet in "
+                                                        "the summary, a "
+                                                        "regeneration in "
+                                                        "flight or a failed "
+                                                        "last attempt, or "
+                                                        "when there is no "
                                                         "summary yet."
                                                     ),
                                                 },

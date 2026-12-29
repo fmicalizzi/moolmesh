@@ -208,6 +208,13 @@ def collapse(text: object) -> str:
     return " ".join(str(text or "").split())
 
 
+# Window summary limits (re-exported by ``hub.tmux.summary``).
+SUMMARY_LIMIT = 120
+SUMMARY_BULLET_LIMIT = 160
+SUMMARY_MAX_BULLETS = 4
+SUMMARY_FULL_LIMIT = 400
+
+
 def cut_words(text: str, limit: int) -> str:
     """Cut ``text`` to at most ``limit`` characters without splitting a word."""
     clean = collapse(text)
@@ -254,8 +261,15 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                  orders: dict[str, list[str]] | None = None, *,
                  agent_url: str = "",
                  hide_project_names: bool = False,
-                 muted: set[str] | None = None) -> dict[str, Any]:
+                 muted: set[str] | None = None,
+                 pending_windows: set[str] | None = None) -> dict[str, Any]:
     """The ``/api/tmux`` JSON document (contract version 1).
+
+    ``pending_windows`` is the service's set of window keys
+    (``"<host>/<session>/<window_id>"``) whose summary has a real change
+    not yet reflected (dirty, in flight or last attempt failed); with it
+    ``summary_pending`` is exact. Without it (direct callers) pending is
+    estimated from phrase and light timestamps.
 
     ``summaries`` maps ``"<host>/<session>/<window_id>"`` to the window's
     summary. ``agent_url`` is the base URL of the sessions view ("" means
@@ -465,7 +479,7 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                     w["summary"] = cut_words(
                         mask_visible_names(redact(summ.text),
                                            global_mask_names,
-                                           hide_project_names), 120)
+                                           hide_project_names), SUMMARY_LIMIT)
                     w["summary_age_s"] = _age(now, summ.generated_at)
                     w["summary_updated_at"] = (
                         summary_time if summ.generated_at else None)
@@ -473,20 +487,29 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                         getattr(summ, "revision", 0) or 0)
                     w["summary_pane_ids"] = list(
                         getattr(summ, "pane_ids", []) or [])
-                    bullets = list(getattr(summ, "bullets", []) or [])[:4]
-                    w["summary_bullets"] = [
-                        mask_visible_names(redact(bullet), global_mask_names,
-                                           hide_project_names)
-                        for bullet in bullets]
-                    w["summary_full"] = mask_visible_names(
+                    bullets = list(getattr(summ, "bullets", []) or [])
+                    # Masked aliases can be longer than the real names:
+                    # cut again by word after masking.
+                    masked_bullets = [
+                        cut_words(mask_visible_names(
+                            redact(bullet), global_mask_names,
+                            hide_project_names), SUMMARY_BULLET_LIMIT)
+                        for bullet in bullets[:SUMMARY_MAX_BULLETS]]
+                    w["summary_bullets"] = [b for b in masked_bullets if b]
+                    w["summary_full"] = cut_words(mask_visible_names(
                         redact(getattr(summ, "full_text", "") or ""),
-                        global_mask_names, hide_project_names)
+                        global_mask_names, hide_project_names),
+                        SUMMARY_FULL_LIMIT)
                     w["summary_error"] = (
                         mask_visible_names(redact(summ.error),
                                            global_mask_names,
                                            hide_project_names)
                         if summ.error else None)
-                    w["summary_pending"] = latest > summary_time
+                    if pending_windows is not None:
+                        w["summary_pending"] = (
+                            f"{hs.host}/{sname}/{w['id']}" in pending_windows)
+                    else:
+                        w["summary_pending"] = latest > summary_time
                 else:
                     w["summary_pending"] = bool(panes_out)
                 ordered = sorted(

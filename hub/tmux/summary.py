@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY, LIGHT_RED,
                             LIGHTS, STATE_ACTIVE, STATE_DEAD, STATE_ERROR,
-                            STATE_IDLE, STATE_STUCK, STATE_WAITING, collapse,
+                            STATE_IDLE, STATE_STUCK, STATE_WAITING,
+                            SUMMARY_BULLET_LIMIT, SUMMARY_FULL_LIMIT,
+                            SUMMARY_LIMIT, SUMMARY_MAX_BULLETS, collapse,
                             cut_words)
 
-SUMMARY_LIMIT = 120
-SUMMARY_BULLET_LIMIT = 160
-SUMMARY_MAX_BULLETS = 4
-SUMMARY_FULL_LIMIT = 400
+__all__ = ["SUMMARY_LIMIT", "SUMMARY_BULLET_LIMIT", "SUMMARY_MAX_BULLETS",
+           "SUMMARY_FULL_LIMIT", "LIGHT_LABELS", "STATE_LABELS",
+           "state_label", "fallback_summary", "cut_words"]
 
 LIGHT_LABELS = {
     LIGHT_RED: "pide permiso",
