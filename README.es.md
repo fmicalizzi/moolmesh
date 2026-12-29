@@ -644,7 +644,7 @@ La vista muestra máquina → sesión → ventana → pane, con:
 - una **API para agentes** — `GET /api/tmux` acepta `?light=rojo|ambar|verde|gris`, `?attention=1` (rojo y ámbar, como `only_attention` de la herramienta MCP) y `?host=<nombre>`, combinados con AND: se podan las ventanas, sesiones y hosts vacíos, `counts` mantiene los totales globales y un campo `filter` repite lo pedido. Un valor incorrecto o un parámetro o host desconocido responde `400` con `{"error", "param", "accepted"}`. `GET /api/tmux/schema` sirve un JSON Schema del documento (descripción de cada campo y los enums de `state`, `attention`, `light`, `category` y `activity`), enlazado desde el documento como `schema_url`; `version` sigue en `1`. Sin parámetros, el documento no cambia salvo por `schema_url`;
 - la **herramienta MCP `get_tmux_overview`**, que lee la misma foto desde `tmux.db` en sólo lectura (nunca recolecta tmux, llama al LLM ni incluye texto de pantalla).
 
-**Privacidad.** Antes de mandar nada al LLM se redactan secretos: tokens (`sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`), `Bearer`, JWT, claves privadas, líneas `KEY=` / `TOKEN=` / `SECRET=` / `PASSWORD=` y cadenas largas hex/base64. Un pane cuyo directorio coincide con la lista de privacidad activa no manda contenido y muestra "oculto por privacidad". `[tmux] privacy` elige esa lista para la vista `/tmux`: `shared` (por defecto) oculta la `denylist_file` compartida, `own` usa `privacy_terms` más `privacy_file` (`~/.moolmesh/tmux-privacy-denylist.txt`), y `off` no oculta nada; la lista elegida decide tanto lo que oculta la vista como lo que `/tmux` manda al LLM (la pantalla del pane y los mensajes de sesión de `events.db`, igual redactados), y un LLM de nube registra un aviso cuando el modo no es `shared`. Sólo el MCP `get_tmux_overview` (y el resto de MoolMesh) aplica siempre la denylist compartida. `[workspace] hide_project_names` (por defecto `false`) enmascara los nombres de proyecto y ventana en la superficie visible (API, vista, panel en vivo y eventos) y sirve claves de ventana con hash (`host:session:#<sha1(name)[:10]>`), resolviéndolas al escribir. La API key nunca va al config: se lee al ejecutar de `key_env`, o de un archivo (`key_file`) y una variable (`key_var`).
+**Privacidad.** Antes de mandar nada al LLM se redactan secretos: tokens (`sk-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`), `Bearer`, JWT, claves privadas, líneas `KEY=` / `TOKEN=` / `SECRET=` / `PASSWORD=` y cadenas largas hex/base64. Un pane cuyo directorio coincide con la lista de privacidad activa no manda contenido y muestra "oculto por privacidad". `[tmux] privacy` elige esa lista para la vista `/tmux`: `shared` (por defecto) oculta la `denylist_file` compartida, `own` usa `privacy_terms` más `privacy_file` (`~/.moolmesh/tmux-privacy-denylist.txt`), y `off` no oculta nada; la lista elegida decide tanto lo que oculta la vista como lo que `/tmux` manda al LLM (la pantalla del pane y los mensajes de sesión de `events.db`, igual redactados), y un LLM de nube registra un aviso cuando el modo no es `shared`. `[tmux] privacy_match` mantiene la comparación `substring` por defecto o elige `segment` (el término tiene que ser igual a un segmento ENTERO de la ruta separado por `/`); `mool tmux privacy-check [--json]` informa el modo activo y a cuántos panes oculta cada término, sin imprimir rutas ni nombres. Sólo el MCP `get_tmux_overview` (y el resto de MoolMesh) aplica siempre la denylist compartida. `[workspace] hide_project_names` (por defecto `false`) enmascara los nombres de proyecto y ventana en la superficie visible (API, vista, panel en vivo y eventos) y sirve claves de ventana con hash (`host:session:#<sha1(name)[:10]>`), resolviéndolas al escribir. La API key nunca va al config: se lee al ejecutar de `key_env`, o de un archivo (`key_file`) y una variable (`key_var`).
 
 **Estado.** Un SQLite nuevo y separado — `~/.moolmesh/tmux.db` — guarda la foto actual, el historial con retención, `tmux_seen` (marcas de visto, se podan a los 2 días), `tmux_muted` (ventanas silenciadas), `tmux_order` (orden personalizado de pestañas por sesión), `tmux_feed` (frase ya redactada, `tú escribiendo` y eventos 📨 indicación — nunca el texto escrito ni la pantalla) y `tmux_review` (finalizaciones `para_revisar` pendientes, restauradas entre reinicios mientras sigan frescas). `POST /api/tmux/seen`, `POST /api/tmux/mute` y `POST /api/tmux/order` son sólo JSON, `application/json`, con verificación de mismo origen, y sólo escriben ese estado en `tmux.db`; nunca tocan tmux, `events.db`, `workspace.db`, `github.db` ni datos de proveedores. El observador no toca `events.db`, `workspace.db` ni `github.db`, y el texto de las pantallas nunca se guarda.
 
@@ -652,6 +652,7 @@ La vista muestra máquina → sesión → ventana → pane, con:
 
 ```bash
 mool tmux status [--json]              # una línea por pane, o el documento JSON de /api/tmux
+mool tmux privacy-check [--json]       # conteo de panes ocultos por término, sin rutas ni nombres
 mool tmux serve [--host H] [--port P]  # servidor sólo-tmux: /tmux, /api/tmux, /api/tmux/schema, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute, /api/tmux/order
 mool tmux demo [--stop]                # sesión falsa y desechable mool-demo; --stop la borra
 ```
@@ -674,6 +675,7 @@ history_days = 7
 feed_hours = 24                  # ventana de historial del panel en vivo
 review_expires_minutes = 60      # el ámbar de la regla A vence a la 1 h
 denylist_file = "~/.moolmesh/privacy-denylist.txt"
+privacy_match = "substring"      # o "segment": segmento ENTERO de la ruta separado por /
 dashboard_url = ""               # base del enlace a la sesión del agente
 ssh_options = []
 muted = []                       # claves host:sesión:ventana ocultas al LLM y al panel en vivo
@@ -966,6 +968,8 @@ Comandos:
   workspace ...          Eje Workspace: backfill, list, session, sessions, touches,
                          rollup, classify, portfolio, delivery, root add|list|remove
   tmux status [--json]   Una línea por pane, o el documento JSON de /api/tmux con --json
+  tmux privacy-check [--json]
+                         Conteo de panes ocultos por término, sin rutas ni nombres
   tmux serve [--host H] [--port P]
                          Servidor sólo-tmux: /tmux, /api/tmux, /api/tmux/schema, /api/tmux/activity, /api/tmux/pane, /health, POST /api/tmux/seen, /api/tmux/mute, /api/tmux/order
   tmux demo [--stop]     Crear o borrar una sesión tmux falsa y desechable

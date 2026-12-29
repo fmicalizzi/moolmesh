@@ -54,6 +54,10 @@ DEFAULT_STALE_AFTER_MINUTES = 60
 # Default for `[daemon] full_text_max_chars` (issue #52): characters of full
 # text stored per event (head + tail kept over it).
 DEFAULT_FULL_TEXT_MAX_CHARS = 256_000
+# How a privacy term matches a pane path in `[tmux]`: substring (default,
+# the historical behaviour) or whole path segment.
+TMUX_PRIVACY_MATCH_DEFAULT = "substring"
+TMUX_PRIVACY_MATCHES = ("substring", "segment")
 
 
 @dataclass
@@ -259,6 +263,8 @@ class HubConfig:
     tmux_privacy: str = "shared"
     tmux_privacy_terms: list[str] = field(default_factory=list)
     tmux_privacy_file: str = "~/.moolmesh/tmux-privacy-denylist.txt"
+    # "substring" (default, unchanged) or "segment" (whole path segment).
+    tmux_privacy_match: str = TMUX_PRIVACY_MATCH_DEFAULT
     tmux_dashboard_url: str = ""
     tmux_ssh_options: list[str] = field(default_factory=list)
     tmux_llm_servers: list[dict[str, Any]] = field(default_factory=list)
@@ -684,6 +690,9 @@ def _serialize_toml(config: HubConfig) -> str:
     if config.tmux_privacy_file != tmux_defaults.tmux_privacy_file:
         tmux_lines.append(
             f'privacy_file = "{_toml_escape(config.tmux_privacy_file)}"')
+    if config.tmux_privacy_match != tmux_defaults.tmux_privacy_match:
+        tmux_lines.append(
+            f'privacy_match = "{_toml_escape(config.tmux_privacy_match)}"')
     if config.tmux_dashboard_url != tmux_defaults.tmux_dashboard_url:
         tmux_lines.append(
             f'dashboard_url = "{_toml_escape(config.tmux_dashboard_url)}"')
@@ -1130,6 +1139,13 @@ def load_config() -> HubConfig:
                     config.tmux_privacy_file = raw
                 else:
                     _tmux_warn("privacy_file")
+            if "privacy_match" in tmux:
+                raw = tmux["privacy_match"]
+                if isinstance(raw, str) and raw.strip().lower() in (
+                        TMUX_PRIVACY_MATCHES):
+                    config.tmux_privacy_match = raw.strip().lower()
+                else:
+                    _tmux_warn("privacy_match")
             if "dashboard_url" in tmux:
                 raw = tmux["dashboard_url"]
                 if isinstance(raw, str):

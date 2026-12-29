@@ -2724,21 +2724,26 @@ def _apply_shared_tmux_privacy(views, summaries) -> None:
     """Re-apply the shared privacy denylist to stored tmux views.
 
     ``[tmux] privacy = "own" | "off"`` only changes what the /tmux view shows;
-    the MCP tool keeps hiding the shared denylist: those panes become private
-    (no phrase, no project, no location) and their windows lose the summary.
+    the MCP tool keeps hiding the shared denylist (with the configured
+    ``privacy_match`` mode): those panes become private (no phrase, no
+    project, no location) and their windows lose the summary.
     """
     from hub.config import load_config
     from hub.tmux.signals import is_private, load_denylist
 
     try:
-        shared_path = load_config().tmux_denylist_file
+        config = load_config()
+        shared_path = config.tmux_denylist_file
+        privacy_match = getattr(config, "tmux_privacy_match", "substring")
     except Exception:  # noqa: BLE001 - a broken config keeps the default
         shared_path = "~/.moolmesh/privacy-denylist.txt"
+        privacy_match = "substring"
     terms = load_denylist(Path(shared_path).expanduser()) if shared_path else []
     if not terms:
         return
     for view in views:
-        if view.signals.private or not is_private(view.raw.path or "", terms):
+        if view.signals.private or not is_private(
+                view.raw.path or "", terms, privacy_match):
             continue
         view.signals.private = True
         view.signals.project = ""

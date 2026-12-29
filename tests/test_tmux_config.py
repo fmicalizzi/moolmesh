@@ -23,6 +23,7 @@ def test_tmux_defaults():
     assert config.tmux_history_days == 7
     assert config.tmux_feed_hours == 24
     assert config.tmux_denylist_file == "~/.moolmesh/privacy-denylist.txt"
+    assert config.tmux_privacy_match == "substring"
     assert config.tmux_dashboard_url == ""
     assert config.tmux_ssh_options == []
     assert config.tmux_llm_servers == []
@@ -225,3 +226,16 @@ def test_tmux_privacy_keys_parse_and_round_trip(tmp_path, monkeypatch):
     assert again.tmux_privacy == "own" and again.tmux_privacy_terms == ["acme"]
     path.write_text('[tmux]\nprivacy = "everything"\n', encoding="utf-8")
     assert load_config().tmux_privacy == "shared"
+
+
+def test_tmux_privacy_match_parse_round_trip_and_invalid(tmp_path, monkeypatch):
+    path = _use_tmp_config(tmp_path, monkeypatch)
+    path.write_text('[tmux]\nprivacy_match = "segment"\n', encoding="utf-8")
+    config = load_config()
+    assert config.tmux_privacy_match == "segment"
+    save_config(config)
+    assert 'privacy_match = "segment"' in path.read_text(encoding="utf-8")
+    assert load_config().tmux_privacy_match == "segment"
+    for raw in ('"whole"', '"SubString"', "3", "true", '""'):
+        path.write_text(f"[tmux]\nprivacy_match = {raw}\n", encoding="utf-8")
+        assert load_config().tmux_privacy_match == "substring", raw

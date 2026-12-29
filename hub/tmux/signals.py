@@ -6,7 +6,8 @@ import re
 import time
 from pathlib import Path
 
-from hub.config import masked_label
+from hub.config import (TMUX_PRIVACY_MATCH_DEFAULT, TMUX_PRIVACY_MATCHES,
+                        masked_label)
 from hub.log import get
 from hub.tmux.location import describe
 from hub.tmux.model import (LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY, LIGHT_RED,
@@ -58,9 +59,51 @@ def bottom(text: str, n: int = 15) -> list[str]:
     return lines[-n:] if n > 0 else []
 
 
-def is_private(path: str, terms: list[str]) -> bool:
+def privacy_match_mode(match: str | None) -> str:
+    """Effective privacy match mode; anything unknown falls back to substring."""
+    word = str(match or "").strip().lower()
+    return word if word in TMUX_PRIVACY_MATCHES else TMUX_PRIVACY_MATCH_DEFAULT
+
+
+def is_private(path: str, terms: list[str],
+               match: str = TMUX_PRIVACY_MATCH_DEFAULT) -> bool:
+    """Whether ``path`` matches any privacy term.
+
+    ``substring`` (default) keeps the historical case-insensitive substring
+    comparison. ``segment`` requires a term to equal a whole ``/``-separated
+    segment of the path (case-insensitive; surrounding spaces in the term are
+    ignored); a term containing ``/`` never equals a single segment.
+    """
     low = (path or "").lower()
+    if privacy_match_mode(match) == "segment":
+        segments = low.split("/")
+        for term in terms:
+            needle = str(term).strip().lower()
+            if needle and needle in segments:
+                return True
+        return False
     return any(term.lower() in low for term in terms if term)
+
+
+def privacy_report(paths: list[str], terms: list[str],
+                   match: str = TMUX_PRIVACY_MATCH_DEFAULT) -> dict:
+    """Per-term privacy counts over paths; never returns paths or pane data."""
+    mode = privacy_match_mode(match)
+    clean_paths = [str(path or "") for path in paths]
+    clean_terms = [str(term) for term in terms if str(term).strip()]
+    per_term = [
+        {"term": term,
+         "panes": sum(1 for path in clean_paths
+                      if is_private(path, [term], mode))}
+        for term in clean_terms
+    ]
+    return {
+        "match": mode,
+        "panes": len(clean_paths),
+        "private": sum(1 for path in clean_paths
+                       if is_private(path, clean_terms, mode)),
+        "terms": per_term,
+    }
 
 
 def load_denylist(path: str | Path) -> list[str]:
@@ -93,12 +136,14 @@ class SignalTracker:
                  denylist: list[str] | None = None,
                  home: str = str(Path.home()),
                  local_hosts: set[str] | None = None,
-                 clock=time.time, patterns=None):
+                 clock=time.time, patterns=None,
+                 privacy_match: str = TMUX_PRIVACY_MATCH_DEFAULT):
         self.stuck_after = stuck_after
         self.silent_after = silent_after
         self.idle_agent_after = idle_agent_after
         self.hide_project_names = hide_project_names
         self.denylist = list(denylist or [])
+        self.privacy_match = privacy_match_mode(privacy_match)
         self.home = home
         self.local_hosts = set(local_hosts) if local_hosts is not None else None
         self.clock = clock
@@ -183,7 +228,7 @@ class SignalTracker:
                 reasons.append("trabajando")
 
         path = raw.path or ""
-        private = is_private(path, self.denylist)
+        private = is_private(path, self.denylist, self.privacy_match)
         if private:
             project = ""
             location = ""
