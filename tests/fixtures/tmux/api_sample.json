@@ -97,6 +97,7 @@
          "phrase_age_s": 20,
          "phrase_error": "",
          "private": false,
+         "role_label": "ORQUESTADOR",
          "agent": {
           "provider": "claude",
           "session_id": "sess-acme-1",
@@ -136,6 +137,7 @@
          "phrase_age_s": 900,
          "phrase_error": "",
          "private": false,
+         "role_label": "",
          "agent": null
         }
        ]
@@ -195,6 +197,7 @@
          "phrase_age_s": 40,
          "phrase_error": "",
          "private": false,
+         "role_label": "",
          "agent": {
           "provider": "opencode",
           "session_id": "ses-globex-7",
@@ -236,6 +239,7 @@
          "phrase_age_s": 50,
          "phrase_error": "timeout del servidor; se conserva la frase anterior",
          "private": false,
+         "role_label": "",
          "agent": null
         }
        ]
@@ -295,6 +299,7 @@
          "phrase_age_s": null,
          "phrase_error": "",
          "private": false,
+         "role_label": "",
          "agent": null
         },
         {
@@ -328,6 +333,7 @@
          "phrase_age_s": 300,
          "phrase_error": "",
          "private": true,
+         "role_label": "",
          "agent": null
         }
        ]

@@ -57,6 +57,7 @@ views[2].signals.agent = AgentLink("opencode", "ses-globex-7", "globex tests", "
                                    confidence="probable", last_event_at=NOW - 12)
 views[0].signals.agent.last_event_at = NOW - 30
 views[0].signals.provider = "claude"
+views[0].raw.role_label = "ORQUESTADOR"
 views[2].signals.provider = "opencode"
 for view, loc in zip(views, ["proyecto acme", "proyecto acme", "proyecto globex",
                               "proyecto globex", "proyecto widget-services", ""]):

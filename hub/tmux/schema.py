@@ -388,6 +388,7 @@ def api_schema() -> dict[str, Any]:
                                                             "seen",
                                                             "changed_ago_s",
                                                             "unchanged_since_s",
+                                                            "role_label",
                                                             "phrase",
                                                             "phrase_age_s",
                                                             "phrase_error",
@@ -651,6 +652,20 @@ def api_schema() -> dict[str, Any]:
                                                                     "unchanged "
                                                                     "screen, or "
                                                                     "null."
+                                                                ),
+                                                            },
+                                                            "role_label": {
+                                                                "type": "string",
+                                                                "description": (
+                                                                    "Optional "
+                                                                    "visible "
+                                                                    "label from "
+                                                                    "the tmux "
+                                                                    "user option "
+                                                                    "@rol; "
+                                                                    "empty "
+                                                                    "when "
+                                                                    "unset."
                                                                 ),
                                                             },
                                                             "phrase": {

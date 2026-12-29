@@ -106,6 +106,25 @@ def test_api_document_without_attention_is_grey_and_muted_label():
     assert doc["counts"]["quietos"] == 1
 
 
+def test_api_document_exposes_role_label_and_masks_it():
+    plain_raw = _raw("%1")
+    plain = api_document([HostStatus("devbox", True)],
+                         [PaneView(plain_raw, Signals("QUIETO", LIGHT_GREY))],
+                         {}, {}, 100.0)
+    pane = plain["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+    assert pane["role_label"] == ""
+
+    raw = _raw("%2")
+    raw.window_name = "acme"
+    raw.role_label = "W1 · acme"
+    doc = api_document([HostStatus("devbox", True)],
+                       [PaneView(raw, Signals("QUIETO", LIGHT_GREY))],
+                       {}, {}, 100.0, hide_project_names=True)
+    pane = doc["hosts"][0]["sessions"][0]["windows"][0]["panes"][0]
+    assert pane["role_label"].startswith("W1 · hidden:")
+    assert "acme" not in pane["role_label"]
+
+
 def test_api_document_orders_panes_by_tmux_index_and_labels_tmux_id():
     views = [
         PaneView(_raw("%1", widx=1, wid="@1", top=0, left=0, pidx=0), Signals("QUIETO", LIGHT_GREY)),

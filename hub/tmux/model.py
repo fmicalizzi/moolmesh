@@ -116,6 +116,7 @@ class PaneRaw:
     client_activity: int = 0          # newest client activity in the session (epoch)
     input_hash: str = ""              # sha1 of the user's unsent input (never the text)
     role: str = ""                    # tmux user option @mool-role (pane, else window/session); "" = auto
+    role_label: str = ""              # tmux user option @rol (pane, else window/session): visible label
     proc_args: list[str] = field(default_factory=list)  # matched process_args substrings only (never full args)
 
     @property
@@ -255,7 +256,7 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                             "attention", "typing", "light", "reason", "reasons",
                             "provider", "state_since_s",
                             "finished_ago_s", "seen", "changed_ago_s",
-                            "unchanged_since_s",
+                            "unchanged_since_s", "role_label",
                             "phrase", "phrase_age_s", "phrase_error",
                             "private", "agent": null | {"provider",
                             "session_id", "name", "status", "confidence",
@@ -277,7 +278,9 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
     tmux index; a window's ``index`` and its panes' order never change.
     With ``hide_project_names`` window ``name``/``label`` are masked, the
     window ``mute_key`` is ``<host>:<session>:#<sha1(name)[:10]>`` and
-    visible text masks the known project/window names.
+    visible text masks the known project/window names. ``role_label`` is the
+    pane's optional ``@rol`` label (empty when unset), redacted and masked
+    like the other visible text.
     """
     counts = {light: 0 for light in LIGHTS}
     counts.update({"te_necesita": 0, "para_revisar": 0,
@@ -367,7 +370,9 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
             "phrase": mask(ph.text) if ph else "",
             "phrase_age_s": _age(now, ph.generated_at) if ph else None,
             "phrase_error": mask(ph.error) if ph else "",
-            "private": sig.private, "agent": agent})
+            "private": sig.private,
+            "role_label": mask(raw.role_label) if raw.role_label else "",
+            "agent": agent})
     out_hosts = []
     orders_map = orders or {}
     for hs in hosts:

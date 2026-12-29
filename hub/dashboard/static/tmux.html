@@ -355,6 +355,8 @@
   .chip-light .dot { width: 8px; height: 8px; }
   .chip-reason { color: var(--amber); border-color: rgba(245,165,36,.35); }
   .chip-project { color: var(--text); }
+  .chip-role-label { color: var(--text); border-color: rgba(200,184,138,.45); background: rgba(200,184,138,.08); font-weight: 600; }
+  .pane-line .chip-role-label, .pane-medium-line .chip-role-label, .pane-compact .chip-role-label { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip-agent { color: var(--cyan); border-color: rgba(92,168,160,.45); }
   a.chip-agent:hover { color: var(--text); border-color: var(--cyan); }
   .pane-foot { font-size: 10px; color: var(--muted); margin-top: 6px; }
@@ -1186,6 +1188,19 @@
     return el('span', 'cat-tag cat-tag-' + cat, CATEGORY_LABELS[cat] || CATEGORY_LABELS.otro);
   }
 
+  function roleLabelText(pane) {
+    if (!pane || pane.role_label === null || pane.role_label === undefined) return '';
+    return String(pane.role_label).trim();
+  }
+
+  function roleLabelChip(pane) {
+    var text = roleLabelText(pane);
+    if (!text) return null;
+    var chip = el('span', 'chip chip-role-label', text);
+    chip.title = '@rol: ' + text;
+    return chip;
+  }
+
   function typingChip(pane) {
     if (!pane || pane.typing !== true) return null;
     return el('span', 'chip chip-typing', '✍️ escribiendo');
@@ -1295,6 +1310,8 @@
     var ag = pane.agent || null;
     var top = el('div', 'pane-top');
     top.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, winIndex)));
+    var agentRole = roleLabelChip(pane);
+    if (agentRole) top.appendChild(agentRole);
     top.appendChild(categoryTag('agente'));
     var provider = agentProviderLabel(pane);
     if (priv) provider = 'agente';
@@ -1366,6 +1383,8 @@
   function renderInlinePane(pane, row, priv, winIndex, light, cat, withCommand) {
     var line = el('div', 'pane-line');
     line.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, winIndex)));
+    var inlineRole = roleLabelChip(pane);
+    if (inlineRole) line.appendChild(inlineRole);
     line.appendChild(dot(light));
     if (withCommand && pane.command) {
       line.appendChild(el('span', 'pane-cmd-line', pane.command));
@@ -1383,6 +1402,8 @@
   function renderMediumPane(pane, row, priv, winIndex, light) {
     var head = el('div', 'pane-medium-line');
     head.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, winIndex)));
+    var mediumRole = roleLabelChip(pane);
+    if (mediumRole) head.appendChild(mediumRole);
     head.appendChild(dot(light));
     if (pane.command) head.appendChild(el('span', 'pane-cmd-line', pane.command));
     var mediumStateAge = paneStateAgeChip(pane);
@@ -1407,7 +1428,8 @@
     row.appendChild(dot(light));
     var minTyping = typingChip(pane);
     if (minTyping) row.appendChild(minTyping);
-    var text = paneTmuxId(pane, winIndex) + ' · shell' + (location ? ' · ' + location : '');
+    var minimalRole = roleLabelText(pane);
+    var text = paneTmuxId(pane, winIndex) + (minimalRole ? ' · ' + minimalRole : '') + ' · shell' + (location ? ' · ' + location : '');
     row.appendChild(el('span', 'pane-minimal-line', text));
     var reason = paneReasonText(pane);
     if (reason) row.appendChild(el('span', 'pane-reason pane-reason-minimal', reason));
@@ -1466,6 +1488,8 @@
     row.setAttribute('tabindex', '0');
     row.appendChild(dot(light));
     row.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, winIndex)));
+    var compactRole = roleLabelChip(pane);
+    if (compactRole) row.appendChild(compactRole);
     row.appendChild(el('span', 'pane-compact-provider', compactPaneProvider(pane, priv)));
     var phrase = el('span', 'pane-compact-phrase' + (priv ? ' private-text' : ''), compactPanePhraseText(pane, priv));
     phrase.title = panePhraseText(pane);
@@ -2133,6 +2157,8 @@
     head.appendChild(dot(light));
     head.appendChild(hostAbbrevBadge(host, 'board-card-host'));
     head.appendChild(el('span', 'pane-tmux-id', paneTmuxId(pane, entry ? entry.window_index : null)));
+    var boardRole = roleLabelChip(pane);
+    if (boardRole) head.appendChild(boardRole);
     var provider = agentProviderLabel(pane);
     if (priv) provider = 'agente';
     head.appendChild(el('span', 'agent-provider board-card-provider', provider));
@@ -2453,6 +2479,8 @@
     addSignalRow(sigSec, 'Ubicación',
       pane.location && String(pane.location).trim() ? String(pane.location) : '—');
     addSignalRow(sigSec, 'Comando', pane.command ? String(pane.command) : '—');
+    var dialogRole = roleLabelText(pane);
+    if (dialogRole) addSignalRow(sigSec, 'Rol (@rol)', dialogRole);
     var changedAgo = numberOrNull(pane.changed_ago_s);
     var unchangedAgo = numberOrNull(pane.unchanged_since_s);
     if (changedAgo !== null) {

@@ -30,26 +30,28 @@ class FakeRunner:
 def _row(session="lab", widx=0, wname="work", wid="@1", pid="%1", pidx=0,
          ppid=100, cmd="bash", path="/tmp/acme", active=1, dead=0,
          activity=1000, width=80, height=24, title="title", top=0, left=0,
-         wactive=0, attached=0, role=""):
+         wactive=0, attached=0, role="", rol=""):
     return "\t".join(str(x) for x in (
         session, widx, wname, wid, pid, pidx, top, left, ppid, cmd, path,
-        active, dead, activity, width, height, wactive, attached, role, title))
+        active, dead, activity, width, height, wactive, attached, role, rol,
+        title))
 
 
 def test_list_format_order_and_title_last():
     fields = LIST_FORMAT.split("\t")
     assert fields[0] == "#{session_name}" and fields[-1] == "#{pane_title}"
-    assert fields[4] == "#{pane_id}" and len(fields) == 20
+    assert fields[4] == "#{pane_id}" and len(fields) == 21
     assert fields[6] == "#{pane_top}" and fields[7] == "#{pane_left}"
     assert fields[16] == "#{window_active}"
     assert fields[17] == "#{session_attached}"
     assert fields[18] == "#{@mool-role}"
+    assert fields[19] == "#{@rol}"
     assert all(f.startswith("#{") and f.endswith("}") for f in fields)
 
 
 def test_parse_list_panes_keeps_tab_in_title_and_skips_broken_line():
     good = _row(pid="%7", title="one\ttwo\tthree", top=20, left=80,
-                wactive=1, attached=2)
+                wactive=1, attached=2, role="Supervisado", rol="W1 · T-07")
     broken = "\t".join(["lab", "not-int", "w", "@1", "%8", "0", "1", "bash",
                         "/tmp", "1", "0", "1", "80", "24", "t"])
     panes = parse_list_panes("\n".join([good, "", broken]) + "\n", "devbox")
@@ -59,6 +61,7 @@ def test_parse_list_panes_keeps_tab_in_title_and_skips_broken_line():
     assert raw.pane_id == "%7" and raw.title == "one\ttwo\tthree"
     assert raw.pane_top == 20 and raw.pane_left == 80
     assert raw.window_active is True and raw.session_attached == 2
+    assert raw.role == "supervisado" and raw.role_label == "W1 · T-07"
     assert raw.active is True and raw.dead is False
     assert raw.window_activity == 1000 and raw.content == ""
 
@@ -69,12 +72,28 @@ def test_parse_list_panes_old_formats_default_new_fields():
                           "80", "24", "title"])
     legacy = "\t".join(["lab", "0", "work", "@1", "%2", "0", "100", "bash",
                         "/tmp/acme", "1", "0", "1000", "80", "24", "title"])
+    old_with_role = "\t".join(["lab", "0", "work", "@1", "%4", "0", "10",
+                               "20", "100", "bash", "/tmp/acme", "1", "0",
+                               "1000", "80", "24", "0", "0", "silencioso",
+                               "title"])
     bad = _row(pid="%3", top="abc", left="", wactive="x", attached="y")
-    panes = parse_list_panes("\n".join([previous, legacy, bad]), "devbox")
-    assert [p.pane_id for p in panes] == ["%1", "%2", "%3"]
-    assert [(p.pane_top, p.pane_left) for p in panes] == [(10, 20), (0, 0), (0, 0)]
+    panes = parse_list_panes(
+        "\n".join([previous, legacy, bad, old_with_role]), "devbox")
+    assert [p.pane_id for p in panes] == ["%1", "%2", "%3", "%4"]
+    assert [(p.pane_top, p.pane_left) for p in panes] == [
+        (10, 20), (0, 0), (0, 0), (10, 20)]
     assert [(p.window_active, p.session_attached) for p in panes] == [
-        (False, 0), (False, 0), (False, 0)]
+        (False, 0), (False, 0), (False, 0), (False, 0)]
+    assert [p.role for p in panes] == ["", "", "", "silencioso"]
+    assert [p.role_label for p in panes] == ["", "", "", ""]
+
+
+def test_parse_list_panes_reads_optional_role_label():
+    row = _row(pid="%1", role="Auto", rol="  META-ORQUESTADOR (dueño)  ")
+    pane = parse_list_panes(row, "devbox")[0]
+    assert pane.role == "auto"
+    assert pane.role_label == "META-ORQUESTADOR (dueño)"
+    assert parse_list_panes(_row(pid="%2"), "devbox")[0].role_label == ""
 
 
 def test_parse_client_activity_takes_max_per_session():

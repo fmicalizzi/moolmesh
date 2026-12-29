@@ -99,6 +99,8 @@ def test_api_schema_enums_come_from_the_code_constants():
     assert pane["properties"]["light"]["enum"] == list(model_module.LIGHTS)
     assert pane["properties"]["category"]["enum"] == list(
         model_module.CATEGORIES)
+    assert pane["properties"]["role_label"]["type"] == "string"
+    assert "role_label" in pane["required"]
     assert set(pane["properties"]["attention"]["enum"]) == {
         attention_module.ATT_NEEDS, attention_module.ATT_REVIEW,
         attention_module.ATT_NONE}

@@ -55,6 +55,12 @@ def test_tmux_page_shows_tmux_ids_and_window_title_separator():
     assert "index + ' · ' + name" in raw
 
 
+def test_tmux_page_shows_optional_role_label():
+    raw = _html()
+    for needle in ("role_label", "roleLabelChip", "chip-role-label"):
+        assert needle in raw, f"missing {needle!r}"
+
+
 def test_tmux_page_has_pane_categories_and_confidence():
     raw = _html()
     for needle in ("agente", "monitor_sistema", "monitor_flujo", "servidor",
