@@ -4076,15 +4076,34 @@ class WorkspaceStore:
                 for repo_dir, wt in parse_worktree_adds(text, cwd, True):
                     _claim(repo_dir, wt, "worktree_add")
 
-        claimed_paths = set(claims)
+        rows_out = []
+        for wt, idents in sorted(claims.items()):
+            if wt in registered or os.path.lexists(wt):
+                continue
+            if not any(d == wt or d.startswith(wt.rstrip(os.sep) + os.sep)
+                       for d in gone):
+                continue
+            if len(idents) != 1:
+                counts["conflicting"] += 1
+                continue
+            key, kind, remote = next(iter(idents))
+            main = mains.get(wt)
+            source = ("git_worktrees" if "git_worktrees" in sources[wt]
+                      else "worktree_add")
+            counts[source] += 1
+            rows_out.append((wt, key, kind, remote, main, source, now, now))
 
-        def _claimed_path(d: str) -> bool:
+        registered_claims = {r[0] for r in rows_out}
+
+        def _registered_claim_path(d: str) -> bool:
             return any(d == wt or d.startswith(wt.rstrip(os.sep) + os.sep)
-                       for wt in claimed_paths)
+                       for wt in registered_claims)
 
         # A gone directory already attributed to a repo keeps that identity
-        # unless worktree evidence names a repo for it (the stronger claim).
-        seeded = [r for r in seeded if not _claimed_path(r[0])]
+        # unless worktree evidence actually registers a repo for it (a claim
+        # discarded as conflicting, already known or still on disk leaves the
+        # stored attribution in place).
+        seeded = [r for r in seeded if not _registered_claim_path(r[0])]
         if seeded:
             with self._lock:
                 try:
@@ -4102,22 +4121,6 @@ class WorkspaceStore:
             registered |= {r[0] for r in seeded}
         counts["attributed"] = len(seeded)
 
-        rows_out = []
-        for wt, idents in sorted(claims.items()):
-            if wt in registered or os.path.lexists(wt):
-                continue
-            if not any(d == wt or d.startswith(wt.rstrip(os.sep) + os.sep)
-                       for d in gone):
-                continue
-            if len(idents) != 1:
-                counts["conflicting"] += 1
-                continue
-            key, kind, remote = next(iter(idents))
-            main = mains.get(wt)
-            source = ("git_worktrees" if "git_worktrees" in sources[wt]
-                      else "worktree_add")
-            counts[source] += 1
-            rows_out.append((wt, key, kind, remote, main, source, now, now))
         with self._lock:
             try:
                 self._conn.executemany(
@@ -4392,7 +4395,8 @@ class WorkspaceStore:
         # into the git_remote recorded for its exact root_path. Sources are the
         # known_git_roots registry (including a linked worktree's recorded
         # repo) and any git_remote workspace on that same root. A path claimed
-        # by two different remotes is ambiguous and folds nowhere.
+        # by two different remotes is recorded as ambiguous and folds nowhere
+        # (classify never uses the map nor resolve for it).
         git_remote_roots: dict[str, str] = {}
         ambiguous_roots: set[str] = set()
 
@@ -4411,8 +4415,6 @@ class WorkspaceStore:
         for _wid, kind, _remote, root_path, _dirp, wkey in ws_rows:
             if kind == "git_remote":
                 _note_remote(root_path, wkey)
-        for p in ambiguous_roots:
-            git_remote_roots.pop(p, None)
 
         # A session's cwd resolves through the identity memory (#149), so a
         # harness of a session that ran in a removed worktree anchors at its
@@ -4443,6 +4445,7 @@ class WorkspaceStore:
                 session_cwds=session_cwds, enc_index=enc_index, home=home,
                 reference_paths=ref_paths, resolve=_resolve,
                 git_remote_roots=git_remote_roots,
+                ambiguous_git_roots=ambiguous_roots,
             )
             classified.append((wid, c))
 

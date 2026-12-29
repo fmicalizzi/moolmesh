@@ -5,9 +5,12 @@ Synthetic fixtures only (acme/globex), HOME is a tmp dir, no network.
 """
 from __future__ import annotations
 
+import hashlib
 import shutil
 import sqlite3
 from datetime import timezone
+
+import pytest
 
 import hub.cache.portfolio_classifier as pc
 import hub.cache.workspace_store as ws
@@ -39,11 +42,15 @@ def _home(tmp_path, monkeypatch):
 
 
 def _classify(kind, root_path=None, dir_path=None, remote_url=None, *,
-              home, session_cwds=None, enc_index=None, reference_paths=()):
+              home, session_cwds=None, enc_index=None, reference_paths=(),
+              resolve=None, git_remote_roots=None,
+              ambiguous_git_roots=frozenset()):
     return classify(
         kind, remote_url, root_path, dir_path,
         session_cwds=session_cwds or {}, enc_index=enc_index or {},
         home=str(home), reference_paths=tuple(reference_paths),
+        resolve=resolve, git_remote_roots=git_remote_roots,
+        ambiguous_git_roots=ambiguous_git_roots,
     )
 
 
@@ -53,7 +60,7 @@ def _mkworktree(repo, wt, name="widget-services-wt-12"):
     (admin / "gitdir").write_text(f"{wt / '.git'}\n")
     (admin / "commondir").write_text("../..\n")
     (admin / "HEAD").write_text("ref: refs/heads/fix/wt-12\n")
-    wt.mkdir(parents=True)
+    wt.mkdir(parents=True, exist_ok=True)
     (wt / ".git").write_text(f"gitdir: {admin}\n")
     return admin
 
@@ -381,3 +388,201 @@ def test_reclassification_is_read_layer_and_reversible(tmp_path, monkeypatch):
         assert _durable_snapshot(db) == durable
     finally:
         store.close()
+
+
+# ── H1: discarded worktree claims do not drop attributed identities ─────
+
+def test_conflicting_worktree_claims_keep_attributed_seed(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    repo_a = _mkrepo(home / "dev", "widget-services",
+                     "git@github.com:acme/widget-services.git")
+    repo_b = _mkrepo(home / "dev", "globex-widget",
+                     "git@github.com:acme/globex-widget.git")
+    wt = home / "dev" / "shared-wt"
+    _mkworktree(repo_a, wt, name="widget-wt")
+    _mkworktree(repo_b, wt, name="globex-wt")
+    events = tmp_path / "events.db"
+    EventStore(db_path=events).close()
+    store = WorkspaceStore(tmp_path / "workspace.db")
+    try:
+        alpha = WorkspaceIdentity(
+            key="git_remote:github.com/acme/widget-services",
+            kind="git_remote", remote_url="github.com/acme/widget-services",
+            root_path=str(repo_a))
+        beta = WorkspaceIdentity(
+            key="git_remote:github.com/acme/globex-widget",
+            kind="git_remote", remote_url="github.com/acme/globex-widget",
+            root_path=str(repo_b))
+        store.record_attribution("s1", "claude", str(wt / "src" / "a.py"),
+                                 alpha)
+        store.record_attribution("s2", "claude", str(repo_b / "b.py"), beta)
+        # A removed path_hash candidate makes the recovery pass inspect claims.
+        gone_path = wt / "src"
+        digest = hashlib.sha256(str(gone_path).encode()).hexdigest()[:16]
+        gone_ident = WorkspaceIdentity(key=f"path_hash:{digest}",
+                                       kind="path_hash",
+                                       dir_path=str(gone_path))
+        store.record_attribution("s3", "claude", str(gone_path / "c.py"),
+                                 gone_ident)
+        shutil.rmtree(wt)
+        counts = store._recover_worktree_roots(events)
+        known = store._conn.execute(
+            "SELECT workspace_key, kind, source FROM known_git_roots"
+            " WHERE root_path = ?", (str(wt / "src"),)).fetchone()
+        memory_key = store._identity_memory().resolve(str(wt / "src")).key
+    finally:
+        store.close()
+    assert counts["conflicting"] == 1
+    assert counts["attributed"] == 1
+    assert known == (alpha.key, "git_remote", "attributed")
+    assert memory_key == alpha.key
+
+
+# ── H2: system roots only hide path_hash / git_root anchors ─────────────
+
+@pytest.mark.parametrize("cwd", ["/var/www/site", "/usr/local/src/tool"])
+def test_git_remote_checkout_under_system_root_is_still_its_repo(cwd):
+    home = "/Users/u"
+    key = "git_remote:github.com/acme/widget-services"
+    ident = WorkspaceIdentity(key=key, kind="git_remote",
+                              remote_url="github.com/acme/widget-services",
+                              root_path=cwd)
+
+    def resolve(path):
+        return ident if path == cwd else resolve_dir(path)
+
+    scratch = f"/tmp/claude-1000/{path_encode(cwd)}/{UUID}/scratchpad"
+    c = _classify("path_hash", dir_path=scratch, home=home,
+                  session_cwds={UUID: cwd}, resolve=resolve)
+    assert (c.category, c.role, c.project_key, c.resolved_via) == (
+        "A", "collapse", key, "session_cwd")
+
+
+def test_git_root_anchor_under_system_root_is_still_noise():
+    home = "/Users/u"
+    cwd = "/etc/profile.d"
+    ident = WorkspaceIdentity(key="git_root:/etc", kind="git_root",
+                              root_path="/etc")
+
+    def resolve(path):
+        return ident if path == cwd else resolve_dir(path)
+
+    scratch = f"/tmp/claude-1000/{path_encode(cwd)}/{UUID}/scratchpad"
+    c = _classify("path_hash", dir_path=scratch, home=home,
+                  session_cwds={UUID: cwd}, resolve=resolve)
+    assert (c.role, c.subtype, c.resolved_via) == (
+        "orphan", "temporary", "noise")
+
+
+# ── H3: an ambiguous path (two remotes) never folds ─────────────────────
+
+def test_ambiguous_path_with_two_remotes_never_folds(tmp_path, monkeypatch):
+    home = _home(tmp_path, monkeypatch)
+    repo = _mkrepo(home / "dev", "widget-services",
+                   "git@github.com:acme/widget-services.git")
+    alpha = WorkspaceIdentity(
+        key="git_remote:github.com/acme/widget-services", kind="git_remote",
+        remote_url="github.com/acme/widget-services", root_path=str(repo))
+    beta = WorkspaceIdentity(
+        key="git_remote:github.com/acme/globex-widget", kind="git_remote",
+        remote_url="github.com/acme/globex-widget", root_path=str(repo))
+    legacy = WorkspaceIdentity(key=f"git_root:{repo}", kind="git_root",
+                               root_path=str(repo))
+    events = tmp_path / "events.db"
+    events.touch()
+    store = WorkspaceStore(tmp_path / "workspace.db")
+    try:
+        store.upsert_workspace(alpha)
+        store.upsert_workspace(beta)
+        store.upsert_workspace(legacy)
+        # Also record one of the remotes in known_git_roots: the resolve
+        # fallback must not resurrect a fold for an ambiguous path either.
+        with store._lock:
+            store._conn.execute(
+                """INSERT INTO known_git_roots
+                       (root_path, workspace_key, kind, remote_url, main_root,
+                        source, first_seen, updated_at)
+                   VALUES (?, ?, 'git_remote', 'github.com/acme/widget-services',
+                           NULL, 'resolved', '2026-01-01', '2026-01-01')""",
+                (str(repo), alpha.key),
+            )
+            store._conn.commit()
+        store.classify_workspaces(events)
+        row = store._conn.execute(
+            """SELECT c.role, c.project_key, c.resolved_via
+                 FROM workspace_classification c
+                 JOIN workspaces w ON w.id = c.workspace_id
+                WHERE w.workspace_key = ?""",
+            (legacy.key,),
+        ).fetchone()
+    finally:
+        store.close()
+    assert row == ("project", legacy.key, "self")
+
+
+# ── H4: the reversibility switch also covers the path_hash memory fix ───
+
+def test_path_hash_identity_memory_is_reversible(tmp_path, monkeypatch):
+    home = "/Users/u"
+    away = f"{home}/shared/demos/maquinas"
+    remote_key = "git_remote:github.com/acme/widget-services"
+    ident = WorkspaceIdentity(key=remote_key, kind="git_remote",
+                              remote_url="github.com/acme/widget-services",
+                              root_path=away)
+
+    def resolve(path):
+        return ident if path == away else resolve_dir(path)
+
+    monkeypatch.setattr(pc, "FOLD_STALE_GIT_ROOTS", True)
+    on = _classify("path_hash", dir_path=away, home=home, resolve=resolve)
+    monkeypatch.setattr(pc, "FOLD_STALE_GIT_ROOTS", False)
+    off = _classify("path_hash", dir_path=away, home=home, resolve=resolve)
+    assert (on.role, on.project_key, on.resolved_via) == (
+        "project", remote_key, "self")
+    assert off.project_key != remote_key
+    assert off.resolved_via != "self"
+
+
+# ── reference containers do not depend on the removed redundant check ───
+
+def test_remote_less_repo_under_reference_container_is_reference():
+    home = "/Users/u"
+    ref = f"{home}/work/reference"
+    repo = f"{ref}/widget-services"
+    c = _classify("git_root", root_path=repo, home=home,
+                  reference_paths=(ref,))
+    assert (c.role, c.subtype, c.resolved_via) == (
+        "orphan", "reference", "reference")
+
+    ident = WorkspaceIdentity(key=f"git_root:{repo}", kind="git_root",
+                              root_path=repo)
+
+    def resolve(path):
+        return ident if path == repo else resolve_dir(path)
+
+    scratch = f"/tmp/claude-1000/{path_encode(repo)}/{UUID}/scratchpad"
+    c2 = _classify("path_hash", dir_path=scratch, home=home,
+                   session_cwds={UUID: repo}, reference_paths=(ref,),
+                   resolve=resolve)
+    assert (c2.role, c2.subtype, c2.resolved_via) == (
+        "orphan", "reference", "reference")
+
+
+def test_switch_covers_system_and_reference_fixes(tmp_path, monkeypatch):
+    home = "/Users/u"
+    ref = f"{home}/work/reference"
+    target = f"{ref}/widget-services"
+    scratch = f"/tmp/claude-1000/-Users-u-work-reference/{UUID}/scratchpad"
+
+    monkeypatch.setattr(pc, "FOLD_STALE_GIT_ROOTS", True)
+    on_etc = _classify("git_root", root_path="/etc", home=home)
+    on_ref = _classify("path_hash", dir_path=scratch, home=home,
+                       session_cwds={UUID: target}, reference_paths=(ref,))
+    monkeypatch.setattr(pc, "FOLD_STALE_GIT_ROOTS", False)
+    off_etc = _classify("git_root", root_path="/etc", home=home)
+    off_ref = _classify("path_hash", dir_path=scratch, home=home,
+                        session_cwds={UUID: target}, reference_paths=(ref,))
+    assert (on_etc.role, on_etc.subtype) == ("orphan", "temporary")
+    assert (off_etc.role, off_etc.project_key) == ("project", "git_root:/etc")
+    assert (on_ref.role, on_ref.subtype) == ("orphan", "reference")
+    assert off_ref.subtype != "reference" and off_ref.role != "orphan"
