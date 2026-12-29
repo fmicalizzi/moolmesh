@@ -586,3 +586,14 @@ def test_switch_covers_system_and_reference_fixes(tmp_path, monkeypatch):
     assert (off_etc.role, off_etc.project_key) == ("project", "git_root:/etc")
     assert (on_ref.role, on_ref.subtype) == ("orphan", "reference")
     assert off_ref.subtype != "reference" and off_ref.role != "orphan"
+
+
+# ── D: noise_subtype honours the reversibility switch ──────────────────
+
+def test_gitless_system_folder_noise_respects_fold_switch(monkeypatch):
+    home = "/Users/u"
+    path = "/etc/widget-services"
+    monkeypatch.setattr(pc, "FOLD_STALE_GIT_ROOTS", True)
+    assert pc.noise_subtype(path, home=home) == "temporary"
+    monkeypatch.setattr(pc, "FOLD_STALE_GIT_ROOTS", False)
+    assert pc.noise_subtype(path, home=home) is None

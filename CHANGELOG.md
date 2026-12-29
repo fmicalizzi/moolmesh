@@ -8,6 +8,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ## [Unreleased]
 
+### Added
+- **`role_label` on `/api/tmux`** — each pane now carries its optional tmux `@rol` label as `role_label` (masked and redacted like the other visible texts, never sent to the LLM and never stored in `tmux.db`), shown as a sober chip on the `/tmux` pane card and popover; the collector accepts 21/20/19/17/15-field `list-panes` rows with safe defaults for the older formats.
+- **Window summary v2** — `summaries` gains additive columns (`bullets_json`, `full_text`, `pane_ids_json`, `revision`) and the `/api/tmux` window exposes `summary_bullets` (up to 4, 160 characters each, one per relevant pane, headed by its `role_label`), `summary_full` (up to 400 characters), `summary_updated_at` (snapshot time), `summary_revision`, `summary_pane_ids`, `summary_error`, `summary_pending` and deterministic `highlights` recomputed on every read. The summary comes from one JSON LLM call with a deterministic fallback, regenerates on real phrase/detail/light changes with a per-window debounce (`summary_debounce_s`) and global caps (`summary_max_concurrent`, `summary_max_per_minute`) in background threads, masks, redacts and word-cuts every text again after masking, and on LLM failure keeps the last good summary with one automatic retry.
+- **`mool tmux privacy-check [--json]` and `[tmux] privacy_match`** — `privacy-check` prints the active privacy mode and match mode, total and private pane counts and how many panes each configured term hides, never paths, names, titles or commands; `privacy_match` selects `substring` (default, unchanged) or `segment` (the term must equal a whole `/`-separated path segment; trimmed and lowercased), applied to the `/tmux` view, the `mool tmux status` one-shot sweep and the MCP overview.
+
+### Changed
+- **Portfolio identity fixes without configuration** — a stale `git_root` folds into the `git_remote` of the same exact path when the evidence is unambiguous (a path claimed by two remotes is never folded), a `path_hash` row whose directory is gone resolves through the identity memory, worktrees count toward their repo, OS system roots (`/etc`, `/usr`, `/var`, `/bin`, `/sbin`) are never projects for `path_hash`/`git_root` anchors (a `git_remote` checkout under `/var` or `/usr` keeps its repo), and `reference_containers` also applies inside the harness collapse. Classification stays read-layer; `FOLD_STALE_GIT_ROOTS = False` turns the fixes off. The Portfolio can therefore show fewer project rows (duplicate keys folded into one); totals are unchanged.
+- **`summary` is cut by word** — the 120-character `summary` never ends mid-word (also after masking), and the v2 bullet and full texts are word-cut again after masking.
+- **`mool tmux status` one-shot sweep respects `privacy = own/off`** — when `tmux.db` is missing or empty, the sweep now uses the view's privacy list (`view_privacy_terms`) and `privacy_match` instead of always applying the shared denylist.
+
+### Fixed
+- **`summary_pending` no longer sticks on `/api/tmux`** — it comes from the service's dirty/in-flight/failed state, so a pane phrase regenerated with the same text and detail does not leave the window pending; `summary_updated_at` records the snapshot time, not the end of the LLM call.
+
+### Upgrade notes
+- `mool daemon restart` (and `mool tmux serve` if you use it) applies the additive migration of the `summaries` table in `tmux.db` (`bullets_json`, `full_text`, `pane_ids_json`, `revision`); existing rows are kept and 1.42 can still read the migrated database.
+- `/api/tmux` only adds optional window fields (`summary_updated_at`, `summary_revision`, `summary_pane_ids`, `summary_bullets`, `summary_full`, `summary_pending`, `summary_error`, `highlights`) and pane `role_label`; `version` stays `1` and a validator written against the previous schema still accepts the document.
+- The Portfolio may show fewer projects because duplicate keys are folded into one; the totals (sessions, active days, touches and outcomes) do not change.
+- With `privacy = own` or `off`, `mool tmux status` in its one-shot sweep (no stored snapshot) now hides what the view hides instead of always applying the shared denylist.
+- New `[tmux]` options and defaults: `privacy_match = "substring"` (`SEGMENT` and ` segment ` are accepted as `segment`), `summary_debounce_s = 15.0`, `summary_max_concurrent = 2`, `summary_max_per_minute = 12`. Defaults are omitted from `config.toml`.
+
 ---
 
 ## [1.42.0] — 2026-12-29
