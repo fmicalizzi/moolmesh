@@ -1,6 +1,6 @@
 # MoolMesh Roadmap
 
-Last updated: December 2026 — v1.42.0
+Last updated: December 2026 — v1.43.0
 
 ---
 
@@ -275,6 +275,7 @@ The rest of the audit decisions ([#36](https://github.com/fmicalizzi/moolmesh/is
 - **v1.40.1**: GraphQL quota fix for the default Projects read. Unchanged boards are skipped with the batched `updatedAt` check (and read in full every `project_full_refresh_minutes`, 30 by default) also with `board_fields = false`: an unchanged board costs ~1 point per cycle and no card pages. Measured on a 28-repo, 3-board install: ~1,150 → ~280 points/hour, same 60 s freshness.
 - **v1.41.0**: Daily with local models. A `qwen_local` digest LLM provider (ordered tailnet/local servers, failover only on network error/502/503/timeout, never to another provider, per-server concurrency cap, thinking off, non-local URLs rejected), `mool digest backfill` (resumable, skips existing L3, own per-server cap, dry-run, timing report), Spanish prompts that forbid inventing and speculating and name real PRs/issues, weekly continuity, and prompt masking under `hide_project_names` and for non-local providers; `force=1` no longer downgrades an L3.
 - **v1.42.0**: Digest export. `mool digest export` writes the digests already stored (it never calls the LLM) as `moolmesh.digest.v1` `.md`/`.json` per repo and period, with a JSON Schema; atomic and idempotent by content hash, one `exported_at` per pair, injective `owner__repo` folders, and masked under `hide_project_names` (narrative included).
+- **v1.43.0**: tmux for the Command Center and Portfolio identity. Pane `role_label` from `@rol`; window summary v2 (`summary_bullets`, `summary_full`, revision/pending/error metadata, per-read `highlights`) from one JSON LLM call with a deterministic fallback, debounced regeneration and global caps, facts only; `mool tmux privacy-check` and `[tmux] privacy_match = "segment"`; read-time Portfolio identity fixes (stale `git_root` folded into its `git_remote`, worktrees to their repo, system paths and reference containers never projects).
 
 ---
 
