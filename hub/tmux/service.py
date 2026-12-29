@@ -239,7 +239,9 @@ class TmuxService:
         terms, self._global_terms = view_privacy_terms(config)
         self.tracker = SignalTracker(
             hide_project_names=config.hide_project_names, denylist=terms,
-            clock=clock, local_hosts={self.local_host})
+            clock=clock, local_hosts={self.local_host},
+            privacy_match=getattr(config, "tmux_privacy_match",
+                                  "substring"))
         att_mod = _attention_module()
         self._attention_tracker = att_mod.AttentionTracker(
             att_mod.Params.for_sweep(

@@ -931,15 +931,16 @@ def cmd_tmux_status(args: argparse.Namespace) -> None:
         from hub.tmux.agents import load_claude_sessions
         from hub.tmux.attention import AttentionTracker, Params
         from hub.tmux.collector import collect_local
-        from hub.tmux.signals import SignalTracker, load_denylist
+        from hub.tmux.signals import SignalTracker
+        from hub.tmux.service import view_privacy_terms
 
         status, panes = collect_local(socket.gethostname())
         agents = load_claude_sessions(Path.home() / ".claude" / "sessions")
-        denial_terms = load_denylist(
-            Path(config.tmux_denylist_file).expanduser())
+        denial_terms, _shared = view_privacy_terms(config)
         tracker = SignalTracker(
             hide_project_names=config.hide_project_names,
-            denylist=denial_terms)
+            denylist=denial_terms,
+            privacy_match=getattr(config, "tmux_privacy_match", "substring"))
         signals = tracker.update(panes, agents)
         attention_tracker = AttentionTracker(
             Params.for_sweep(config.tmux_local_interval))
@@ -999,6 +1000,55 @@ def cmd_tmux_status(args: argparse.Namespace) -> None:
         f"para_revisar: {counts['para_revisar']}  "
         f"trabajando: {counts['trabajando']}  "
         f"quietos: {counts['quietos']}")
+
+
+def _tmux_privacy_paths(db_path: Path) -> list[str]:
+    """Paths of the stored snapshot, or of a one-shot local sweep if empty."""
+    import socket
+
+    if db_path.exists():
+        from hub.tmux.store import TmuxStore
+        store = TmuxStore(db_path)
+        try:
+            _hosts, views = store.load_views()
+        finally:
+            store.close()
+        if views:
+            return [view.raw.path or "" for view in views]
+    from hub.tmux.collector import collect_local
+    _status, panes = collect_local(socket.gethostname())
+    return [raw.path or "" for raw in panes]
+
+
+def cmd_tmux_privacy_check(args: argparse.Namespace) -> None:
+    """``mool tmux privacy-check``: per-term counts, never paths or names."""
+    import json as _json
+
+    from hub.config import load_config
+    from hub.tmux.signals import privacy_report
+    from hub.tmux.service import view_privacy_terms
+    from hub.tmux.store import default_db_path
+
+    config = load_config()
+    terms, _shared = view_privacy_terms(config)
+    privacy = str(getattr(config, "tmux_privacy", "shared")
+                  or "shared").strip().lower()
+    match = getattr(config, "tmux_privacy_match", "substring")
+    report = privacy_report(
+        _tmux_privacy_paths(default_db_path()), terms, match)
+    payload = {"privacy": privacy, **report}
+    if getattr(args, "json_output", False):
+        print(_json.dumps(payload, indent=1, ensure_ascii=False))
+        return
+    print(f"modo de privacidad: {payload['privacy']}")
+    print(f"modo de coincidencia: {payload['match']}")
+    print(f"panes: {payload['panes']} · privados: {payload['private']}")
+    if payload["terms"]:
+        print("por término:")
+        for item in payload["terms"]:
+            print(f"  {item['term']}: {item['panes']}")
+    else:
+        print("sin términos de privacidad")
 
 
 def cmd_tmux_serve(args: argparse.Namespace) -> None:
@@ -2720,6 +2770,12 @@ def main() -> None:
         "demo", help="Create or remove a disposable fake tmux session")
     tmux_demo.add_argument("--stop", action="store_true",
                            help="Kill the mool-demo session")
+    tmux_privacy = tmux_sub.add_parser(
+        "privacy-check",
+        help="Show how many panes each privacy term hides")
+    tmux_privacy.add_argument(
+        "--json", action="store_true", dest="json_output",
+        help="Print the privacy diagnostic as JSON")
 
     # doctor
     subparsers.add_parser("doctor", help="Run system diagnostics")
@@ -2799,6 +2855,8 @@ def main() -> None:
                 cmd_tmux_serve(args)
             elif getattr(args, "tmux_command", None) == "demo":
                 cmd_tmux_demo(args)
+            elif getattr(args, "tmux_command", None) == "privacy-check":
+                cmd_tmux_privacy_check(args)
             else:
                 tmux_parser.print_help()
         case "doctor":
