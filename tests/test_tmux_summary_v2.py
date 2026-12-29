@@ -1033,3 +1033,14 @@ def test_summary_call_requests_enough_tokens_for_the_json_reply():
 
     tmux_llm.summary_for_window(_Client(), "w", ["una frase"])
     assert seen["max_tokens"] == tmux_llm.SUMMARY_MAX_TOKENS >= 600
+
+
+def test_summary_prompt_forbids_speculation():
+    """The v2 summary follows the Daily's no-speculation rule (facts only)."""
+    from hub.tmux import llm as tmux_llm
+
+    prompt = tmux_llm.SYSTEM_SUMMARY
+    assert "no especules" in prompt
+    for phrase in ("lo que sugiere", "probablemente", "parece que"):
+        assert phrase in prompt
+    assert "solo hechos" in prompt

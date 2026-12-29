@@ -262,7 +262,10 @@ SYSTEM_SUMMARY = (
     'número de pane de la lista y "texto" en español de como máximo 160 '
     'caracteres. "completo" es un texto en español más largo, de hasta 400 '
     "caracteres. No inventes datos ni copies secretos, claves, tokens ni "
-    "rutas largas."
+    "rutas largas. Usá solo hechos que estén en las frases: no especules "
+    "sobre causas, motivos ni intenciones, y no uses expresiones como "
+    "'lo que sugiere', 'probablemente', 'parece que', 'posiblemente' ni "
+    "similares."
 )
 
 
