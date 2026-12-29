@@ -3881,8 +3881,9 @@ class WorkspaceStore:
         is and counted in ``attributed_known``, so the log of a second pass
         says how many are registered instead of a bare 0.
 
-        Then the candidates are the ``path_hash`` workspaces with edges whose directory
-        is gone from disk. A removed directory ``W`` is registered in
+        Then the candidates are the ``path_hash`` and ``git_root`` workspaces
+        with edges whose directory is gone from disk. A removed directory ``W``
+        is registered in
         ``known_git_roots`` (so the full pass that follows re-attributes its
         edges to the repo) only when:
 
@@ -3916,6 +3917,11 @@ class WorkspaceStore:
             dirs = [d for (d,) in self._conn.execute(
                 """SELECT DISTINCT w.dir_path FROM workspaces w
                    WHERE w.kind = 'path_hash' AND w.dir_path IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM path_attributions a
+                                 WHERE a.workspace_id = w.id)
+                   UNION
+                   SELECT DISTINCT w.root_path FROM workspaces w
+                   WHERE w.kind = 'git_root' AND w.root_path IS NOT NULL
                      AND EXISTS (SELECT 1 FROM path_attributions a
                                  WHERE a.workspace_id = w.id)""")]
         registered = {r for r, _m in known}
@@ -3957,34 +3963,16 @@ class WorkspaceStore:
                 continue
             key, kind, remote = next(iter(idents))
             seeded.append((d, key, kind, remote, None, "attributed", now, now))
-        if seeded:
-            with self._lock:
-                try:
-                    self._conn.executemany(
-                        """INSERT OR IGNORE INTO known_git_roots
-                               (root_path, workspace_key, kind, remote_url,
-                                main_root, source, first_seen, updated_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                        seeded,
-                    )
-                    self._conn.commit()
-                except BaseException:
-                    self._conn.rollback()
-                    raise
-            registered |= {r[0] for r in seeded}
-        counts["attributed"] = len(seeded)
         counts["attributed_known"] = known_already
 
         gone = [d for d in dirs if os.path.isabs(d) and not os.path.lexists(d)]
         counts["candidates"] = len(gone)
-        if not gone:
-            return counts
-        scan = self._scan_transcripts() if transcripts else None
+        scan = self._scan_transcripts() if (gone and transcripts) else None
         if scan is not None:
             counts["transcript_files"] = scan.files_parsed
             counts["transcript_commands"] = len(scan.commands)
             counts["transcript_failed"] = scan.files_failed
-        memory = self._identity_memory()
+        memory = self._identity_memory() if gone else None
         # W -> {identity tuple}, W -> {source}
         claims: dict[str, set[tuple]] = {}
         sources: dict[str, set[str]] = {}
@@ -4009,7 +3997,7 @@ class WorkspaceStore:
         # session ran in (its cwd) — a workspace's root_path may name the
         # removed worktree itself, not its checkout.
         cwds: list[str] = []
-        if os.path.exists(str(events_db_path)):
+        if gone and os.path.exists(str(events_db_path)):
             src = sqlite3.connect(f"file:{events_db_path}?mode=ro", uri=True,
                                   timeout=5)
             try:
@@ -4032,7 +4020,7 @@ class WorkspaceStore:
                 repos.add(worktree_main_root(root) or root)
 
         # 1. git's own record: <repo>/.git/worktrees/<name>/gitdir → <W>/.git
-        for repo in sorted(repos):
+        for repo in (sorted(repos) if gone else []):
             admin = Path(repo) / ".git" / "worktrees"
             try:
                 entries = sorted(admin.iterdir()) if admin.is_dir() else []
@@ -4051,7 +4039,7 @@ class WorkspaceStore:
                     _claim(repo, wt, "git_worktrees")
 
         # 2. ``git worktree add`` run by a session (read-only on events.db).
-        if os.path.exists(str(events_db_path)):
+        if gone and os.path.exists(str(events_db_path)):
             shell = sorted(self._SHELL_TOOLS)
             marks = ",".join("?" * len(shell))
             src = sqlite3.connect(f"file:{events_db_path}?mode=ro", uri=True,
@@ -4088,6 +4076,32 @@ class WorkspaceStore:
                 for repo_dir, wt in parse_worktree_adds(text, cwd, True):
                     _claim(repo_dir, wt, "worktree_add")
 
+        claimed_paths = set(claims)
+
+        def _claimed_path(d: str) -> bool:
+            return any(d == wt or d.startswith(wt.rstrip(os.sep) + os.sep)
+                       for wt in claimed_paths)
+
+        # A gone directory already attributed to a repo keeps that identity
+        # unless worktree evidence names a repo for it (the stronger claim).
+        seeded = [r for r in seeded if not _claimed_path(r[0])]
+        if seeded:
+            with self._lock:
+                try:
+                    self._conn.executemany(
+                        """INSERT OR IGNORE INTO known_git_roots
+                               (root_path, workspace_key, kind, remote_url,
+                                main_root, source, first_seen, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        seeded,
+                    )
+                    self._conn.commit()
+                except BaseException:
+                    self._conn.rollback()
+                    raise
+            registered |= {r[0] for r in seeded}
+        counts["attributed"] = len(seeded)
+
         rows_out = []
         for wt, idents in sorted(claims.items()):
             if wt in registered or os.path.lexists(wt):
@@ -4117,7 +4131,8 @@ class WorkspaceStore:
             except BaseException:
                 self._conn.rollback()
                 raise
-        self._flush_known_roots(memory)
+        if memory is not None:
+            self._flush_known_roots(memory)
         return counts
 
     def _activity_rederive_ready(self, events_db_path: str | Path) -> bool:
@@ -4368,6 +4383,36 @@ class WorkspaceStore:
                     "WHERE kind IN ('git_remote','git_root') AND root_path IS NOT NULL"
                 ).fetchall()
             ]
+            known_remotes = self._conn.execute(
+                "SELECT root_path, workspace_key FROM known_git_roots "
+                "WHERE kind = 'git_remote'"
+            ).fetchall()
+
+        # Same-path remote identity (#143): a historical git_root row folds
+        # into the git_remote recorded for its exact root_path. Sources are the
+        # known_git_roots registry (including a linked worktree's recorded
+        # repo) and any git_remote workspace on that same root. A path claimed
+        # by two different remotes is ambiguous and folds nowhere.
+        git_remote_roots: dict[str, str] = {}
+        ambiguous_roots: set[str] = set()
+
+        def _note_remote(p: str | None, key: str | None) -> None:
+            if not p or not key or not key.startswith("git_remote:"):
+                return
+            p = p.rstrip("/") or "/"
+            prev = git_remote_roots.get(p)
+            if prev is not None and prev != key:
+                ambiguous_roots.add(p)
+            else:
+                git_remote_roots[p] = key
+
+        for rp, key in known_remotes:
+            _note_remote(rp, key)
+        for _wid, kind, _remote, root_path, _dirp, wkey in ws_rows:
+            if kind == "git_remote":
+                _note_remote(root_path, wkey)
+        for p in ambiguous_roots:
+            git_remote_roots.pop(p, None)
 
         # A session's cwd resolves through the identity memory (#149), so a
         # harness of a session that ran in a removed worktree anchors at its
@@ -4397,6 +4442,7 @@ class WorkspaceStore:
                 kind, remote_url, root_path, dir_path,
                 session_cwds=session_cwds, enc_index=enc_index, home=home,
                 reference_paths=ref_paths, resolve=_resolve,
+                git_remote_roots=git_remote_roots,
             )
             classified.append((wid, c))
 

@@ -264,6 +264,21 @@ needed; `project_aliases` stays the manual fallback for history with no
 evidence. The scratchpad of a session that ran inside a removed worktree folds
 into the worktree's repo too.
 
+**Stale identities, without config.** A historical `git_root` row whose exact
+path now resolves to a git remote — recorded in `known_git_roots` (including a
+linked worktree's repo), in a `git_remote` workspace on the same path, or on
+disk today — folds into that `git_remote` project at classification time, so a
+worktree counts toward its repo even when its old row had no remote. The fold
+is read-layer only: `workspaces`, `workspace_rollup`, attributions and
+`known_git_roots` are not rewritten; disabling the rule (internal constant
+`FOLD_STALE_GIT_ROOTS = False` in `hub/cache/portfolio_classifier.py`) and
+reclassifying restores the previous identities. OS system roots (`/etc`,
+`/usr`, `/var`, `/bin`, `/sbin`) are never projects even if they hold a `.git`,
+and `reference_containers` also applies inside the harness collapse (a
+session whose real cwd lies inside a reference container is `reference`, never
+a synthetic project). `_` and `-` are **not** merged: `acme/widget-services`
+and `acme/widget_services` stay two projects.
+
 **Agent scratchpads and throwaway repos.** An agent's scratchpad folds into the
 project of the session that used it, on macOS (`/private/tmp/claude-<uid>/…`),
 Linux (`/tmp/claude-<uid>/…`) or any other temp root (`$TMPDIR`): the shape

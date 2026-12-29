@@ -268,6 +268,22 @@ para la misma ruta no pliega nada. No hace falta tocar la configuración;
 evidencia. El scratchpad de una sesión que corrió dentro de un worktree borrado
 también se pliega en el repo del worktree.
 
+**Identidades viejas, sin configurar.** Una fila histórica `git_root` cuyo
+mismo path hoy resuelve a un remoto de git — registrado en `known_git_roots`
+(incluido el repo de un worktree vinculado), en un workspace `git_remote` del
+mismo path, o en disco hoy — se pliega en ese proyecto `git_remote` al
+clasificar, así un worktree cuenta para su repo aunque su fila vieja no tuviera
+remoto. El plegado es sólo de lectura: `workspaces`, `workspace_rollup`, las
+atribuciones y `known_git_roots` no se reescriben; desactivar la regla
+(constante interna `FOLD_STALE_GIT_ROOTS = False` en
+`hub/cache/portfolio_classifier.py`) y volver a clasificar restaura las
+identidades anteriores. Las raíces de sistema (`/etc`, `/usr`, `/var`, `/bin`,
+`/sbin`) nunca son proyectos aunque tengan un `.git`, y `reference_containers`
+también aplica dentro del colapso de harness (una sesión cuyo cwd real cae
+dentro de un contenedor de referencia es `reference`, nunca un proyecto
+sintético). `_` y `-` **no** se fusionan: `acme/widget-services` y
+`acme/widget_services` siguen siendo dos proyectos.
+
 **Scratchpads de agentes y repos descartables.** El scratchpad de un agente se
 pliega en el proyecto de la sesión que lo usó, en macOS
 (`/private/tmp/claude-<uid>/…`), en Linux (`/tmp/claude-<uid>/…`) o bajo otra
