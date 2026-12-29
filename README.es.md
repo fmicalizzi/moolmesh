@@ -12,7 +12,7 @@ Observabilidad unificada, telemetría y coordinación entre agentes — ejecutá
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/fmicalizzi/moolmesh/blob/main/LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://python.org)
-[![Tests: 3410 passing](https://img.shields.io/badge/Tests-3410%20passing-green.svg)](#desarrollo)
+[![Tests: 3423 passing](https://img.shields.io/badge/Tests-3423%20passing-green.svg)](#desarrollo)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg)](#)
 [![PyPI](https://img.shields.io/pypi/v/moolmesh.svg)](https://pypi.org/project/moolmesh/)
 
@@ -1224,7 +1224,7 @@ pytest tests/ -v
 pytest tests/ -v --cov=hub
 ```
 
-3410 tests. Cero dependencias externas. Python stdlib + SQLite.
+3423 tests. Cero dependencias externas. Python stdlib + SQLite.
 
 Consulta [CONTRIBUTING.md](https://github.com/fmicalizzi/moolmesh/blob/main/CONTRIBUTING.md) para las guías de contribución.
 
