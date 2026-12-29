@@ -32,6 +32,12 @@ from hub.tmux.summary import (SUMMARY_BULLET_LIMIT, SUMMARY_FULL_LIMIT,
 _log = get_logger("TmuxLLM")
 
 
+
+# The v2 summary is a JSON object with up to 4 bullets (~160 chars), a long
+# text (~400 chars) and the 120-char line: 200 tokens (the per-pane default)
+# truncates it and every reply fails validation.
+SUMMARY_MAX_TOKENS = 900
+
 class LLMUnavailable(RuntimeError):
     """No configured LLM server could answer a request."""
 
@@ -408,7 +414,8 @@ def summary_for_window(client: QwenClient, window_name: str,
     if not lines:
         return Phrase(text="", error="sin frases de pane")
     user = f"Ventana: {window_name}\n" + "\n".join(lines)
-    raw, server = client.complete(SYSTEM_SUMMARY, user)
+    raw, server = client.complete(SYSTEM_SUMMARY, user,
+                                  max_tokens=SUMMARY_MAX_TOKENS)
     parsed = _validated_summary(raw, pane_phrases)
     generated = time.time() if now is None else float(now)
     if parsed is None:

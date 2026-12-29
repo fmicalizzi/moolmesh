@@ -1018,3 +1018,18 @@ def test_bullets_and_full_are_cut_again_after_masking():
     assert masked_full.startswith(full)
     assert masked_full[len(full)] == " "
     assert "ab" not in full.replace(alias, "")
+
+
+def test_summary_call_requests_enough_tokens_for_the_json_reply():
+    """A live run showed the 200-token default truncating the v2 JSON."""
+    from hub.tmux import llm as tmux_llm
+
+    seen = {}
+
+    class _Client:
+        def complete(self, system, user, max_tokens=200):
+            seen["max_tokens"] = max_tokens
+            return "", "fake"
+
+    tmux_llm.summary_for_window(_Client(), "w", ["una frase"])
+    assert seen["max_tokens"] == tmux_llm.SUMMARY_MAX_TOKENS >= 600
