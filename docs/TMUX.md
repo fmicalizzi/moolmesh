@@ -214,10 +214,16 @@ The database is a separate SQLite file (a database in a single file): `~/.moolme
 **`summaries`** — one summary per window:
 
 - `key`: `<host>/<session>/<window_id>`.
-- `text`: the summary.
+- `text`: the short summary (word-cut at 120 characters).
 - `generated_at`: when it was generated (epoch).
 - `server`: LLM server that answered.
 - `error`: error from the last attempt.
+- `bullets_json`: JSON list of up to 4 short bullets (each up to 160 characters, headed by the pane's `role_label` when set).
+- `full_text`: longer summary text (up to 400 characters).
+- `pane_ids_json`: JSON list of the pane keys covered by the summary, in tmux index order.
+- `revision`: integer incremented on every regeneration; `0` for rows migrated from older versions.
+
+The v2 columns are additive (`_migrate_columns` adds them with `ALTER TABLE` when an old database is opened); old rows keep their text and get empty extras with revision `0`.
 
 **`history`** — compact history of changes:
 
@@ -574,8 +580,8 @@ Source: `hub/tmux/agents.py` (`map_other_agents`, `last_event_times`, `_ACTIVITY
 - **`hide_project_names`**: it is in the `[workspace]` section of the config (not `[tmux]`) and defaults to `false`. If `true`:
   - `masked_label` returns `hidden:` followed by the first 16 hex characters of a SHA-256 of the name (if not empty); it is used for the project, the window name/label and the location.
   - A window's served `mute_key` becomes `host:session:#<sha1(window_name)[:10]>` (stable and without the real name); write operations (`seen`, `mute`, `order`) accept that served key and resolve it to the real internal key.
-  - `mask_visible_names(text, names, true)` replaces, case-insensitively and as a whole word only, each known real window/folder name with its `hidden:<hash>` alias in visible API, view and live-panel texts: `phrase`, `detail`, `reason`, `reasons`, window summary, `phrase_error`, `frase`/`escribiendo`/`estado` events and their texts; live-panel labels and windows use the alias. A private pane already has an empty project and `oculto por privacidad` texts.
-  - In what is sent to Qwen, window and folder names are replaced by their alias in the signal-summary location (`proyecto hidden:…` / `carpeta hidden:…`), in the window name of the summary request and in the pane phrases being summarised (`_summarize` and `_record_phrase_event`); the screen context carries nothing from the input box (neither text nor marker) and the API key is never stored.
+  - `mask_visible_names(text, names, true)` replaces, case-insensitively and as a whole word only, each known real window/folder name with its `hidden:<hash>` alias in visible API, view and live-panel texts: `phrase`, `detail`, `reason`, `reasons`, window summary (`summary`), `summary_bullets`, `summary_full`, `summary_error`, `highlights` (`role_label`, `phrase`), `phrase_error`, `frase`/`escribiendo`/`estado` events and their texts; live-panel labels and windows use the alias. A private pane already has an empty project and `oculto por privacidad` texts.
+  - In what is sent to Qwen, window and folder names are replaced by their alias in the signal-summary location (`proyecto hidden:…` / `carpeta hidden:…`), in the window name of the summary request and in the pane phrases being summarised (`_summarize` and `_record_phrase_event`); the screen context carries nothing from the input box (neither text nor marker) and the API key is never stored. The `role_label` is local metadata: it is never sent to the LLM; the service only prepends it (masked and redacted) to the bullets. All summary fields (`text`, `bullets`, `full_text`, `error`) and `highlights` are also redacted with `redact()`.
   - `path`, `title` and `command` are not masked in the database (`path` and `title` do not leave through the API; `command` is served as is).
 - **What is never sent to the LLM**: the full raw capture (only the cleaned, redacted, capped tail goes); nothing from a private pane according to the view's list (no request; with `privacy = "off"` there are no private panes in the view, so their screen and session messages go to the configured LLM, still redacted); messages from a remote or unmapped agent session (only mapped local sessions are read); the API key; unredacted secrets (all screen and agent text goes through `redact` before leaving). The signal summary attached to the request includes `categoría`, `comando`, `estado`, `luz`, `motivos` and `ubicación`; it does not include `path`, `title` or `project`.
 - **The LLM key**: it is read on every call with `resolve_key(server)`: if `key_env` is set, the value of that environment variable is used (trimmed, when non-empty); otherwise `read_key(key_file, key_var)` reads it from a `.env`-style file (lines `NOMBRE=valor`, `#` comments, optional `export`, single or double quotes around the value, the last occurrence wins). If there is no matching variable or file value, the request goes out without `Authorization`. It is never stored in `config.toml` or `tmux.db`, nor printed in logs or errors.
@@ -595,7 +601,7 @@ Recibís la pantalla de un pane de tmux. Respondé SOLO un objeto JSON con la fo
 ### System prompt for the window summary
 
 ```text
-Recibís las frases de los panes de una ventana de tmux. Respondé solo una línea en español, de como máximo 120 caracteres, que resuma qué está pasando en la ventana. No uses JSON, viñetas, comillas ni texto adicional. No inventes datos ni copies secretos o rutas largas.
+Recibís las frases de los panes de una ventana de tmux. Respondé SOLO un objeto JSON con la forma {"resumen": "...", "vinetas": [{"pane": 0, "texto": "..."}], "completo": "..."}, sin texto adicional ni bloque de código. "resumen" es una línea en español de como máximo 120 caracteres que resuma qué está pasando en la ventana. "vinetas" tiene una entrada por pane relevante, como máximo 4, con "pane" igual al número de pane de la lista y "texto" en español de como máximo 160 caracteres. "completo" es un texto en español más largo, de hasta 400 caracteres. No inventes datos ni copies secretos, claves, tokens ni rutas largas.
 ```
 
 ### User message and validation
@@ -650,23 +656,23 @@ For the **window summary**, the user message is:
 
 ```text
 Ventana: <window_name>
-- <frase 1>
-- <frase 2>
+- pane 0: <frase 1>
+- pane 1: <frase 2>
 ```
 
-The non-empty phrases of the window's panes are used; if there is none, the LLM is not called and error `sin frases de pane` is returned.
+The non-empty phrases of the window's panes are used (the number is the pane's position in the window list, so empty phrases keep their slot); if there is none, the LLM is not called and error `sin frases de pane` is returned. The window summary is one JSON request that must return `resumen` (the short line), `vinetas` (at most 4 objects with `pane` and `texto`) and `completo` (the longer text). `role_label` is not sent to the LLM.
 
 Summary validation:
 
-- The response is split into lines, spaces and empty lines are stripped, and lines starting with a code fence (three backticks) are discarded.
-- The first line is taken; if it starts with `- ` or `* `, that prefix is removed.
-- It is cut to the first **120 characters** and redacted.
-- If it ends up empty, it returns error `respuesta inválida del LLM` (there is no retry for the summary).
-- No JSON is requested for the summary; the request is one line of text.
+- The first JSON object is parsed like in the phrase. It must be a dict with `resumen` and `completo` non-empty strings and `vinetas` a list of objects `{pane: int, texto: str}`; `pane` must be an index of a pane whose phrase was sent, and `texto` must be non-empty. Any malformed entry, an empty list when there were phrases, or invalid JSON makes the whole reply invalid (there is no retry for the summary).
+- `resumen` is redacted and **cut by word at 120 characters** (it never ends in the middle of a word; a single word longer than 120 is hard-cut).
+- Up to **4** bullets survive (extra valid entries are ignored, duplicate pane indices are skipped); each `texto` is redacted and cut by word at **160 characters**.
+- `completo` is redacted and cut by word at **400 characters**.
+- If it ends up invalid, `summary_for_window` returns an empty phrase with error `respuesta inválida del LLM`; the service then uses the deterministic fallback (section 9). The service prepends each pane's `role_label` (masked and redacted) to its bullet as `<role_label>: <texto>` and never sends it to the model.
 
 The LLM client always sends `max_tokens` **200** (the default of `complete`), `temperature` **0.2**, `stream` set to `false` and `chat_template_kwargs: {"enable_thinking": false}`. The endpoint is the server URL with no trailing `/` followed by `/chat/completions`.
 
-Source: `hub/tmux/llm.py` (`SYSTEM_PANE`, `SYSTEM_SUMMARY`, `CATEGORY_LIMITS`, `KIND_HINTS`, `_llm_category`, `phrase_for_pane`, `_first_json_object`, `_validated_phrase`, `_one_line`, `summary_for_window`, `QwenClient.complete`), `hub/tmux/service.py` (`TmuxService._llm_job`, `TmuxService._summarize`, `TmuxService.refresh_phrases`).
+Source: `hub/tmux/llm.py` (`SYSTEM_PANE`, `SYSTEM_SUMMARY`, `CATEGORY_LIMITS`, `KIND_HINTS`, `_llm_category`, `phrase_for_pane`, `_first_json_object`, `_validated_phrase`, `_validated_summary`, `summary_for_window`, `QwenClient.complete`), `hub/tmux/summary.py` (`cut_words`, `fallback_summary`, `state_label`, `SUMMARY_LIMIT`, `SUMMARY_BULLET_LIMIT`, `SUMMARY_MAX_BULLETS`, `SUMMARY_FULL_LIMIT`), `hub/tmux/service.py` (`TmuxService._llm_job`, `TmuxService._summarize`, `TmuxService._maybe_regenerate_summaries`, `TmuxService.refresh_phrases`).
 
 ## 9. Pacing of requests to Qwen
 
@@ -728,7 +734,7 @@ Optional fields can tune one server, for example `timeout = 30`, `max_concurrent
 
 The phrase thread runs every **5.0 seconds** (fixed wait between passes). On each pass:
 
-- If there are no LLM servers configured, it does nothing (and generates no summaries either).
+- If there are no LLM servers configured, it does no phrase requests, but it still runs the deterministic window-summary refresh (`_maybe_regenerate_summaries`, section 9) without loading the LLM module.
 - It builds the candidate list with every pane that has signals. For each one it keeps: `key`, its current colour (`sig.light`, already combined by the attention tracker from section 5), its `content_hash`, the last stored phrase (if any) and whether it is a "new red" (`sig.light == rojo` and there is no previous phrase or the previous phrase did not have `light == rojo`).
 - `Scheduler.due` decides whether a request is due:
   - if there is no previous phrase: **yes** (always);
@@ -756,19 +762,35 @@ The phrase thread runs every **5.0 seconds** (fixed wait between passes). On eac
   - If the phrase comes with an error and no text but there was a previous phrase, the previous one is **kept** (its text, reason, age, server and hash) and only the new `error` is stored.
   - The phrase is stored in `phrases` and in memory.
 
-### Window summary and its fallback without LLM
+### Window summary (v2) and its fallback without LLM
 
-After processing phrase results, the "touched" windows (those where a phrase job finished; muted ones never get here) are updated:
+Each window keeps three texts and metadata, stored in `summaries` (key `<host>/<session>/<window_id>`) and persisted with the additive columns from section 3:
 
-- All current phrases of the panes in that window are gathered (same host, session and window id).
-- `_summarize` calls `summary_for_window` with the window name and the non-empty phrase texts. If it returns text, that is the summary and it is stored in `summaries` (key `<host>/<session>/<window_id>`).
-- If the LLM is unavailable (`LLMUnavailable`), or there are no pane phrases, or the response is empty, the **fallback without LLM** is used: `fallback_summary` builds the text from the window panes' signals.
+- `summary` (`text`): the short line of up to **120** characters, cut **by word** (it never ends mid-word). Its contract is unchanged.
+- `summary_bullets[]` (`bullets_json`): up to **4** bullets, each up to **160** characters. One per relevant pane, headed by `<role_label>: ` when that pane has an `@rol` label; the label is masked and redacted like the rest and is never sent to the LLM.
+- `summary_full` (`full_text`): the longer text, up to **400** characters.
+- `summary_updated_at` is `generated_at`; `summary_age_s` and `summary_error` (the stored `error`, or `null` when empty) are derived from it.
+- `summary_revision` (`revision`) starts at `1` on the first regeneration of a window (existing rows migrated from older versions start at `0`) and increases by one on every regeneration.
+- `summary_pane_ids[]` (`pane_ids_json`) lists the pane keys covered by the summary, in tmux index order: the panes with a non-empty phrase sent to the LLM, or every pane of the window when the deterministic fallback built it from the signals.
+- `summary_pending` is computed on every `/api/tmux` read: `true` when there is no summary yet and the window has panes, or when any pane has a phrase (`phrase.generated_at`, which also covers `detail`) or a light change (`light_changed_at`) newer than `summary_updated_at`; `false` otherwise.
+- `highlights[]` is computed deterministically on **every** read, with no LLM and no storage: one object per pane with `key`, `pane_id`, `tmux_id`, `light`, `role_label`, `phrase` and `phrase_age_s`, ordered by light severity (`rojo`, `ambar`, `verde`, `gris`) and then by pane index. Both `phrase` and `role_label` are already masked and redacted.
+
+**When the summary regenerates.** A window is marked dirty when a pane of that window changes its phrase text, its detail or its light (the service compares the saved phrase text/detail and tracks light changes from the attention tracker). `_maybe_regenerate_summaries` runs at the end of every `refresh_phrases` pass — also when no pane phrase was due and also without an LLM client — and skips muted windows:
+
+- **Debounce:** at most one regeneration per window every `tmux_summary_debounce_s` (default **15** s), counted from its last regeneration (`generated_at` of the stored summary, also honoured after a restart). The first change when the cooldown has elapsed (or when the window was never summarized) regenerates immediately; changes that arrive inside the 15 s window stay pending and are coalesced into the next allowed regeneration, so several changes in 15 s cause a single regeneration.
+- **Global caps:** `tmux_summary_max_concurrent` (default **2**) limits how many summary regenerations run at the same time across windows, and `tmux_summary_max_per_minute` (default **12**) limits the total in a rolling 60 s window. Windows skipped by either cap stay dirty and retry on later passes. The requests still go through `QwenClient.complete`, which keeps its per-server semaphores (section 9).
+
+**The LLM call and validation.** `_summarize` calls `summary_for_window` once with the window name and the per-pane phrases (marked with their pane index, empty phrases keep their slot). The model returns one JSON object with `resumen`, `vinetas` and `completo`, validated as described in section 8; `resumen` becomes `summary`, up to 4 `vinetas` become the bullets (with the pane `role_label` prepended by the service), and `completo` becomes `summary_full`.
+
+**Deterministic fallback.** It is used when there is no LLM client (with no LLM module loaded), when the LLM fails (`LLMUnavailable`), when the reply is invalid JSON/empty, or when there are no pane phrases:
+- `fallback_summary` builds the short text from the window panes' signals:
   - For each pane it takes its `(state, light)` pair. Each part's text comes from the colour if valid: rojo → `pide permiso`, ámbar → `espera instrucción`, verde → `trabajando`, gris → `inactivo`. If the colour were invalid, it uses the state: ESPERA → `pide permiso`, ACTIVO → `trabajando`, ERROR → `con error`, MUERTO → `muerto`, TRABADO → `trabado`, QUIETO → `inactivo`; if neither, `activo`.
   - It counts how many panes have each label and orders them: first `pide permiso`, `con error`, `trabado`, `muerto`, `espera instrucción`, `trabajando`, `inactivo`; then the rest in alphabetical order.
   - The text is `<N> pane: <count> <label>, ...` (if N is 1 it says `1 pane`, otherwise `N panes`). If there are no panes, `sin panes`.
-  - The fallback summary is stored with the current time (`generated_at = now`) and no server.
+- Fallback bullets pick up to 4 panes sorted by light severity and then pane index; each uses its phrase (or its light/state label), is prefixed with its `role_label` when present, and is masked, redacted and word-cut at 160 characters. `summary_full` joins all window panes' phrases/labels (masked, redacted, word-cut at 400 characters).
+- The fallback summary is stored with the current time (`generated_at = now`) and no server. `summary_error` keeps `sin frases de pane` when the client was configured but no pane had a phrase, the exception text on `LLMUnavailable`/failure, `respuesta inválida del LLM` on invalid JSON, and is `null` when there was no LLM client.
 
-Source: `hub/tmux/llm.py` (`QwenClient.complete`, `QwenClient.status`, `QwenClient.requests_per_min`, `LLMServer`, `resolve_key`, `read_key`, `server_is_local`, `_host_is_local`, `fallback_summary`), `hub/tmux/service.py` (`TmuxService._warn_cloud_servers`, `TmuxService.start`), `hub/tmux/scheduler.py` (`MIN_INTERVAL`, `Scheduler.due`, `Scheduler.plan`, `Scheduler.run`), `hub/tmux/service.py` (`TmuxService.refresh_phrases`, `TmuxService._llm_job`, `TmuxService._summarize`, `TmuxService._resolve_category`, `TmuxService._phrases_loop`, `TmuxService.muted_keys`), `hub/tmux/attention.py` (`AttentionTracker.update`).
+Source: `hub/tmux/llm.py` (`QwenClient.complete`, `QwenClient.status`, `QwenClient.requests_per_min`, `LLMServer`, `resolve_key`, `read_key`, `server_is_local`, `_host_is_local`, `summary_for_window`, `_validated_summary`), `hub/tmux/summary.py` (`cut_words`, `fallback_summary`, `state_label`, `SUMMARY_LIMIT`, `SUMMARY_BULLET_LIMIT`, `SUMMARY_MAX_BULLETS`, `SUMMARY_FULL_LIMIT`), `hub/tmux/service.py` (`TmuxService._warn_cloud_servers`, `TmuxService.start`, `TmuxService._maybe_regenerate_summaries`, `TmuxService._summarize`, `TmuxService._fallback_bullets`, `TmuxService._fallback_full`), `hub/tmux/scheduler.py` (`MIN_INTERVAL`, `Scheduler.due`, `Scheduler.plan`, `Scheduler.run`), `hub/tmux/service.py` (`TmuxService.refresh_phrases`, `TmuxService._llm_job`, `TmuxService._resolve_category`, `TmuxService._phrases_loop`, `TmuxService.muted_keys`), `hub/tmux/attention.py` (`AttentionTracker.update`).
 
 ## 10. Configurable parameters
 
@@ -787,6 +809,9 @@ Source: `hub/tmux/llm.py` (`QwenClient.complete`, `QwenClient.status`, `QwenClie
 | `history_days` | `7` | Days the state/colour history and `tmux_feed` events are kept. |
 | `feed_hours` | `24` | Hours of history shown by the live panel and returned by `/api/tmux/activity` without `before` or `since` (capped at `history_days * 24`; if higher, a warning is logged and it is clamped). |
 | `review_expires_minutes` | `60` | Minutes a `para_revisar` (and a pending review restored from `tmux_review`) lasts before it stops asking for review. |
+| `summary_debounce_s` | `15.0` | Minimum seconds between two summary regenerations of the same window (debounce/cooldown); changes inside the interval stay pending and coalesce into the next regeneration. |
+| `summary_max_concurrent` | `2` | Global maximum of simultaneous window summary regenerations (on top of the LLM client's per-server semaphores). |
+| `summary_max_per_minute` | `12` | Global maximum of window summary regenerations in a rolling 60-second window. |
 | `denylist_file` | `"~/.moolmesh/privacy-denylist.txt"` | Shared denylist: file with one privacy term per line. Used by `privacy = "shared"` (default) and always by the MCP `get_tmux_overview`. |
 | `privacy` | `"shared"` | What the `/tmux` view hides and excludes from the LLM: `shared` (the shared `denylist_file`), `own` (`privacy_terms` + `privacy_file`) or `off` (nothing). Invalid values log a warning and use `shared`. See section 7; the MCP overview keeps the shared list. |
 | `privacy_terms` | `[]` | Additional terms for `privacy = "own"` (list of strings; blank entries are ignored). Ignored by `shared` and `off`. |
@@ -810,14 +835,15 @@ Outside `[tmux]`: `[workspace] hide_project_names` (default `false`) masks the v
 - **Colours**: the four `light` values are `rojo`, `ambar`, `verde` and `gris`; the API document uses `version` **1**. Combined colour and hysteresis are described in section 5.
 - **Minimum intervals per colour** (`MIN_INTERVAL`): rojo **20** s, ámbar **60** s, verde **60** s, gris **300** s.
 - **Scheduler and feed pacing**: retry after error `RETRY_AFTER = 60.0` s; per-job jitter between 0 and **2.0** s; the phrase thread waits **5.0** s between passes; pruning is attempted every **3600** s; `prune` uses **86400** s per day. A `frase` event in `tmux_feed` is limited to one every `PHRASE_FEED_MIN_INTERVAL = 150.0` s per pane (comparing normalised text: `HH:MM` clocks and collapsed whitespace); an `escribiendo` is recorded only on the transition from not typing to typing. Indication detector: `INDICATION_COLLAPSE_WINDOW = 10.0` s (same-pane indication collapse), `INDICATION_TYPING_WINDOW = 30.0` s (window for origin `tuya`), `INDICATION_FALLBACK_SWEEPS = 2` sweeps for the input-box fallback, `INDICATION_MATCH_WINDOW = 20.0` s to avoid duplicating an indication already seen in `events.db` and `INDICATION_TEXT_MAX = 80` message characters.
-- **LLM client** (`QwenClient`): default timeout **120** s (overridden by each server's `timeout`), `max_tokens` **200**, `temperature` **0.2**, `stream=False`, `chat_template_kwargs={"enable_thinking": False}`, `requests_per_min` window of **60** s, endpoint `/chat/completions`. Per-server concurrency is `max_concurrent` if set, otherwise `max_per_server` (default **2**); the scheduler's phrase limit stays `max_per_server × servers`. Up to **2** attempts per phrase in `phrase_for_pane`; summaries do not retry. The summary is cut at **120** characters; the phrase is cut at its category cap (`CATEGORY_LIMITS`: between 60 and 120, see section 8); the detail is cut at **300** characters. Cloud servers are detected by URL or `local` and warned about at start (section 9).
+- **LLM client** (`QwenClient`): default timeout **120** s (overridden by each server's `timeout`), `max_tokens` **200**, `temperature` **0.2**, `stream=False`, `chat_template_kwargs={"enable_thinking": False}`, `requests_per_min` window of **60** s, endpoint `/chat/completions`. Per-server concurrency is `max_concurrent` if set, otherwise `max_per_server` (default **2**); the scheduler's phrase limit stays `max_per_server × servers`. Up to **2** attempts per phrase in `phrase_for_pane`; summaries do not retry. The summary is cut **by word** at **120** characters, each bullet at **160** (at most **4**), and `summary_full` at **400**; the phrase is cut at its category cap (`CATEGORY_LIMITS`: between 60 and 120, see section 8); the detail is cut at **300** characters. Cloud servers are detected by URL or `local` and warned about at start (section 9).
+- **Window summary v2** (`hub.tmux.summary`, `hub/tmux/service.py`): `SUMMARY_LIMIT = 120`, `SUMMARY_BULLET_LIMIT = 160`, `SUMMARY_MAX_BULLETS = 4`, `SUMMARY_FULL_LIMIT = 400`; defaults `summary_debounce_s = 15.0`, `summary_max_concurrent = 2`, `summary_max_per_minute = 12`. A window is dirty on phrase/detail/light change; at most one regeneration per window every debounce interval and subject to both global caps; highlights are recomputed on every API read.
 - **Categories and processes**: under each pane up to **20** process names are inspected (`_MAX_PROCS`); up to **20** `process_args` needles are kept; interpreters are `bash`, `sh`, `zsh`, `python`, `python3`, `node`; local `ps` has a **10** s timeout. Phrase character limits and the category detection lists are in section 4 and in the section 8 table. The probable agent mapping and its caches are detailed in section 7.
 - **Live panel** (`activity.py`): `NOW_ACTIVE_S = 60` s (recent change), `NOW_MAX = 12` entries in "Ahora", `DEFAULT_FEED_HOURS = 24.0` h (configurable with `feed_hours`), `DEFAULT_HISTORY_DAYS = 7.0`, `DEFAULT_LIMIT = 100`, `MAX_LIMIT = 500`, `LABEL_WORDS = 6` words for the label and `TYPING_TEXT = "tú escribiendo"`; the page panel polls every **5.0** s.
 - **Collector**: local `list-panes` timeout **10** s; each local `capture-pane` timeout **10** s; total `ssh` timeout **20** s; `ConnectTimeout=5` and `BatchMode=yes`; the remote script prefixes `/opt/homebrew/bin:/usr/local/bin` to `PATH` and runs `ps -eo pid=,ppid=,comm=,args=` (marker `@@MOOL-PROCS@@`).
 - **Cleaning and redaction**: **3** or more spaces become **2**; the long-string rule starts at **32** characters; `Bearer` requires **8** characters; `sk-` tokens **16**, `gh*_`/`github_pat_` **20**, `xox?-` **10**, `AKIA` **16**; project hash suffix `hidden:` + **16** hex characters; `/api/tmux/pane` tail of **40** lines.
 - **Database**: `0600` permissions; history and `tmux_feed` retention defaults to `history_days` (configurable; see table); `tmux_seen` is pruned after **2 days**; `tmux_muted` and `tmux_order` are never pruned; `tmux_review` holds the pending review set (replaced on change, restored only while fresh). Valid window keys have the form `host:session:window` (three non-empty parts, no spaces in host/session, not starting with `@` or `%`); under `hide_project_names` the surface serves `host:session:#<sha1(name)[:10]>` and write operations resolve that served key to the real one.
 
-Source: `hub/config.py` (`HubConfig`, `_tmux_positive_float`, `_tmux_positive_int`, `_tmux_str_list`, `_tmux_llm_servers`, `masked_label`, `tmux_feed_hours`, `tmux_review_expires_minutes`), `hub/tmux/signals.py` (`SignalTracker.__init__`, `SignalTracker._evaluate`, `bottom`, `_normalized_screen`), `hub/tmux/patterns.py` (`load_patterns`, `Patterns.find_agent`, `Patterns.is_shell`, `DEFAULT_USER_PATH`), `hub/tmux/question.py` (`classify`, `registry_rules`, `QuestionRules`, `STRONG`, `WEAK`), `hub/tmux/attention.py` (`Params.for_sweep`, `AttentionTracker.restore_reviews`, `AttentionTracker.pending_reviews`), `hub/tmux/model.py` (`LIGHTS`, `api_document`), `hub/tmux/scheduler.py` (`MIN_INTERVAL`, `Scheduler.__init__`, `Scheduler.due`, `Scheduler.run`), `hub/tmux/agents.py` (`user_messages_since`, `last_agent_turns`), `hub/tmux/service.py` (`RETRY_AFTER`, `PHRASE_FEED_MIN_INTERVAL`, `TYPING_FEED_TEXT`, `INDICATION_COLLAPSE_WINDOW`, `INDICATION_TYPING_WINDOW`, `INDICATION_FALLBACK_SWEEPS`, `INDICATION_MATCH_WINDOW`, `INDICATION_TEXT_MAX`, `EVENT_TIMES_TTL`, `TmuxService.__init__`, `TmuxService._refresh_questions`, `TmuxService._collect_indication_events_locked`, `TmuxService.refresh_phrases`, `TmuxService._phrases_loop`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`, `TmuxService.start`, `TmuxService._warn_cloud_servers`), `hub/tmux/http.py` (`MAX_WRITE_BODY`, `check_write_request`, `handle_write`), `hub/tmux/llm.py` (`LLMServer`, `QwenClient.__init__`, `QwenClient.complete`, `QwenClient.status`, `resolve_key`, `read_key`, `server_is_local`, `phrase_for_pane`, `_validated_phrase`, `_one_line`, `CATEGORY_LIMITS`), `hub/tmux/collector.py` (`LIST_FORMAT`, `parse_list_panes`, `collect_local`, `collect_remote`, `remote_script`, `descendant_procs`, `descendant_proc_args`, `_MAX_PROCS`, `_INTERPRETERS`, `_local_ps`), `hub/tmux/activity.py` (`activity_document`, `NOW_ACTIVE_S`, `NOW_MAX`, `DEFAULT_FEED_HOURS`, `DEFAULT_LIMIT`, `MAX_LIMIT`, `LABEL_WORDS`, `TYPING_TEXT`), `hub/tmux/context.py` (`clean`, `build`), `hub/tmux/redact.py` (`redact`), `hub/tmux/store.py` (`TmuxStore.__init__`, `save_reviews`, `load_reviews`, `save_indication_event`, `prune`), `hub/tmux/service.py` (`TmuxService.pane_tail`), `hub/dashboard/static/tmux.html` (`POLL_MS`), `hub/tmux/demo.py` (`DEMO_SESSION`, `create_demo`, `stop_demo`).
+Source: `hub/config.py` (`HubConfig`, `_tmux_positive_float`, `_tmux_positive_int`, `_tmux_str_list`, `_tmux_llm_servers`, `masked_label`, `tmux_feed_hours`, `tmux_review_expires_minutes`, `tmux_summary_debounce_s`, `tmux_summary_max_concurrent`, `tmux_summary_max_per_minute`), `hub/tmux/signals.py` (`SignalTracker.__init__`, `SignalTracker._evaluate`, `bottom`, `_normalized_screen`), `hub/tmux/patterns.py` (`load_patterns`, `Patterns.find_agent`, `Patterns.is_shell`, `DEFAULT_USER_PATH`), `hub/tmux/question.py` (`classify`, `registry_rules`, `QuestionRules`, `STRONG`, `WEAK`), `hub/tmux/attention.py` (`Params.for_sweep`, `AttentionTracker.restore_reviews`, `AttentionTracker.pending_reviews`), `hub/tmux/model.py` (`LIGHTS`, `api_document`), `hub/tmux/scheduler.py` (`MIN_INTERVAL`, `Scheduler.__init__`, `Scheduler.due`, `Scheduler.run`), `hub/tmux/agents.py` (`user_messages_since`, `last_agent_turns`), `hub/tmux/service.py` (`RETRY_AFTER`, `PHRASE_FEED_MIN_INTERVAL`, `TYPING_FEED_TEXT`, `INDICATION_COLLAPSE_WINDOW`, `INDICATION_TYPING_WINDOW`, `INDICATION_FALLBACK_SWEEPS`, `INDICATION_MATCH_WINDOW`, `INDICATION_TEXT_MAX`, `EVENT_TIMES_TTL`, `TmuxService.__init__`, `TmuxService._refresh_questions`, `TmuxService._collect_indication_events_locked`, `TmuxService.refresh_phrases`, `TmuxService._phrases_loop`, `TmuxService.mark_seen`, `TmuxService.mark_window_seen`, `TmuxService.set_muted`, `TmuxService.muted_keys`, `TmuxService.start`, `TmuxService._warn_cloud_servers`), `hub/tmux/http.py` (`MAX_WRITE_BODY`, `check_write_request`, `handle_write`), `hub/tmux/llm.py` (`LLMServer`, `QwenClient.__init__`, `QwenClient.complete`, `QwenClient.status`, `resolve_key`, `read_key`, `server_is_local`, `phrase_for_pane`, `_validated_phrase`, `_validated_summary`, `CATEGORY_LIMITS`), `hub/tmux/collector.py` (`LIST_FORMAT`, `parse_list_panes`, `collect_local`, `collect_remote`, `remote_script`, `descendant_procs`, `descendant_proc_args`, `_MAX_PROCS`, `_INTERPRETERS`, `_local_ps`), `hub/tmux/activity.py` (`activity_document`, `NOW_ACTIVE_S`, `NOW_MAX`, `DEFAULT_FEED_HOURS`, `DEFAULT_LIMIT`, `MAX_LIMIT`, `LABEL_WORDS`, `TYPING_TEXT`), `hub/tmux/context.py` (`clean`, `build`), `hub/tmux/redact.py` (`redact`), `hub/tmux/store.py` (`TmuxStore.__init__`, `save_reviews`, `load_reviews`, `save_indication_event`, `prune`), `hub/tmux/service.py` (`TmuxService.pane_tail`), `hub/dashboard/static/tmux.html` (`POLL_MS`), `hub/tmux/demo.py` (`DEMO_SESSION`, `create_demo`, `stop_demo`).
 
 ## 11. Where to see it
 
@@ -891,22 +917,51 @@ Pane rows are focusable (`tabindex="0"`, visible focus ring); `n`, `p` and `a` m
 - Root: `version`, `generated_at` (epoch seconds), `schema_url`, `counts`, `llm` (`servers`, `queue`, `requests_per_min`) and `hosts`; with filters it also carries `filter` (see "API for agents"). Each entry of `llm.servers` has `name`, `ok`, `inflight`, `last_error` and `cloud` (`true` when the server is not local, section 9).
 - `counts`: `rojo`, `ambar`, `verde`, `gris` (compatibility) and `te_necesita`, `para_revisar`, `trabajando`, `quietos` (Model B).
 - Each host: `host`, `local`, `status`, `error`, `scanned_at`, `sessions`; each session: `name`, `custom_order`, `windows` (windows already arrive in display order: the saved custom order when `custom_order` is true, and new windows last by tmux index).
-- Each window: `index`, `name`, `id`, `label`, `mute_key`, `muted`, `light`, `activity`, `needs`, `review`, `dots`, `summary`, `summary_age_s`, `last_activity` and `panes`.
-- Each pane: `key`, `pane_id`, `index`, `tmux_id`, `top`, `left`, `command`, `category`, `project`, `location`, `detail`, `state`, `activity`, `attention`, `typing`, `light`, `reason`, `reasons`, `provider`, `state_since_s`, `finished_ago_s`, `seen`, `changed_ago_s`, `unchanged_since_s`, `phrase`, `phrase_age_s`, `phrase_error`, `private` and `agent` (or null; when present, `provider`, `session_id`, `name`, `status`, `confidence`, `last_event_ago_s`, `url`).
+- Each window: `index`, `name`, `id`, `label`, `mute_key`, `muted`, `light`, `activity`, `needs`, `review`, `dots`, `summary`, `summary_age_s`, `summary_updated_at`, `summary_revision`, `summary_pane_ids`, `summary_bullets`, `summary_full`, `summary_pending`, `summary_error`, `highlights`, `last_activity` and `panes`.
+- Each pane: `key`, `pane_id`, `index`, `tmux_id`, `top`, `left`, `command`, `category`, `project`, `location`, `detail`, `state`, `activity`, `attention`, `typing`, `light`, `reason`, `reasons`, `provider`, `state_since_s`, `finished_ago_s`, `seen`, `changed_ago_s`, `unchanged_since_s`, `role_label`, `phrase`, `phrase_age_s`, `phrase_error`, `private` and `agent` (or null; when present, `provider`, `session_id`, `name`, `status`, `confidence`, `last_event_ago_s`, `url`).
 
 Field details:
 
 - `label` is the window's visible name (under `hide_project_names`, `name`, `label` and visible text are masked with `masked_label`/`mask_visible_names`); `mute_key` is `host:session:window name` normally and `host:session:#<sha1(name)[:10]>` under `hide_project_names`; `muted` says whether the real key is among the muted windows (`[tmux] muted` config plus `tmux_muted`).
-- Under `hide_project_names`, `name` and `label` are `hidden:<16 hex of SHA-256>`, the served `mute_key` is `host:session:#<10 hex of SHA-1 of the name>`, and `mask_visible_names` replaces known real window/folder names with their alias in `phrase`, `detail`, `reason`, `reasons`, `summary`, `phrase_error`, `project` and `location`. The served `mute_key` is stable and POST requests accept it and resolve it to the real key (section "Write surface").
+- Under `hide_project_names`, `name` and `label` are `hidden:<16 hex of SHA-256>`, the served `mute_key` is `host:session:#<10 hex of SHA-1 of the name>`, and `mask_visible_names` replaces known real window/folder names with their alias in `phrase`, `detail`, `reason`, `reasons`, `summary`, `summary_bullets`, `summary_full`, `summary_error`, `highlights` (`role_label`, `phrase`), `phrase_error`, `project` and `location`. The served `mute_key` is stable and POST requests accept it and resolve it to the real key (section "Write surface").
 - The window's `activity` is its activity-dot colour (`verde` if any pane works, otherwise `ámbar` if any is for review, otherwise `gris`); `light` is its alias. `needs` and `review` count panes with `te_necesita` and `para_revisar`; `dots` are the panes' `light` in index order.
 - A pane's `light` is the attention tracker's combined colour (section 5), not one proposed by the LLM. `activity`, `attention`, `typing`, `reason`, `finished_ago_s` and `seen` complete the two axes; `reason` is already redacted (it is `tú escribiendo` when `typing` is true). `reasons` keeps the short signal reasons.
-- `provider` is the agent provider named by the pattern registry (empty when no agent pattern matched); `state_since_s` is seconds since the pane's light last changed (in memory only; null when there is no attention data); `unchanged_since_s` is seconds since the daemon first saw the current unchanged screen (`changed_ago_s` is null when the screen never changed since the daemon started).
-- `summary` and `summary_age_s` come from the window's stored summary; if there is no summary, they are empty and null. `last_activity` is the pane that changed most recently (section 6) or null: `{key, command, changed_ago_s, phrase}`.
+- `provider` is the agent provider named by the pattern registry (empty when no agent pattern matched); `state_since_s` is seconds since the pane's light last changed (in memory only; null when there is no attention data); `unchanged_since_s` is seconds since the daemon first saw the current unchanged screen (`changed_ago_s` is null when the screen never changed since the daemon started). `role_label` is the optional `@rol` label (empty when unset), masked and redacted like the other visible text.
+- `summary` and `summary_age_s` come from the window's stored summary (section 9); if there is no summary, `summary` is empty, `summary_age_s`, `summary_updated_at` and `summary_error` are null, `summary_revision` is `0`, and `summary_pane_ids`/`summary_bullets` are empty. `summary_bullets`, `summary_full` and `highlights` are described in section 9; `summary_pending` says whether any pane's phrase, detail or light is newer than the stored summary (or whether there is no summary yet with panes present). `last_activity` is the pane that changed most recently (section 6) or null: `{key, command, changed_ago_s, phrase}`.
+- Generic window summary v2 example (neutral data):
+
+```json
+{
+  "summary": "acme: Claude espera permiso; la shell está libre",
+  "summary_bullets": [
+    "ORQUESTADOR: Claude espera permiso para ejecutar git push en acme",
+    "Shell inactiva en el repo acme"
+  ],
+  "summary_full": "Claude espera permiso para ejecutar git push en acme; la shell está inactiva en el mismo proyecto.",
+  "summary_updated_at": 1800000000.0,
+  "summary_revision": 2,
+  "summary_pane_ids": ["devbox/%1", "devbox/%2"],
+  "summary_pending": false,
+  "summary_error": null,
+  "highlights": [
+    {
+      "key": "devbox/%1",
+      "pane_id": "%1",
+      "tmux_id": "1.0",
+      "light": "rojo",
+      "role_label": "ORQUESTADOR",
+      "phrase": "Claude espera permiso para ejecutar git push en acme",
+      "phrase_age_s": 20
+    }
+  ]
+}
+```
+
 - `location` is computed by `hub/tmux/location.py` (section 4), `category` comes from the pane category (section 4) and `detail` is returned by the LLM with the phrase (section 8).
 - `agent.confidence` is `exacto` (Claude through its registry) or `probable` (other providers by folder and activity; section 7); `agent.last_event_ago_s` is the number of seconds since that session's last known event, or null if unknown. `agent.url` is built with `dashboard_url` and `/?session=<session_id>`.
 - Each pane also carries `tmux_id` (`window.pane`, the real tmux number), `top` and `left` (its position in the window, as position data only). Windows are ordered by index and panes by their tmux index (`pane_index`, 0, 1, 2…), not by their position on screen.
 - The API does not include screen text. `/api/tmux/pane?key=<host>/<pane_id>` returns `{"key": ..., "lines": [...]}` with the last **40** cleaned, redacted lines of the in-memory capture (the input box is served empty, only `❯`/`┃`, without text or marker); if the pane is private it returns `{"key": ..., "private": true}` without lines; if it does not exist, `{"key": ..., "error": "pane desconocido"}`. The standalone server always answers 200 with JSON; the dashboard one follows its own routes.
-- `schema_url` is the relative path of the document's JSON Schema (`/api/tmux/schema`; see "API for agents"); it is the only field added to the version 1 document.
+- `schema_url` is the relative path of the document's JSON Schema (`/api/tmux/schema`; see "API for agents"); all later additions (the summary v2 window fields and `highlights`) are additive and keep `version` at 1.
 
 ### API for agents
 
@@ -918,7 +973,7 @@ The document is meant to be read by agents as well as by the page. Filters narro
 
 Filters combine with **AND**. Windows, sessions and hosts left empty are pruned from the tree (with `attention=0`/`false` no pane is dropped, but already-empty hosts are still pruned); `counts` keeps the **global** totals (unfiltered), and `filter` echoes the normalized request as `{light?, attention?, host?}`. `filter` appears only when at least one parameter was sent; without parameters (or with an empty `?`) the document is unchanged apart from `generated_at` and the new `schema_url`.
 
-`GET /api/tmux/schema` returns the JSON Schema (draft 2020-12, `$id` `/api/tmux/schema`) of the document, with a short description for every field (root, host, session, window, pane, `agent` and `counts`) and the enums; the document points to it with `"schema_url": "/api/tmux/schema"`. Both routers serve it (the standalone `mool tmux serve` server and the daemon when `[tmux] enabled = true`; otherwise 404). `version` stays at 1 because every change is additive.
+`GET /api/tmux/schema` returns the JSON Schema (draft 2020-12, `$id` `/api/tmux/schema`) of the document, with a short description for every field (root, host, session, window, pane, `agent` and `counts`) and the enums; the document points to it with `"schema_url": "/api/tmux/schema"`. Both routers serve it (the standalone `mool tmux serve` server and the daemon when `[tmux] enabled = true`; otherwise 404). `version` stays at 1 because every change is additive. The new window fields (`summary_updated_at`, `summary_revision`, `summary_pane_ids`, `summary_bullets`, `summary_full`, `summary_pending`, `summary_error`, `highlights`) are declared as optional properties and **not** added to the window's `required` list: a validator written against the old schema keeps accepting both old and new documents, and the new schema still accepts documents from an older server; the current server always emits them.
 
 Enums (values are served in Spanish and are not renamed):
 

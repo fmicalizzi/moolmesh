@@ -326,6 +326,159 @@ def api_schema() -> dict[str, Any]:
                                                         "generated, or null."
                                                     ),
                                                 },
+                                                "summary_updated_at": {
+                                                    "type": _nullable("number"),
+                                                    "description": (
+                                                        "Epoch seconds of "
+                                                        "the last summary "
+                                                        "regeneration, or "
+                                                        "null when there is "
+                                                        "no summary yet."
+                                                    ),
+                                                },
+                                                "summary_revision": {
+                                                    "type": "integer",
+                                                    "description": (
+                                                        "Monotonic counter "
+                                                        "incremented on "
+                                                        "every regeneration "
+                                                        "of this window's "
+                                                        "summary; 0 before "
+                                                        "the first one."
+                                                    ),
+                                                },
+                                                "summary_pane_ids": {
+                                                    "type": "array",
+                                                    "description": (
+                                                        "Pane keys covered "
+                                                        "by the stored "
+                                                        "summary, in tmux "
+                                                        "index order."
+                                                    ),
+                                                    "items": {
+                                                        "type": "string",
+                                                    },
+                                                },
+                                                "summary_bullets": {
+                                                    "type": "array",
+                                                    "description": (
+                                                        "At most four "
+                                                        "short bullets, one "
+                                                        "per relevant pane, "
+                                                        "headed by its "
+                                                        "role_label when set."
+                                                    ),
+                                                    "items": {
+                                                        "type": "string",
+                                                    },
+                                                },
+                                                "summary_full": {
+                                                    "type": "string",
+                                                    "description": (
+                                                        "Longer summary text "
+                                                        "(up to 400 "
+                                                        "characters); empty "
+                                                        "when there is none."
+                                                    ),
+                                                },
+                                                "summary_pending": {
+                                                    "type": "boolean",
+                                                    "description": (
+                                                        "True when some pane "
+                                                        "of the window has a "
+                                                        "phrase, detail or "
+                                                        "light newer than "
+                                                        "the stored summary, "
+                                                        "or when there is no "
+                                                        "summary yet."
+                                                    ),
+                                                },
+                                                "summary_error": {
+                                                    "type": _nullable("string"),
+                                                    "description": (
+                                                        "Last summary "
+                                                        "generation error, "
+                                                        "or null when none."
+                                                    ),
+                                                },
+                                                "highlights": {
+                                                    "type": "array",
+                                                    "description": (
+                                                        "Deterministic "
+                                                        "per-pane highlights "
+                                                        "computed on every "
+                                                        "read, most severe "
+                                                        "light first."
+                                                    ),
+                                                    "items": {
+                                                        "type": "object",
+                                                        "required": [
+                                                            "key", "pane_id",
+                                                            "tmux_id", "light",
+                                                            "role_label",
+                                                            "phrase",
+                                                            "phrase_age_s",
+                                                        ],
+                                                        "properties": {
+                                                            "key": {
+                                                                "type": "string",
+                                                                "description": (
+                                                                    "Pane key."
+                                                                ),
+                                                            },
+                                                            "pane_id": {
+                                                                "type": "string",
+                                                                "description": (
+                                                                    "tmux pane "
+                                                                    "id."
+                                                                ),
+                                                            },
+                                                            "tmux_id": {
+                                                                "type": "string",
+                                                                "description": (
+                                                                    "Display "
+                                                                    "pane number "
+                                                                    "window.pane."
+                                                                ),
+                                                            },
+                                                            "light": {
+                                                                "type": "string",
+                                                                "enum": list(LIGHTS),
+                                                                "description": (
+                                                                    "Pane light."
+                                                                ),
+                                                            },
+                                                            "role_label": {
+                                                                "type": "string",
+                                                                "description": (
+                                                                    "Optional "
+                                                                    "@rol label, "
+                                                                    "masked and "
+                                                                    "redacted."
+                                                                ),
+                                                            },
+                                                            "phrase": {
+                                                                "type": "string",
+                                                                "description": (
+                                                                    "Pane "
+                                                                    "phrase, "
+                                                                    "masked and "
+                                                                    "redacted."
+                                                                ),
+                                                            },
+                                                            "phrase_age_s": {
+                                                                "type": nullable_int,
+                                                                "description": (
+                                                                    "Seconds "
+                                                                    "since the "
+                                                                    "phrase was "
+                                                                    "generated, "
+                                                                    "or null."
+                                                                ),
+                                                            },
+                                                        },
+                                                    },
+                                                },
                                                 "last_activity": {
                                                     "type": ["object", "null"],
                                                     "description": (

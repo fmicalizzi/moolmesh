@@ -50,7 +50,9 @@ def test_save_load_views_hosts_agent_and_phrase(tmp_path):
         server="srv-a", content_hash="h", error="", detail="87 % CPU, 2 tests"),
         llm_category="agente", llm_category_cmd="claude")
     store.save_summary("devbox/lab/@1", Phrase(
-        text="resumen", generated_at=1011.0, server="srv-a", error="boom"))
+        text="resumen", generated_at=1011.0, server="srv-a", error="boom",
+        bullets=["viñeta uno", "viñeta dos"], full_text="texto completo",
+        pane_ids=["devbox/%1"], revision=4))
     store.close()
 
     store = TmuxStore(db)
@@ -82,6 +84,11 @@ def test_save_load_views_hosts_agent_and_phrase(tmp_path):
         summaries = store.load_summaries()
         assert summaries["devbox/lab/@1"].text == "resumen"
         assert summaries["devbox/lab/@1"].error == "boom"
+        assert summaries["devbox/lab/@1"].bullets == ["viñeta uno",
+                                                     "viñeta dos"]
+        assert summaries["devbox/lab/@1"].full_text == "texto completo"
+        assert summaries["devbox/lab/@1"].pane_ids == ["devbox/%1"]
+        assert summaries["devbox/lab/@1"].revision == 4
     finally:
         store.close()
 
@@ -281,10 +288,14 @@ def test_old_database_gains_new_columns_and_keeps_rows(tmp_path):
         panes_cols = {r[1] for r in store._conn.execute("PRAGMA table_info(panes)")}
         phrases_cols = {r[1] for r in store._conn.execute(
             "PRAGMA table_info(phrases)")}
+        summaries_cols = {r[1] for r in store._conn.execute(
+            "PRAGMA table_info(summaries)")}
         assert "location" in panes_cols and "detail" in phrases_cols
         assert "category" in panes_cols
         assert "llm_category" in phrases_cols
         assert "llm_category_cmd" in phrases_cols
+        assert {"bullets_json", "full_text", "pane_ids_json",
+                "revision"} <= summaries_cols
         hosts, views = store.load_views()
         assert [h.host for h in hosts] == ["devbox"]
         assert len(views) == 1

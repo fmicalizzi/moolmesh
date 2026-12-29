@@ -79,7 +79,11 @@ CREATE TABLE IF NOT EXISTS summaries (
     text TEXT NOT NULL,
     generated_at REAL NOT NULL,
     server TEXT NOT NULL,
-    error TEXT NOT NULL
+    error TEXT NOT NULL,
+    bullets_json TEXT NOT NULL DEFAULT '[]',
+    full_text TEXT NOT NULL DEFAULT '',
+    pane_ids_json TEXT NOT NULL DEFAULT '[]',
+    revision INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,6 +168,19 @@ def _reasons_from_json(raw: str | None) -> list[str]:
         data = json.loads(raw)
     except (TypeError, ValueError) as exc:
         log.debug("reasons_json inválido: %s", exc)
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(item) for item in data]
+
+
+def _json_str_list(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        log.debug("lista JSON inválida: %s", exc)
         return []
     if not isinstance(data, list):
         return []
@@ -256,6 +273,14 @@ class TmuxStore:
         self._add_column("phrases", "llm_category", "TEXT NOT NULL DEFAULT ''")
         self._add_column("phrases", "llm_category_cmd",
                          "TEXT NOT NULL DEFAULT ''")
+        self._add_column("summaries", "bullets_json",
+                         "TEXT NOT NULL DEFAULT '[]'")
+        self._add_column("summaries", "full_text",
+                         "TEXT NOT NULL DEFAULT ''")
+        self._add_column("summaries", "pane_ids_json",
+                         "TEXT NOT NULL DEFAULT '[]'")
+        self._add_column("summaries", "revision",
+                         "INTEGER NOT NULL DEFAULT 0")
 
     def _add_column(self, table: str, column: str, definition: str) -> None:
         columns = {row[1] for row in
@@ -382,16 +407,30 @@ class TmuxStore:
             self._conn.commit()
 
     def save_summary(self, key: str, phrase: Phrase) -> None:
+        bullets = [redact(str(item)) for item in
+                   (getattr(phrase, "bullets", None) or [])]
+        pane_ids = [str(item) for item in
+                    (getattr(phrase, "pane_ids", None) or [])]
         with self._lock:
             self._conn.execute(
-                """INSERT INTO summaries (key, text, generated_at, server, error)
-                   VALUES (?, ?, ?, ?, ?)
+                """INSERT INTO summaries (
+                       key, text, generated_at, server, error,
+                       bullets_json, full_text, pane_ids_json, revision)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(key) DO UPDATE SET
                        text = excluded.text,
                        generated_at = excluded.generated_at,
-                       server = excluded.server, error = excluded.error""",
+                       server = excluded.server, error = excluded.error,
+                       bullets_json = excluded.bullets_json,
+                       full_text = excluded.full_text,
+                       pane_ids_json = excluded.pane_ids_json,
+                       revision = excluded.revision""",
                 (key, redact(phrase.text), float(phrase.generated_at),
-                 phrase.server, redact(phrase.error)))
+                 phrase.server, redact(phrase.error),
+                 json.dumps(bullets, ensure_ascii=False),
+                 redact(getattr(phrase, "full_text", "") or ""),
+                 json.dumps(pane_ids, ensure_ascii=False),
+                 int(getattr(phrase, "revision", 0) or 0)))
             self._conn.commit()
 
     def load_phrases(self) -> dict[str, Phrase]:
@@ -402,15 +441,21 @@ class TmuxStore:
     def load_summaries(self) -> dict[str, Phrase]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM summaries").fetchall()
-        return {
-            row["key"]: Phrase(
+        out: dict[str, Phrase] = {}
+        for row in rows:
+            bullets = _json_str_list(row["bullets_json"])
+            pane_ids = _json_str_list(row["pane_ids_json"])
+            out[row["key"]] = Phrase(
                 text=row["text"],
                 generated_at=float(row["generated_at"]),
                 server=row["server"],
                 error=row["error"],
+                bullets=bullets,
+                full_text=row["full_text"] or "",
+                pane_ids=pane_ids,
+                revision=int(row["revision"] or 0),
             )
-            for row in rows
-        }
+        return out
 
     def load_views(self) -> tuple[list[HostStatus], list[PaneView]]:
         with self._lock:

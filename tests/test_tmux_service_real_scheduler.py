@@ -45,7 +45,11 @@ def test_phrases_and_summary_with_real_modules(tmp_path, monkeypatch):
         if "pantalla" in payload["messages"][0]["content"]:
             text = '{"frase": "shell lista en acme", "semaforo": "gris", "motivo": ""}'
         else:
-            text = "acme: dos shells listas"
+            text = json.dumps({
+                "resumen": "acme: dos shells listas",
+                "vinetas": [{"pane": 0, "texto": "shell lista en acme"}],
+                "completo": "acme: dos shells listas en la ventana",
+            })
         return 200, json.dumps({"choices": [{"message": {"content": text}}]}).encode()
 
     monkeypatch.setattr(service_module, "load_claude_sessions", lambda d: {})

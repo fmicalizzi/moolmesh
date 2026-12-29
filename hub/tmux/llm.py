@@ -23,11 +23,11 @@ from hub.tmux.category import categorize
 from hub.tmux.model import (CAT_AGENT, CAT_EDITOR, CAT_FLOW_MONITOR,
                             CAT_OTHER, CAT_SERVER, CAT_SHELL_IDLE,
                             CAT_SHELL_RUNNING, CAT_SSH, CAT_SYSTEM_MONITOR,
-                            CATEGORIES, LIGHT_AMBER, LIGHT_GREEN, LIGHT_GREY,
-                            LIGHT_RED, LIGHTS, STATE_ACTIVE, STATE_DEAD,
-                            STATE_ERROR, STATE_IDLE, STATE_STUCK,
-                            STATE_WAITING, Phrase)
+                            CATEGORIES, Phrase)
 from hub.tmux.redact import redact
+from hub.tmux.summary import (SUMMARY_BULLET_LIMIT, SUMMARY_FULL_LIMIT,
+                              SUMMARY_LIMIT, SUMMARY_MAX_BULLETS, collapse,
+                              cut_words, fallback_summary)
 
 _log = get_logger("TmuxLLM")
 
@@ -247,10 +247,16 @@ SYSTEM_PANE = (
 )
 
 SYSTEM_SUMMARY = (
-    "Recibís las frases de los panes de una ventana de tmux. Respondé solo "
-    "una línea en español, de como máximo 120 caracteres, que resuma qué está "
-    "pasando en la ventana. No uses JSON, viñetas, comillas ni texto adicional. "
-    "No inventes datos ni copies secretos o rutas largas."
+    "Recibís las frases de los panes de una ventana de tmux. Respondé SOLO un "
+    'objeto JSON con la forma {"resumen": "...", "vinetas": [{"pane": 0, '
+    '"texto": "..."}], "completo": "..."}, sin texto adicional ni bloque de '
+    'código. "resumen" es una línea en español de como máximo 120 '
+    'caracteres que resuma qué está pasando en la ventana. "vinetas" tiene '
+    'una entrada por pane relevante, como máximo 4, con "pane" igual al '
+    'número de pane de la lista y "texto" en español de como máximo 160 '
+    'caracteres. "completo" es un texto en español más largo, de hasta 400 '
+    "caracteres. No inventes datos ni copies secretos, claves, tokens ni "
+    "rutas largas."
 )
 
 
@@ -339,61 +345,76 @@ def _one_line(raw: str) -> str:
     line = lines[0]
     if line.startswith(("- ", "* ")):
         line = line[2:].strip()
-    return line[:120]
+    return cut_words(line, SUMMARY_LIMIT)
+
+
+def _validated_summary(raw: str, pane_phrases: list[str]
+                       ) -> tuple[str, list[str], list[int], str] | None:
+    obj = _first_json_object(raw)
+    if obj is None:
+        return None
+    resumen = obj.get("resumen")
+    completo = obj.get("completo")
+    vinetas = obj.get("vinetas")
+    if (not isinstance(resumen, str) or not isinstance(completo, str)
+            or not isinstance(vinetas, list)):
+        return None
+    resumen = cut_words(redact(collapse(resumen)), SUMMARY_LIMIT)
+    completo = cut_words(redact(collapse(completo)), SUMMARY_FULL_LIMIT)
+    if not resumen or not completo:
+        return None
+    present = {index for index, phrase in enumerate(pane_phrases)
+               if isinstance(phrase, str) and phrase.strip()}
+    if present and not vinetas:
+        return None
+    bullets: list[str] = []
+    bullet_panes: list[int] = []
+    seen: set[int] = set()
+    for entry in vinetas:
+        if not isinstance(entry, dict):
+            return None
+        pane = entry.get("pane")
+        texto = entry.get("texto")
+        if isinstance(pane, bool) or not isinstance(pane, int):
+            return None
+        if pane not in present:
+            return None
+        if not isinstance(texto, str):
+            return None
+        texto = cut_words(redact(collapse(texto)), SUMMARY_BULLET_LIMIT)
+        if not texto:
+            return None
+        if pane in seen or len(bullets) >= SUMMARY_MAX_BULLETS:
+            continue
+        seen.add(pane)
+        bullets.append(texto)
+        bullet_panes.append(pane)
+    return resumen, bullets, bullet_panes, completo
 
 
 def summary_for_window(client: QwenClient, window_name: str,
-                       pane_phrases: list[str]) -> Phrase:
-    """Ask the LLM for a one-line window summary built from pane phrases."""
-    lines = [p.strip() for p in pane_phrases if isinstance(p, str) and p.strip()]
+                       pane_phrases: list[str], *,
+                       now: float | None = None) -> Phrase:
+    """Ask the LLM for the window summary: one line, bullets and a longer text.
+
+    One JSON request (``resumen``, ``vinetas``, ``completo``) is validated as a
+    whole; an invalid reply returns an empty phrase with the error and the
+    service falls back to its deterministic summary.
+    """
+    lines = []
+    for index, phrase in enumerate(pane_phrases):
+        if isinstance(phrase, str) and phrase.strip():
+            lines.append(f"- pane {index}: {phrase.strip()}")
     if not lines:
         return Phrase(text="", error="sin frases de pane")
-    user = f"Ventana: {window_name}\n" + "\n".join(f"- {p}" for p in lines)
+    user = f"Ventana: {window_name}\n" + "\n".join(lines)
     raw, server = client.complete(SYSTEM_SUMMARY, user)
-    text = redact(_one_line(raw))
-    if not text:
-        return Phrase(text="", error="respuesta inválida del LLM")
-    return Phrase(text=text, light=None, reason="",
-                  generated_at=time.time(), server=server)
-
-
-_LIGHT_LABELS = {
-    LIGHT_RED: "pide permiso",
-    LIGHT_AMBER: "espera instrucción",
-    LIGHT_GREEN: "trabajando",
-    LIGHT_GREY: "inactivo",
-}
-_STATE_LABELS = {
-    STATE_WAITING: "pide permiso",
-    STATE_ACTIVE: "trabajando",
-    STATE_ERROR: "con error",
-    STATE_DEAD: "muerto",
-    STATE_STUCK: "trabado",
-    STATE_IDLE: "inactivo",
-}
-_LABEL_ORDER = ("pide permiso", "con error", "trabado", "muerto",
-                "espera instrucción", "trabajando", "inactivo")
-
-
-def fallback_summary(pane_states: list[tuple[str, str]]) -> str:
-    """Deterministic window summary used when no LLM phrase exists."""
-    if not pane_states:
-        return "sin panes"
-    counts: dict[str, int] = {}
-    for pair in pane_states:
-        light = ""
-        state = ""
-        for value in pair:
-            if value in LIGHTS:
-                light = value
-            elif value in _STATE_LABELS:
-                state = value
-        label = _LIGHT_LABELS.get(light)
-        if label is None:
-            label = _STATE_LABELS.get(state, "activo")
-        counts[label] = counts.get(label, 0) + 1
-    parts = [f"{counts[label]} {label}" for label in _LABEL_ORDER if label in counts]
-    parts.extend(f"{counts[label]} {label}" for label in sorted(counts)
-                 if label not in _LABEL_ORDER)
-    n = len(pane_states)
-    return f"{n} pane{'s' if n != 1 else ''}: " + ", ".join(parts)
+    parsed = _validated_summary(raw, pane_phrases)
+    generated = time.time() if now is None else float(now)
+    if parsed is None:
+        return Phrase(text="", error="respuesta inválida del LLM",
+                      generated_at=generated, server=server)
+    text, bullets, bullet_panes, completo = parsed
+    return Phrase(text=text, light=None, reason="", generated_at=generated,
+                  server=server, bullets=bullets, full_text=completo,
+                  bullet_panes=bullet_panes)

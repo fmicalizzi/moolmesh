@@ -164,6 +164,12 @@ class Phrase:
     content_hash: str = ""    # the pane content hash the phrase was made from
     error: str = ""           # last error while refreshing it (the old text is kept)
     detail: str = ""          # concrete data behind the phrase, at most ~300 characters (popover)
+    # Window summary v2 extras (empty on pane phrases).
+    bullets: list[str] = field(default_factory=list)
+    full_text: str = ""
+    pane_ids: list[str] = field(default_factory=list)
+    revision: int = 0
+    bullet_panes: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -195,6 +201,26 @@ class HostStatus:
 
 def _age(now: float, then: float) -> int | None:
     return int(max(0.0, now - then)) if then else None
+
+
+def collapse(text: object) -> str:
+    """Single line with normalized whitespace."""
+    return " ".join(str(text or "").split())
+
+
+def cut_words(text: str, limit: int) -> str:
+    """Cut ``text`` to at most ``limit`` characters without splitting a word."""
+    clean = collapse(text)
+    if limit <= 0:
+        return ""
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit]
+    if not clean[limit].isspace():
+        space = cut.rfind(" ")
+        if space > 0:
+            cut = cut[:space]
+    return cut.rstrip()
 
 
 def mask_visible_names(text: str, names, hide_project_names: bool) -> str:
@@ -247,7 +273,11 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                     "sessions": [{"name", "custom_order", "windows": [{
                         "index", "name", "id", "label", "mute_key", "muted",
                         "light", "activity", "needs", "review", "dots",
-                        "summary", "summary_age_s", "last_activity": null |
+                        "summary", "summary_age_s", "summary_updated_at",
+                        "summary_revision", "summary_pane_ids",
+                        "summary_bullets", "summary_full",
+                        "summary_pending", "summary_error", "highlights",
+                        "last_activity": null |
                         {"key", "command", "changed_ago_s", "phrase"},
                         "panes": [{
                             "key", "pane_id", "index", "tmux_id", "top",
@@ -288,6 +318,7 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
     muted_set = set(muted or ())
     tree: dict[str, dict[str, dict[str, Any]]] = {}
     window_real_keys: dict[tuple[str, str, str], str] = {}
+    window_latest: dict[tuple[str, str, str], float] = {}
     global_mask_names: list[str] = []
     for view in panes:
         raw = view.raw
@@ -334,6 +365,14 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
         win_name = masked_label(raw.window_name, hide_project_names)
         window_map_key = (raw.host, raw.session, raw.window_id)
         window_real_keys[window_map_key] = window_real
+        latest = window_latest.get(window_map_key, 0.0)
+        if ph is not None and getattr(ph, "generated_at", 0):
+            latest = max(latest, float(ph.generated_at))
+        light_changed_at = (getattr(att, "light_changed_at", None)
+                            if att is not None else None)
+        if light_changed_at:
+            latest = max(latest, float(light_changed_at))
+        window_latest[window_map_key] = latest
 
         def mask(text):
             return mask_visible_names(redact(text), global_mask_names,
@@ -348,6 +387,10 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
             "light": LIGHT_GREY, "activity": LIGHT_GREY,
             "needs": 0, "review": 0, "dots": [],
             "summary": "", "summary_age_s": None,
+            "summary_updated_at": None, "summary_revision": 0,
+            "summary_pane_ids": [], "summary_bullets": [],
+            "summary_full": "", "summary_pending": False,
+            "summary_error": None, "highlights": [],
             "last_activity": None, "panes": []})
         win["panes"].append({
             "key": raw.key, "pane_id": raw.pane_id, "index": raw.pane_index,
@@ -416,11 +459,48 @@ def api_document(hosts: list[HostStatus], panes: list[PaneView],
                                           "changed_ago_s": last["changed_ago_s"],
                                           "phrase": last["phrase"]}
                 summ = summaries.get(f"{hs.host}/{sname}/{w['id']}")
+                latest = window_latest.get((hs.host, sname, w["id"]), 0.0)
                 if summ:
-                    w["summary"] = mask_visible_names(
-                        redact(summ.text), global_mask_names,
-                        hide_project_names)
+                    summary_time = float(summ.generated_at or 0.0)
+                    w["summary"] = cut_words(
+                        mask_visible_names(redact(summ.text),
+                                           global_mask_names,
+                                           hide_project_names), 120)
                     w["summary_age_s"] = _age(now, summ.generated_at)
+                    w["summary_updated_at"] = (
+                        summary_time if summ.generated_at else None)
+                    w["summary_revision"] = int(
+                        getattr(summ, "revision", 0) or 0)
+                    w["summary_pane_ids"] = list(
+                        getattr(summ, "pane_ids", []) or [])
+                    bullets = list(getattr(summ, "bullets", []) or [])[:4]
+                    w["summary_bullets"] = [
+                        mask_visible_names(redact(bullet), global_mask_names,
+                                           hide_project_names)
+                        for bullet in bullets]
+                    w["summary_full"] = mask_visible_names(
+                        redact(getattr(summ, "full_text", "") or ""),
+                        global_mask_names, hide_project_names)
+                    w["summary_error"] = (
+                        mask_visible_names(redact(summ.error),
+                                           global_mask_names,
+                                           hide_project_names)
+                        if summ.error else None)
+                    w["summary_pending"] = latest > summary_time
+                else:
+                    w["summary_pending"] = bool(panes_out)
+                ordered = sorted(
+                    enumerate(panes_out),
+                    key=lambda pair: (severity(pair[1]["light"]), pair[0]))
+                w["highlights"] = [{
+                    "key": pane["key"],
+                    "pane_id": pane["pane_id"],
+                    "tmux_id": pane["tmux_id"],
+                    "light": pane["light"],
+                    "role_label": pane["role_label"],
+                    "phrase": pane["phrase"],
+                    "phrase_age_s": pane["phrase_age_s"],
+                } for _index, pane in ordered]
             sessions_out.append({"name": sname, "custom_order": has_custom,
                                  "windows": wins})
         out_hosts.append({"host": hs.host, "local": hs.local, "status": hs.status,

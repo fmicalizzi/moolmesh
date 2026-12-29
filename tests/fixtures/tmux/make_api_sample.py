@@ -95,8 +95,24 @@ hosts = [HostStatus("devbox", True, "ok", "", NOW - 2),
          HostStatus("buildhost", False, "sin conexión", "ssh: tiempo de conexión agotado", NOW - 14),
          HostStatus("lab-mini", False, "sin sesiones", "", NOW - 9)]
 summaries = {
-    "devbox/lab/@1": Phrase("acme: Claude espera permiso; la shell está libre", None, "", NOW - 20, "srv-a"),
-    "devbox/lab/@2": Phrase("globex: tests en curso y un build roto", None, "", NOW - 45, "srv-b"),
+    "devbox/lab/@1": Phrase(
+        "acme: Claude espera permiso; la shell está libre", None, "", NOW - 20,
+        "srv-a", bullets=[
+            "ORQUESTADOR: Claude espera permiso para ejecutar git push en acme",
+            "Shell inactiva en el repo acme",
+        ],
+        full_text=("Claude espera permiso para ejecutar git push en acme; "
+                   "la shell está inactiva en el mismo proyecto."),
+        pane_ids=["devbox/%1", "devbox/%2"], revision=2),
+    "devbox/lab/@2": Phrase(
+        "globex: tests en curso y un build roto", None, "", NOW - 45, "srv-b",
+        bullets=[
+            "OpenCode corre la suite de tests de globex",
+            "El build de globex falló con un error de importación",
+        ],
+        full_text=("OpenCode está corriendo la suite de tests de globex y "
+                   "hay un build roto por un error de importación."),
+        pane_ids=["devbox/%3", "devbox/%4"], revision=1),
 }
 llm = {"servers": [{"name": "srv-a", "ok": True, "inflight": 1, "last_error": ""},
                    {"name": "srv-b", "ok": True, "inflight": 0, "last_error": ""}],

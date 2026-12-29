@@ -248,6 +248,9 @@ class HubConfig:
     tmux_history_days: int = 7
     tmux_feed_hours: int = 24
     tmux_review_expires_minutes: int = 60
+    tmux_summary_debounce_s: float = 15.0
+    tmux_summary_max_concurrent: int = 2
+    tmux_summary_max_per_minute: int = 12
     tmux_denylist_file: str = "~/.moolmesh/privacy-denylist.txt"
     # What the /tmux view hides: "shared" (the denylist file above, default),
     # "own" (tmux_privacy_terms + tmux_privacy_file) or "off" (nothing).
@@ -658,6 +661,18 @@ def _serialize_toml(config: HubConfig) -> str:
             != tmux_defaults.tmux_review_expires_minutes):
         tmux_lines.append("review_expires_minutes = "
                           f"{int(config.tmux_review_expires_minutes)}")
+    if (config.tmux_summary_debounce_s
+            != tmux_defaults.tmux_summary_debounce_s):
+        tmux_lines.append("summary_debounce_s = "
+                          f"{float(config.tmux_summary_debounce_s)!r}")
+    if (config.tmux_summary_max_concurrent
+            != tmux_defaults.tmux_summary_max_concurrent):
+        tmux_lines.append("summary_max_concurrent = "
+                          f"{int(config.tmux_summary_max_concurrent)}")
+    if (config.tmux_summary_max_per_minute
+            != tmux_defaults.tmux_summary_max_per_minute):
+        tmux_lines.append("summary_max_per_minute = "
+                          f"{int(config.tmux_summary_max_per_minute)}")
     if config.tmux_denylist_file != tmux_defaults.tmux_denylist_file:
         tmux_lines.append(
             f'denylist_file = "{_toml_escape(config.tmux_denylist_file)}"')
@@ -1076,6 +1091,20 @@ def load_config() -> HubConfig:
                     tmux["review_expires_minutes"],
                     defaults.tmux_review_expires_minutes,
                     "review_expires_minutes")
+            if "summary_debounce_s" in tmux:
+                config.tmux_summary_debounce_s = _tmux_positive_float(
+                    tmux["summary_debounce_s"],
+                    defaults.tmux_summary_debounce_s, "summary_debounce_s")
+            if "summary_max_concurrent" in tmux:
+                config.tmux_summary_max_concurrent = _tmux_positive_int(
+                    tmux["summary_max_concurrent"],
+                    defaults.tmux_summary_max_concurrent,
+                    "summary_max_concurrent")
+            if "summary_max_per_minute" in tmux:
+                config.tmux_summary_max_per_minute = _tmux_positive_int(
+                    tmux["summary_max_per_minute"],
+                    defaults.tmux_summary_max_per_minute,
+                    "summary_max_per_minute")
             if config.tmux_history_days * 24 < config.tmux_feed_hours:
                 _tmux_warn("feed_hours")
                 config.tmux_feed_hours = config.tmux_history_days * 24

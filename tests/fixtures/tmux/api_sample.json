@@ -59,6 +59,39 @@
        ],
        "summary": "acme: Claude espera permiso; la shell está libre",
        "summary_age_s": 20,
+       "summary_updated_at": 1799999980.0,
+       "summary_revision": 2,
+       "summary_pane_ids": [
+        "devbox/%1",
+        "devbox/%2"
+       ],
+       "summary_bullets": [
+        "ORQUESTADOR: Claude espera permiso para ejecutar git push en acme",
+        "Shell inactiva en el repo acme"
+       ],
+       "summary_full": "Claude espera permiso para ejecutar git push en acme; la shell está inactiva en el mismo proyecto.",
+       "summary_pending": false,
+       "summary_error": null,
+       "highlights": [
+        {
+         "key": "devbox/%1",
+         "pane_id": "%1",
+         "tmux_id": "1.0",
+         "light": "rojo",
+         "role_label": "ORQUESTADOR",
+         "phrase": "Claude espera permiso para ejecutar git push en acme",
+         "phrase_age_s": 20
+        },
+        {
+         "key": "devbox/%2",
+         "pane_id": "%2",
+         "tmux_id": "1.1",
+         "light": "gris",
+         "role_label": "",
+         "phrase": "Shell inactiva en el repo acme",
+         "phrase_age_s": 900
+        }
+       ],
        "last_activity": {
         "key": "devbox/%1",
         "command": "claude",
@@ -159,6 +192,39 @@
        ],
        "summary": "globex: tests en curso y un build roto",
        "summary_age_s": 45,
+       "summary_updated_at": 1799999955.0,
+       "summary_revision": 1,
+       "summary_pane_ids": [
+        "devbox/%3",
+        "devbox/%4"
+       ],
+       "summary_bullets": [
+        "OpenCode corre la suite de tests de globex",
+        "El build de globex falló con un error de importación"
+       ],
+       "summary_full": "OpenCode está corriendo la suite de tests de globex y hay un build roto por un error de importación.",
+       "summary_pending": true,
+       "summary_error": null,
+       "highlights": [
+        {
+         "key": "devbox/%4",
+         "pane_id": "%4",
+         "tmux_id": "2.1",
+         "light": "rojo",
+         "role_label": "",
+         "phrase": "El build de globex terminó con un error de importación",
+         "phrase_age_s": 50
+        },
+        {
+         "key": "devbox/%3",
+         "pane_id": "%3",
+         "tmux_id": "2.0",
+         "light": "verde",
+         "role_label": "",
+         "phrase": "OpenCode corre la suite de tests de globex",
+         "phrase_age_s": 40
+        }
+       ],
        "last_activity": {
         "key": "devbox/%3",
         "command": "opencode",
@@ -261,6 +327,33 @@
        ],
        "summary": "",
        "summary_age_s": null,
+       "summary_updated_at": null,
+       "summary_revision": 0,
+       "summary_pane_ids": [],
+       "summary_bullets": [],
+       "summary_full": "",
+       "summary_pending": true,
+       "summary_error": null,
+       "highlights": [
+        {
+         "key": "devbox/%5",
+         "pane_id": "%5",
+         "tmux_id": "3.0",
+         "light": "ambar",
+         "role_label": "",
+         "phrase": "",
+         "phrase_age_s": null
+        },
+        {
+         "key": "devbox/%6",
+         "pane_id": "%6",
+         "tmux_id": "3.1",
+         "light": "gris",
+         "role_label": "",
+         "phrase": "oculto por privacidad",
+         "phrase_age_s": 300
+        }
+       ],
        "last_activity": {
         "key": "devbox/%6",
         "command": "bash",

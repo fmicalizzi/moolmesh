@@ -315,14 +315,77 @@ def test_phrase_for_pane_redacts_secret_from_phrase_detail_and_reason():
 
 
 def test_summary_for_window_and_fallback():
-    fake = _FakeLLM([("- resumen de la ventana\nsegunda línea", "srv")])
+    reply = json.dumps({
+        "resumen": "resumen de la ventana",
+        "vinetas": [
+            {"pane": 0, "texto": "viñeta del primero"},
+            {"pane": 1, "texto": "viñeta del segundo"},
+        ],
+        "completo": "texto completo de la ventana",
+    })
+    fake = _FakeLLM([(reply, "srv")])
     ph = summary_for_window(fake, "work", ["pane uno", "pane dos"])
     assert ph.text == "resumen de la ventana"
-    assert ph.server == "srv" and ph.light is None
-    assert "work" in fake.calls[0][1] and "pane uno" in fake.calls[0][1]
+    assert ph.bullets == ["viñeta del primero", "viñeta del segundo"]
+    assert ph.bullet_panes == [0, 1]
+    assert ph.full_text == "texto completo de la ventana"
+    assert ph.server == "srv" and ph.light is None and ph.error == ""
+    system, user, _ = fake.calls[0]
+    assert "JSON" in system and "vinetas" in system and "completo" in system
+    assert "work" in user and "pane 0: pane uno" in user
+    assert "pane 1: pane dos" in user
     assert fallback_summary([("rojo", "ESPERA"), ("verde", "ACTIVO")]) == (
         "2 panes: 1 pide permiso, 1 trabajando")
     assert fallback_summary([]) == "sin panes"
+
+
+def test_summary_for_window_invalid_json_returns_error_without_retry():
+    fake = _FakeLLM([("texto plano, no JSON", "srv")])
+    ph = summary_for_window(fake, "work", ["pane uno"])
+    assert ph.text == "" and ph.error == "respuesta inválida del LLM"
+    assert len(fake.calls) == 1
+
+    bad_pane = json.dumps({
+        "resumen": "ok",
+        "vinetas": [{"pane": 9, "texto": "fuera de rango"}],
+        "completo": "completo",
+    })
+    fake = _FakeLLM([(bad_pane, "srv")])
+    ph = summary_for_window(fake, "work", ["pane uno"])
+    assert ph.text == "" and ph.error == "respuesta inválida del LLM"
+
+    no_full = json.dumps({
+        "resumen": "ok",
+        "vinetas": [{"pane": 0, "texto": "uno"}],
+    })
+    fake = _FakeLLM([(no_full, "srv")])
+    assert summary_for_window(fake, "work", ["pane uno"]).error == (
+        "respuesta inválida del LLM")
+
+
+def test_summary_cut_words_and_limits():
+    from hub.tmux.summary import cut_words
+    long_line = "uno dos tres cuatro " * 12
+    cut = cut_words(long_line, 120)
+    assert len(cut) <= 120
+    assert long_line.startswith(cut)
+    assert long_line[len(cut)] == " "
+
+    many = [{"pane": index, "texto": f"viñeta {index}"}
+            for index in range(6)]
+    reply = json.dumps({
+        "resumen": long_line.strip(),
+        "vinetas": many,
+        "completo": "x" * 500,
+    })
+    fake = _FakeLLM([(reply, "srv")])
+    ph = summary_for_window(fake, "work", [f"pane {i}" for i in range(6)])
+    assert len(ph.text) <= 120 and not ph.text.endswith(" ")
+    assert long_line.strip().startswith(ph.text)
+    assert len(ph.bullets) == 4
+    assert ph.bullet_panes == [0, 1, 2, 3]
+    assert len(ph.full_text) <= 400
+
 
 
 def test_at_most_two_in_flight_per_server_even_with_failover():

@@ -17,9 +17,13 @@ from hub.tmux.category import categorize
 from hub.tmux.model import (CAT_OTHER, CAT_SHELL_IDLE, CATEGORIES, LIGHT_GREY,
                             LIGHT_RED, STATE_ACTIVE, PaneRaw, PaneView, Phrase,
                             Signals, api_document, mask_visible_names,
-                            served_window_key)
+                            served_window_key, severity)
 from hub.tmux.redact import redact
 from hub.tmux.signals import SignalTracker, load_denylist
+from hub.tmux.summary import (SUMMARY_BULLET_LIMIT, SUMMARY_FULL_LIMIT,
+                              SUMMARY_LIMIT, SUMMARY_MAX_BULLETS, cut_words,
+                              fallback_summary as _fallback_summary,
+                              state_label)
 
 log = get("tmux.service")
 
@@ -290,6 +294,14 @@ class TmuxService:
             if category in CATEGORIES and signature:
                 self._llm_categories[key] = (category, signature)
         self._summaries: dict[str, Phrase] = self.store.load_summaries()
+        self._summary_dirty: dict[str, float] = {}
+        self._summary_last: dict[str, float] = {
+            key: float(phrase.generated_at)
+            for key, phrase in self._summaries.items()
+            if getattr(phrase, "generated_at", 0)}
+        self._summary_recent: list[float] = []
+        self._summary_semaphore = threading.BoundedSemaphore(max(
+            1, int(getattr(config, "tmux_summary_max_concurrent", 2) or 2)))
         self._queue = 0
         self._scheduler = None
         self._retry_after: dict[str, float] = {}
@@ -576,6 +588,10 @@ class TmuxService:
                                  now: float) -> dict[str, float]:
         items = [(raw, signals[raw.key]) for raw in raws.values()
                  if raw.key in signals]
+        old_lights = {
+            raw.key: (getattr(self._attention.get(raw.key), "light", None)
+                      if self._attention.get(raw.key) is not None else None)
+            for raw, _sig in items}
         self._attention = self._attention_tracker.update(
             items, now, self._seen, self._last_origin, self._questions)
         pending_fn = getattr(self._attention_tracker, "pending_reviews", None)
@@ -593,7 +609,11 @@ class TmuxService:
                                   float(finished_at))
         for raw, sig in items:
             att = self._attention.get(raw.key)
-            sig.light = getattr(att, "light", LIGHT_GREY) if att else LIGHT_GREY
+            new_light = getattr(att, "light", LIGHT_GREY) if att else LIGHT_GREY
+            sig.light = new_light
+            if new_light != old_lights.get(raw.key):
+                win_key = f"{raw.host}/{raw.session}/{raw.window_id}"
+                self._summary_dirty.setdefault(win_key, float(now))
         return auto_seen
 
     def _apply_categories(self, raws: dict[str, PaneRaw],
@@ -842,9 +862,10 @@ class TmuxService:
         self._feed_phrase_at[key] = now
 
     def refresh_phrases(self) -> None:
-        if self.llm_client is None:
-            return
         now = self._clock()
+        if self.llm_client is None:
+            self._maybe_regenerate_summaries(self._clock())
+            return
         with self._lock:
             raws = dict(self._raws)
             signals = dict(self._signals)
@@ -914,10 +935,10 @@ class TmuxService:
             jobs[key] = self._llm_job(raw, sig, agent_text)
 
         if not jobs:
+            self._maybe_regenerate_summaries(self._clock())
             return
         results = self._scheduler.run(list(jobs.items()))
 
-        touched_windows: dict[str, tuple[str, list[str]]] = {}
         for key, phrase in results.items():
             raw = raws.get(key)
             prev = phrases.get(key)
@@ -950,28 +971,15 @@ class TmuxService:
             if raw is not None:
                 self._record_phrase_event(key, raw, signals.get(key),
                                           saved.text, now)
-            if raw is None:
-                continue
-            win_key = f"{raw.host}/{raw.session}/{raw.window_id}"
-            if win_key not in touched_windows:
-                pane_keys = sorted(
-                    (k for k, r in raws.items()
-                     if r.host == raw.host and r.session == raw.session
-                     and r.window_id == raw.window_id),
-                    key=lambda k: raws[k].pane_index)
-                touched_windows[win_key] = (raw.window_name, pane_keys)
+                win_key = f"{raw.host}/{raw.session}/{raw.window_id}"
+                previous_text = prev.text if prev is not None else ""
+                previous_detail = prev.detail if prev is not None else ""
+                if (saved.text != previous_text
+                        or saved.detail != previous_detail):
+                    with self._lock:
+                        self._summary_dirty.setdefault(win_key, float(now))
 
-        for win_key, (window_name, pane_keys) in touched_windows.items():
-            with self._lock:
-                current = dict(self._phrases)
-            pane_phrases = [current[k] for k in pane_keys if k in current]
-            summary = self._summarize(window_name, pane_keys, signals,
-                                      pane_phrases, now)
-            summary.text = redact(summary.text)
-            summary.error = redact(summary.error)
-            self.store.save_summary(win_key, summary)
-            with self._lock:
-                self._summaries[win_key] = summary
+        self._maybe_regenerate_summaries(self._clock())
 
     def _resolve_category(self, key: str, raw: PaneRaw | None,
                           phrase: Phrase) -> tuple[str, str, str]:
@@ -1022,36 +1030,237 @@ class TmuxService:
             return phrase
         return job
 
+    def _maybe_regenerate_summaries(self, now: float) -> None:
+        now = float(now)
+        with self._lock:
+            if not self._summary_dirty:
+                return
+            raws = dict(self._raws)
+            signals = dict(self._signals)
+            phrases = dict(self._phrases)
+            dirty = dict(self._summary_dirty)
+            last_map = dict(self._summary_last)
+            recent = [t for t in self._summary_recent if t > now - 60.0]
+            self._summary_recent = recent
+        debounce = float(getattr(self.config, "tmux_summary_debounce_s",
+                                 15.0) or 0.0)
+        max_per_minute = max(1, int(
+            getattr(self.config, "tmux_summary_max_per_minute", 12) or 12))
+        budget = max_per_minute - len(recent)
+        if budget <= 0:
+            return
+        muted = self.muted_keys()
+        groups: dict[str, list[PaneRaw]] = {}
+        for raw in raws.values():
+            win_key = f"{raw.host}/{raw.session}/{raw.window_id}"
+            groups.setdefault(win_key, []).append(raw)
+        eligible: list[str] = []
+        drop: list[str] = []
+        for win_key, _since in sorted(dirty.items(),
+                                      key=lambda item: (item[1], item[0])):
+            group = groups.get(win_key)
+            if not group:
+                drop.append(win_key)
+                continue
+            group = sorted(group, key=lambda raw: raw.pane_index)
+            if mute_key(group[0]) in muted:
+                continue
+            last = last_map.get(win_key)
+            if last is not None and (now - last) < debounce:
+                continue
+            eligible.append(win_key)
+            if len(eligible) >= budget:
+                break
+        with self._lock:
+            for win_key in drop:
+                self._summary_dirty.pop(win_key, None)
+            if not eligible:
+                return
+            self._summary_recent.extend([now] * len(eligible))
+            for win_key in eligible:
+                self._summary_last[win_key] = now
+                self._summary_dirty.pop(win_key, None)
+
+        def regenerate(win_key: str) -> None:
+            group = sorted(groups[win_key], key=lambda raw: raw.pane_index)
+            window_name = group[0].window_name
+            pane_keys = [raw.key for raw in group]
+            with self._summary_semaphore:
+                try:
+                    summary = self._summarize(
+                        window_name, pane_keys, signals, phrases, raws, now)
+                    with self._lock:
+                        previous = self._summaries.get(win_key)
+                        revision = int(getattr(previous, "revision", 0) or 0)
+                        summary.revision = revision + 1
+                        summary.text = redact(summary.text)
+                        summary.error = redact(summary.error)
+                    self.store.save_summary(win_key, summary)
+                    with self._lock:
+                        self._summaries[win_key] = summary
+                except Exception:
+                    log.warning("resumen tmux falló para %s", win_key,
+                                exc_info=True)
+
+        if len(eligible) == 1:
+            regenerate(eligible[0])
+            return
+        threads = [threading.Thread(target=regenerate, args=(win_key,),
+                                    daemon=True) for win_key in eligible]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    @staticmethod
+    def _summary_names(window_name: str,
+                       raws: dict[str, PaneRaw]) -> list[str]:
+        names = [window_name]
+        for raw in raws.values():
+            names.append(raw.window_name)
+            if raw.path:
+                names.append(raw.path.rstrip("/").rsplit("/", 1)[-1])
+        return names
+
+    @staticmethod
+    def _fallback_bullets(items: list[dict], privacy) -> list[str]:
+        ordered = sorted(enumerate(items),
+                         key=lambda pair: (severity(pair[1]["light"]),
+                                           pair[0]))
+        bullets: list[str] = []
+        for _index, item in ordered:
+            if len(bullets) >= SUMMARY_MAX_BULLETS:
+                break
+            text = item["text"] or state_label(item["light"], item["state"])
+            if not text:
+                continue
+            role = item["role_label"]
+            line = f"{role}: {text}" if role else text
+            line = cut_words(redact(privacy(line)), SUMMARY_BULLET_LIMIT)
+            if line:
+                bullets.append(line)
+        return bullets
+
+    @staticmethod
+    def _fallback_full(items: list[dict], privacy, summary_text: str) -> str:
+        pieces = []
+        for item in items:
+            text = item["text"] or state_label(item["light"], item["state"])
+            if not text:
+                continue
+            role = item["role_label"]
+            pieces.append(f"{role}: {text}" if role else text)
+        source = "; ".join(pieces) if pieces else summary_text
+        full = cut_words(redact(privacy(source)), SUMMARY_FULL_LIMIT)
+        if not full:
+            full = cut_words(redact(privacy(summary_text)), SUMMARY_FULL_LIMIT)
+        return full
+
     def _summarize(self, window_name: str, pane_keys: list[str],
-                   signals: dict[str, Signals],
-                   pane_phrases: list[Phrase], now: float) -> Phrase:
-        llm_mod = _llm_module()
-        hide = getattr(self.config, "hide_project_names", False)
-        texts = [p.text for p in pane_phrases if p.text]
-        if hide:
-            names = [window_name]
-            with self._lock:
-                raws = list(self._raws.values())
-            for raw in raws:
-                names.append(raw.window_name)
-                if raw.path:
-                    names.append(raw.path.rstrip("/").rsplit("/", 1)[-1])
-            texts = [mask_visible_names(text, names, True) for text in texts]
-            window_for_llm = mask_visible_names(
-                window_name, [window_name], True)
-        else:
-            window_for_llm = window_name
-        try:
-            summary = llm_mod.summary_for_window(
-                self.llm_client, window_for_llm, texts)
-            if summary.text:
-                return summary
-        except llm_mod.LLMUnavailable as exc:
-            log.warning("resumen LLM falló para %s: %s", window_name, exc)
-        # LLM down or an empty answer: a summary from the signals.
-        states = [(signals[k].state, signals[k].light)
-                  for k in pane_keys if k in signals]
-        return Phrase(text=llm_mod.fallback_summary(states), generated_at=now)
+                   signals: dict[str, Signals], phrases: dict[str, Phrase],
+                   raws: dict[str, PaneRaw], now: float) -> Phrase:
+        hide = bool(getattr(self.config, "hide_project_names", False))
+        names = self._summary_names(window_name, raws) if hide else []
+
+        def privacy(text: object) -> str:
+            out = redact(str(text or ""))
+            if hide:
+                out = mask_visible_names(out, names, True)
+            return redact(out)
+
+        items = []
+        for key in pane_keys:
+            raw = raws.get(key)
+            sig = signals.get(key)
+            ph = phrases.get(key)
+            role = raw.role_label if raw is not None else ""
+            if hide and role:
+                role = mask_visible_names(role, names, True)
+            role = redact(role) if role else ""
+            text = ph.text if ph is not None else ""
+            if hide and text:
+                text = mask_visible_names(text, names, True)
+            text = redact(text) if text else ""
+            items.append({
+                "key": key,
+                "text": text,
+                "role_label": role,
+                "light": sig.light if sig is not None else LIGHT_GREY,
+                "state": sig.state if sig is not None else "",
+            })
+        texts = [item["text"] for item in items]
+        covered = [item["key"] for item in items if item["text"]]
+        window_for_llm = (mask_visible_names(window_name, [window_name], True)
+                          if hide else window_name)
+        result: Phrase | None = None
+        error = ""
+        llm_mod = None
+        if self.llm_client is not None and any(texts):
+            llm_mod = _llm_module()
+            try:
+                result = llm_mod.summary_for_window(
+                    self.llm_client, window_for_llm, texts)
+                if result is None:
+                    error = "respuesta inválida del LLM"
+                elif not result.text:
+                    error = result.error or "respuesta inválida del LLM"
+                    result = None
+                elif result.error:
+                    error = result.error
+                    result = None
+            except getattr(llm_mod, "LLMUnavailable", Exception) as exc:
+                log.warning("resumen LLM falló para %s: %s", window_name, exc)
+                error = str(exc) or "LLM no disponible"
+                result = None
+        elif self.llm_client is not None and not any(texts):
+            error = "sin frases de pane"
+
+        if result is None:
+            states = [(signals[k].state, signals[k].light)
+                      for k in pane_keys if k in signals]
+            fallback_fn = (getattr(llm_mod, "fallback_summary", None)
+                           if llm_mod is not None else None)
+            fallback = (fallback_fn(states) if fallback_fn is not None
+                        else _fallback_summary(states))
+            summary = Phrase(
+                text=cut_words(redact(privacy(fallback)), SUMMARY_LIMIT),
+                generated_at=self._clock(),
+                error=redact(privacy(error)) if error else "")
+            summary.bullets = self._fallback_bullets(items, privacy)
+            summary.full_text = self._fallback_full(items, privacy,
+                                                    summary.text)
+            summary.pane_ids = list(pane_keys)
+            return summary
+
+        summary = result
+        raw_bullets = list(getattr(summary, "bullets", []) or [])
+        bullet_panes = list(getattr(summary, "bullet_panes", []) or [])
+        bullets: list[str] = []
+        for index, bullet in enumerate(raw_bullets[:SUMMARY_MAX_BULLETS]):
+            pane_index = (bullet_panes[index]
+                          if index < len(bullet_panes) else None)
+            role = ""
+            if pane_index is not None and 0 <= pane_index < len(items):
+                role = items[pane_index]["role_label"]
+            line = f"{role}: {bullet}" if role else str(bullet)
+            line = cut_words(redact(privacy(line)), SUMMARY_BULLET_LIMIT)
+            if line:
+                bullets.append(line)
+        if not bullets:
+            bullets = self._fallback_bullets(items, privacy)
+        summary.bullets = bullets[:SUMMARY_MAX_BULLETS]
+        full = getattr(summary, "full_text", "") or ""
+        summary.full_text = cut_words(
+            redact(privacy(full)), SUMMARY_FULL_LIMIT)
+        if not summary.full_text:
+            summary.full_text = self._fallback_full(
+                items, privacy, summary.text)
+        summary.pane_ids = covered or list(pane_keys)
+        summary.generated_at = self._clock()
+        summary.text = cut_words(redact(privacy(summary.text)),
+                                 SUMMARY_LIMIT)
+        summary.error = redact(privacy(error)) if error else ""
+        return summary
 
     def live_attention(self) -> dict:
         """The current attention of every pane (key -> PaneAttention)."""
