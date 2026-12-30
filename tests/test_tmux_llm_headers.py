@@ -626,6 +626,27 @@ def test_more_secret_looking_headers_are_dropped(name):
     assert name.lower() not in {k.lower() for k in built}
 
 
+@pytest.mark.parametrize("name", [
+    "X-Design", "X-Signal", "X-Assigned-To", "X-Passthrough",
+    "X-Bypass-Cache", "X-Private-Network-Access"])
+def test_innocent_names_with_short_parts_are_kept(name):
+    # sig/pass/jwt/private only count as a whole -/_/. segment.
+    assert not header_looks_secret(name)
+    warnings = []
+    servers = parse_llm_servers([{
+        "name": "c", "url": "https://llm.example.com/v1", "model": "m",
+        "headers": {name: "value"}}], warnings.append)
+    assert servers[0]["headers"] == {name: "value"}
+    assert not warnings
+
+
+@pytest.mark.parametrize("name", ["X-Password", "X-Passwd", "X_Pass",
+                                  "x.jwt", "X-Private-Key", "X-Sig-256",
+                                  "X-Private-Id", "X-Network-Private"])
+def test_password_and_segment_variants_still_dropped(name):
+    assert header_looks_secret(name)
+
+
 def test_configured_session_header_still_allowed(fake, tmp_path):
     warnings = []
     servers = parse_llm_servers([{

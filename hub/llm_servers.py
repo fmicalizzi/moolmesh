@@ -132,10 +132,17 @@ _RESERVED_HEADERS = frozenset((
     "transfer-encoding", "accept-encoding"))
 _SECRET_HEADER_EXACT = frozenset((
     "authorization", "proxy-authorization", "cookie", "set-cookie"))
-_SECRET_HEADER_PARTS = ("key", "token", "secret", "auth", "pass",
-                        "credential", "cookie", "jwt", "bearer",
-                        "signature", "sig", "csrf", "xsrf", "session",
-                        "private")
+# Matched anywhere in the name (substring).
+_SECRET_HEADER_PARTS = ("key", "token", "secret", "auth", "passw", "passwd",
+                        "credential", "cookie", "bearer", "signature",
+                        "csrf", "xsrf", "session")
+# Short parts matched only as a whole ``-``/``_``/``.`` segment, so that
+# ``X-Design``, ``X-Passthrough`` or ``X-Private-Network-Access`` pass while
+# ``X-Sig``, ``X-Pass``, ``X-Jwt`` or ``X-Private`` are still rejected.
+# ``private`` followed by ``network`` is the Private Network Access header
+# family (``X-Private-Network-Access``), not a credential.
+_SECRET_HEADER_SEGMENTS = frozenset(("sig", "pass", "jwt", "private"))
+_HEADER_SEGMENT_RE = re.compile(r"[-_.]")
 HEADER_VALUE_MAX = 512
 # RFC 9110 field-value restricted to visible ASCII, space and tab.
 _HEADER_VALUE_RE = re.compile(r"[\x20-\x7e\t]*")
@@ -152,7 +159,17 @@ def header_looks_secret(name: str, *, session_ok: bool = False) -> bool:
         return True
     parts = (tuple(p for p in _SECRET_HEADER_PARTS if p != "session")
              if session_ok else _SECRET_HEADER_PARTS)
-    return any(part in low for part in parts)
+    if any(part in low for part in parts):
+        return True
+    segments = _HEADER_SEGMENT_RE.split(low)
+    for index, segment in enumerate(segments):
+        if segment not in _SECRET_HEADER_SEGMENTS:
+            continue
+        if (segment == "private" and index + 1 < len(segments)
+                and segments[index + 1] == "network"):
+            continue
+        return True
+    return False
 
 
 def _header_name_problem(name: Any, *, session_ok: bool = False) -> str:
