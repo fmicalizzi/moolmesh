@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from hub import USER_AGENT
-from hub.llm_servers import (LLMServer, http_error_reason,
+from hub.llm_servers import (SALT_MIN_BYTES, LLMServer, http_error_reason,
                              load_or_create_salt, read_key, request_headers,
                              resolve_key, retry_after_seconds,
                              send_thinking_kwargs, server_is_local)
@@ -113,6 +113,8 @@ class QwenClient:
         with self._lock:
             if self._salt is None:
                 self._salt = load_or_create_salt(self._salt_path)
+            if len(self._salt) < SALT_MIN_BYTES:
+                raise ValueError("sal de sesión inválida")
             return self._salt
 
     def complete(self, system: str, user: str,
@@ -149,11 +151,19 @@ class QwenClient:
                 body["chat_template_kwargs"] = {"enable_thinking": False}
             body_bytes = json.dumps(body).encode("utf-8")
             key = resolve_key(server)
-            salt = (self._session_salt()
-                    if getattr(server, "session_header", "") and conversation
-                    else None)
-            headers = request_headers(server, key=key, user_agent=USER_AGENT,
-                                      conversation=conversation, salt=salt)
+            try:
+                salt = (self._session_salt()
+                        if getattr(server, "session_header", "")
+                        and conversation else None)
+                headers = request_headers(
+                    server, key=key, user_agent=USER_AGENT,
+                    conversation=conversation, salt=salt)
+            except ValueError:
+                # A salt under 16 bytes is an error, never an omitted header.
+                reason = "sal de sesión inválida"
+                self._finish(state, False, reason)
+                failures.append(f"{server.name}: {reason}")
+                continue
             timeout = (server.timeout if server.timeout
                        and server.timeout > 0 else self._timeout)
             url = f"{server.url.rstrip('/')}/chat/completions"

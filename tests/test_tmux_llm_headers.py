@@ -437,3 +437,288 @@ def test_digest_client_applies_headers_and_thinking(fake):
 
 def test_hubconfig_default_has_no_servers():
     assert HubConfig().tmux_llm_servers == []
+
+
+# --- W2 fixes: salt robustness (H-1) ----------------------------------------
+
+import hub.llm_servers as servers_mod  # noqa: E402
+from hub.config import _toml_escape  # noqa: E402
+from hub.llm_servers import SALT_MIN_BYTES, header_looks_secret  # noqa: E402
+
+SALT_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+@pytest.fixture
+def _fast_salt_retries(monkeypatch):
+    monkeypatch.setattr(servers_mod, "_SALT_RETRY_DELAY", 0.001)
+    servers_mod._salt_warned.clear()
+    yield
+    servers_mod._salt_warned.clear()
+
+
+@pytest.mark.parametrize("content", [
+    "", "\n", "abcd", "ab" * 31, "AB" * 32, "zz" * 32, "ab" * 33])
+def test_invalid_salt_file_is_regenerated(tmp_path, content,
+                                          _fast_salt_retries):
+    """Empty / truncated / malformed salt → a fresh valid salt, never b''."""
+    path = tmp_path / "salt"
+    path.write_text(content, encoding="ascii")
+    salt = load_or_create_salt(path)
+    assert len(salt) == 32
+    on_disk = path.read_text(encoding="ascii").strip()
+    assert SALT_HEX_RE.match(on_disk) and bytes.fromhex(on_disk) == salt
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert load_or_create_salt(path) == salt
+    # No temporary files are left behind.
+    assert [p.name for p in tmp_path.iterdir()] == ["salt"]
+
+
+def test_empty_salt_file_still_sends_session_header(fake, tmp_path,
+                                                    _fast_salt_retries):
+    fake.require_session = "x-opencode-session"
+    path = tmp_path / "salt"
+    path.write_text("", encoding="ascii")
+    client = QwenClient([_session_server()], transport=_routed(fake),
+                        salt_path=path)
+    text, name = client.complete("s", "u", conversation="pane:h/%1")
+    assert name == "cloud" and text
+    assert SESSION_RE.match(fake.headers_of()["x-opencode-session"])
+
+
+def test_concurrent_salt_creation_is_atomic(tmp_path, _fast_salt_retries):
+    path = tmp_path / "state" / "salt"
+    workers = 12
+    barrier = threading.Barrier(workers)
+    results: list[bytes] = []
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+
+    def run():
+        try:
+            barrier.wait()
+            salt = load_or_create_salt(path)
+            with lock:
+                results.append(salt)
+        except BaseException as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+
+    for _ in range(5):  # a few rounds: each from an absent file
+        if path.exists():
+            path.unlink()
+        results.clear()
+        threads = [threading.Thread(target=run) for _ in range(workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert not errors
+        assert len(results) == workers
+        assert len(set(results)) == 1
+        assert len(results[0]) == 32
+        assert bytes.fromhex(path.read_text().strip()) == results[0]
+        assert [p.name for p in path.parent.iterdir()] == ["salt"]
+
+
+def test_unwritable_salt_dir_uses_memory_salt_with_one_warning(
+        tmp_path, caplog, _fast_salt_retries, monkeypatch):
+    def deny(*args, **kwargs):
+        raise PermissionError("read-only")
+    monkeypatch.setattr(servers_mod, "_publish_salt", deny)
+    caplog.set_level(logging.WARNING, logger="hub.LLMServers")
+    path = tmp_path / "ro" / "salt"
+    first = load_or_create_salt(path)
+    second = load_or_create_salt(path)
+    assert len(first) == 32 and len(second) == 32
+    warnings = [r for r in caplog.records if "sal en memoria" in r.getMessage()]
+    assert len(warnings) == 1
+    assert str(path.parent) in warnings[0].getMessage()
+    for salt in (first, second):
+        assert salt.hex() not in caplog.text
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
+def test_existing_salt_gets_mode_0600(tmp_path):
+    path = tmp_path / "salt"
+    path.write_text("ab" * 32 + "\n", encoding="ascii")
+    os.chmod(path, 0o644)
+    assert load_or_create_salt(path) == bytes.fromhex("ab" * 32)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("salt", [b"", b"short", b"x" * (SALT_MIN_BYTES - 1)])
+def test_short_salt_is_an_error(salt):
+    server = _session_server()
+    with pytest.raises(ValueError):
+        request_headers(server, conversation="pane:h/%1", salt=salt)
+    with pytest.raises(ValueError):
+        request_headers(server, conversation="pane:h/%1", salt=None)
+    # Without a conversation there is no session header and no error.
+    assert "x-opencode-session" not in request_headers(server, salt=salt)
+
+
+def test_qwen_client_short_salt_fails_the_server(fake, tmp_path, monkeypatch):
+    monkeypatch.setattr(llm_mod, "load_or_create_salt", lambda path: b"")
+    client = QwenClient([_session_server(), _cloud("plain")],
+                        transport=_routed(fake), salt_path=tmp_path / "s")
+    text, name = client.complete("s", "u", conversation="pane:h/%1")
+    assert name == "plain" and text
+    assert client.status()["servers"][0]["last_error"] == (
+        "sal de sesión inválida")
+    assert len(fake.requests) == 1
+
+
+# --- W2 fixes: header values and TOML (H-2) ---------------------------------
+
+@pytest.mark.parametrize("value", ["a\u0007b", "café €", "x\x7f", "a\x00"])
+def test_header_values_outside_visible_ascii_are_dropped(value):
+    warnings = []
+    assert clean_headers({"X-Ok": value, "X-Fine": "a b\tc~"},
+                         warnings.append) == {"X-Fine": "a b\tc~"}
+    assert len(warnings) == 1 and "X-Ok" in warnings[0]
+    assert value not in warnings[0]
+
+
+def test_toml_escape_control_chars_round_trip():
+    import tomllib
+    for value in ("m\u0007", "a\x00b\x1fc\x7fd", 'q"\\\n\r\t€'):
+        doc = f'v = "{_toml_escape(value)}"\n'
+        assert tomllib.loads(doc)["v"] == value
+    assert _toml_escape("m\u0007") == "m\\u0007"
+
+
+def test_control_char_model_and_header_survive_reload(tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config_module, "CONFIG_PATH", path)
+    monkeypatch.setattr(config_module, "CONFIG_DIR", tmp_path)
+    path.write_text('''[tmux]
+[[tmux.llm_servers]]
+name = "cloud"
+url = "https://llm.example.com/v1"
+model = "m\\u0007"
+headers = { "X-Ctl" = "a\\u0007b", "X-Euro" = "café €", "X-Ok" = "1" }
+''', encoding="utf-8")
+    config = load_config()
+    server = config.tmux_llm_servers[0]
+    assert server["model"] == "m\u0007"
+    assert server["headers"] == {"X-Ok": "1"}
+    save_config(config)
+    again = load_config()  # used to raise TOMLDecodeError (raw BEL)
+    assert again.tmux_llm_servers == config.tmux_llm_servers
+
+
+# --- W2 fixes: more secret-looking header names (H-3) -----------------------
+
+@pytest.mark.parametrize("name", [
+    "X-Pass", "X-Jwt", "Bearer", "X-Bearer-Id", "Signature", "X-Signature",
+    "Sig", "X-Sig", "X-Csrf", "X-Csrf-Header", "X-Xsrf", "X-Xsrf-Token",
+    "X-Session-Id", "Session", "X-Private", "Private-Id"])
+def test_more_secret_looking_headers_are_dropped(name):
+    assert header_looks_secret(name)
+    warnings = []
+    servers = parse_llm_servers([{
+        "name": "c", "url": "https://llm.example.com/v1", "model": "m",
+        "headers": {name: "value", "X-Ok": "1"}}], warnings.append)
+    assert servers[0]["headers"] == {"X-Ok": "1"}
+    assert any("secreto" in w for w in warnings)
+    built = request_headers(LLMServer(name="c", url="https://x/v1", model="m",
+                                      headers={name: "value"}))
+    assert name.lower() not in {k.lower() for k in built}
+
+
+def test_configured_session_header_still_allowed(fake, tmp_path):
+    warnings = []
+    servers = parse_llm_servers([{
+        "name": "c", "url": "https://llm.example.com/v1", "model": "m",
+        "session_header": "x-opencode-session",
+        "headers": {"x-opencode-session": "fixed", "X-Ok": "1"}}],
+        warnings.append)
+    # The configured session_header is accepted; a fixed *session* header
+    # (even with the same name) is rejected.
+    assert servers[0]["session_header"] == "x-opencode-session"
+    assert servers[0]["headers"] == {"X-Ok": "1"}
+    assert len(warnings) == 1 and "x-opencode-session" in warnings[0]
+    client = QwenClient([_session_server()], transport=_routed(fake),
+                        salt_path=tmp_path / "salt")
+    client.complete("s", "u", conversation="pane:h/%1")
+    assert SESSION_RE.match(fake.headers_of()["x-opencode-session"])
+    # The session exception does not extend to other secret-looking parts.
+    assert parse_llm_servers([{
+        "name": "c", "url": "https://x/v1", "model": "m",
+        "session_header": "x-session-token"}], warnings.append)[0].get(
+        "session_header") is None
+
+
+# --- W2 fixes: short key redaction (H-4) and 429 wording (OBS-5) ------------
+
+SHORT_KEY = "k.short+1234"
+
+
+def test_short_key_is_redacted_from_last_error(fake, monkeypatch):
+    monkeypatch.setenv("TEST_CLOUD_KEY", SHORT_KEY)
+    assert http_error_reason(
+        401, json.dumps({"error": {"code": "invalid_api_key",
+                                   "message": f"bad key {SHORT_KEY}"}}),
+        key=SHORT_KEY).startswith("HTTP 401 invalid_api_key")
+    fake.replies = [
+        (401, json.dumps({"error": {
+            "code": "invalid_api_key",
+            "message": f"key {SHORT_KEY} rejected ({SHORT_KEY})"}}).encode(),
+         {}),
+        (403, f"forbidden for {SHORT_KEY}".encode(), {}),
+    ]
+    client = QwenClient([_cloud("a"), _cloud("b"), _cloud("c")],
+                        transport=_routed(fake))
+    assert client.complete("s", "u")[1] == "c"
+    first, second = (s["last_error"] for s in client.status()["servers"][:2])
+    assert first.startswith("HTTP 401 invalid_api_key (clave inválida)")
+    assert "***" in first
+    assert second == "HTTP 403 prohibido"
+    for error in (first, second):
+        assert SHORT_KEY not in error and "short+1234" not in error
+
+
+def test_429_has_no_redundant_rate_limit_label():
+    with_hint = http_error_reason(429, json.dumps({"error": {
+        "code": "rate_limit_exceeded", "message": "slow down"}}))
+    assert with_hint == ("HTTP 429 rate_limit_exceeded "
+                         "(límite de peticiones): slow down")
+    other = http_error_reason(429, json.dumps({"error": {
+        "code": "too_many_requests"}}))
+    assert other == "HTTP 429 too_many_requests (rate limit)"
+    assert http_error_reason(429, b"") == "HTTP 429 rate limit"
+
+
+# --- W2 fixes: digests (OBS-3, OBS-4) ----------------------------------------
+
+def test_digest_session_header_warning_text(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING, logger="hub.Config")
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config_module, "CONFIG_PATH", path)
+    monkeypatch.setattr(config_module, "CONFIG_DIR", tmp_path)
+    path.write_text('''[llm]
+provider = "qwen_local"
+[[llm.servers]]
+name = "local"
+url = "http://localhost:8000/v1"
+model = "m"
+session_header = "x-opencode-session"
+''', encoding="utf-8")
+    load_config()
+    messages = [r.getMessage() for r in caplog.records
+                if "session_header" in r.getMessage()]
+    assert messages == ["[llm] servers.session_header solo se usa en "
+                        "[[tmux.llm_servers]]; se ignora"]
+
+
+def test_digest_client_readable_http_errors(fake):
+    from hub.integrations.local_llm_client import LocalLLMClient, LocalLLMError
+    fake.replies = [(403, json.dumps({"error": {
+        "code": "ip_not_allowed", "message": f"no {KEY}"}}).encode(), {})]
+    client = LocalLLMClient([{"name": "local", "url": fake.url, "model": "m",
+                              "key_env": "TEST_CLOUD_KEY"}])
+    with pytest.raises(LocalLLMError) as exc:
+        client.chat([{"role": "user", "content": "hola"}])
+    assert exc.value.last_error.startswith(
+        "HTTP 403 ip_not_allowed (IP no permitida)")
+    assert KEY not in exc.value.last_error

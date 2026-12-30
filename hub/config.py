@@ -27,7 +27,10 @@ def _toml_escape(value: str) -> str:
     value = value.replace("\n", "\\n")    # 3. newline
     value = value.replace("\r", "\\r")    # 4. carriage return
     value = value.replace("\t", "\\t")    # 5. tab
-    return value
+    # 6. any other control char (< 0x20) and DEL: TOML forbids them raw.
+    return "".join(
+        f"\\u{ord(ch):04x}" if ord(ch) < 0x20 or ord(ch) == 0x7f else ch
+        for ch in value)
 
 
 def _normalize_path(path: str) -> str:
@@ -866,8 +869,10 @@ def _llm_servers(value) -> list[dict[str, Any]]:
     for server in servers:
         # The per-conversation session header is tmux-only for now.
         if server.pop("session_header", None):
-            _llm_warn("servers.session_header (solo se usa en "
-                      "[[tmux.llm_servers]]; se ignora)")
+            from hub.log import get as get_logger
+            get_logger("Config").warning(
+                "[llm] servers.session_header solo se usa en "
+                "[[tmux.llm_servers]]; se ignora")
         server.pop("session_prefix", None)
     return servers
 

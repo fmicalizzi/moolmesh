@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import time
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -131,22 +132,33 @@ _RESERVED_HEADERS = frozenset((
     "transfer-encoding", "accept-encoding"))
 _SECRET_HEADER_EXACT = frozenset((
     "authorization", "proxy-authorization", "cookie", "set-cookie"))
-_SECRET_HEADER_PARTS = ("key", "token", "secret", "auth", "passw",
-                        "credential", "cookie")
+_SECRET_HEADER_PARTS = ("key", "token", "secret", "auth", "pass",
+                        "credential", "cookie", "jwt", "bearer",
+                        "signature", "sig", "csrf", "xsrf", "session",
+                        "private")
 HEADER_VALUE_MAX = 512
+# RFC 9110 field-value restricted to visible ASCII, space and tab.
+_HEADER_VALUE_RE = re.compile(r"[\x20-\x7e\t]*")
 
 
-def header_looks_secret(name: str) -> bool:
-    """True when a header name looks like it carries a credential."""
+def header_looks_secret(name: str, *, session_ok: bool = False) -> bool:
+    """True when a header name looks like it carries a credential.
+
+    ``session_ok`` lets a ``*session*`` name through: only for the
+    configured ``session_header``, whose value is a salted hash.
+    """
     low = str(name or "").strip().lower()
-    return low in _SECRET_HEADER_EXACT or any(
-        part in low for part in _SECRET_HEADER_PARTS)
+    if low in _SECRET_HEADER_EXACT:
+        return True
+    parts = (tuple(p for p in _SECRET_HEADER_PARTS if p != "session")
+             if session_ok else _SECRET_HEADER_PARTS)
+    return any(part in low for part in parts)
 
 
-def _header_name_problem(name: Any) -> str:
+def _header_name_problem(name: Any, *, session_ok: bool = False) -> str:
     if not isinstance(name, str) or not _HEADER_NAME_RE.match(name):
         return "nombre de cabecera inválido"
-    if header_looks_secret(name):
+    if header_looks_secret(name, session_ok=session_ok):
         return ("parece un secreto; la clave va solo en "
                 "key_env/key_file/key_var")
     if name.lower() in _RESERVED_HEADERS:
@@ -167,9 +179,11 @@ def clean_headers(value: Any,
         problem = _header_name_problem(name)
         if not problem and not isinstance(raw, str):
             problem = "el valor debe ser texto"
-        if not problem and (any(ch in raw for ch in "\r\n\0")
-                            or len(raw) > HEADER_VALUE_MAX):
-            problem = "valor con saltos de línea o demasiado largo"
+        if not problem and not _HEADER_VALUE_RE.fullmatch(raw):
+            problem = ("valor con caracteres no permitidos (solo ASCII "
+                       "visible, espacio y tab)")
+        if not problem and len(raw) > HEADER_VALUE_MAX:
+            problem = "valor demasiado largo"
         if problem:
             if warn is not None:
                 label = name if isinstance(name, str) and _HEADER_NAME_RE.match(
@@ -185,7 +199,7 @@ def clean_session_header(value: Any,
     """Validated ``session_header`` name (``""`` when unset or invalid)."""
     if value in (None, ""):
         return ""
-    problem = _header_name_problem(value)
+    problem = _header_name_problem(value, session_ok=True)
     if problem:
         if warn is not None:
             warn(f"llm_servers.session_header ({problem})")
@@ -225,41 +239,118 @@ def default_salt_path() -> Path:
     return Path.home() / ".moolmesh" / SALT_FILENAME
 
 
+_SALT_RE = re.compile(r"^[0-9a-f]{64}$")
+SALT_MIN_BYTES = 16
+_SALT_READ_RETRIES = 5
+_SALT_RETRY_DELAY = 0.02
+_salt_warned: set[str] = set()
+
+
+def _salt_warn(kind: str, message: str) -> None:
+    """Log one warning per kind and process (never the salt itself)."""
+    if kind in _salt_warned:
+        return
+    _salt_warned.add(kind)
+    from hub.log import get as get_logger
+    get_logger("LLMServers").warning(message)
+
+
+def _read_salt(target: Path) -> bytes | None:
+    """The salt in ``target`` if it is exactly 64 lowercase hex chars."""
+    try:
+        data = target.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not _SALT_RE.match(data):
+        return None
+    try:  # best effort: a copied salt may have lost its 0600 mode
+        if target.stat().st_mode & 0o077:
+            os.chmod(target, 0o600)
+    except OSError:  # pragma: no cover - e.g. Windows / foreign owner
+        pass
+    return bytes.fromhex(data)
+
+
+def _publish_salt(target: Path, fresh: str, *, replace: bool) -> bool:
+    """Write ``fresh`` atomically: tmp (0600, fsync) then link/replace.
+
+    ``replace=False`` publishes with ``os.link`` (fails if the target
+    exists); ``replace=True`` overwrites an invalid salt with ``os.replace``.
+    """
+    tmp = target.with_name(
+        f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        try:
+            os.write(fd, (fresh + "\n").encode("ascii"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:  # pragma: no cover - best effort on Windows
+            pass
+        if replace:
+            os.replace(tmp, target)
+            return True
+        try:
+            os.link(tmp, target)
+        except FileExistsError:
+            return False
+        except (AttributeError, NotImplementedError, PermissionError):
+            # No hard links here (some filesystems): only if still absent.
+            if target.exists():
+                return False
+            os.replace(tmp, target)
+        return True
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
 def load_or_create_salt(path: Path | None = None) -> bytes:
     """Read the session salt, creating it once (32 random bytes, 0600).
 
-    The salt is never logged. On any filesystem error an in-memory salt is
-    returned (ids are then stable only for this process).
+    Only the exact format (64 lowercase hex chars) is accepted. The file is
+    published atomically (a temporary file is written, fsynced and linked
+    into place), so a concurrent reader never sees it empty. An invalid
+    content is re-read briefly (another process may be writing it) and then
+    regenerated atomically. As a last resort, when the directory cannot be
+    written, an in-memory salt is used with a one-time warning (ids are then
+    stable only for this process). Never empty, never logged.
     """
     target = Path(path) if path is not None else default_salt_path()
-    try:
-        data = target.read_text(encoding="ascii").strip()
-        if len(data) >= 32:
-            return bytes.fromhex(data)
-    except (OSError, ValueError, UnicodeDecodeError):
-        pass
-    fresh = secrets.token_hex(32)
+    salt = _read_salt(target)
+    if salt is not None:
+        return salt
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        # Another process created it first: use theirs.
-        try:
-            return bytes.fromhex(target.read_text(encoding="ascii").strip())
-        except (OSError, ValueError, UnicodeDecodeError):
-            return bytes.fromhex(fresh)
-    except OSError:
-        return bytes.fromhex(fresh)
-    try:
-        with os.fdopen(fd, "w", encoding="ascii") as fh:
-            fh.write(fresh + "\n")
-        try:
-            os.chmod(target, 0o600)
-        except OSError:  # pragma: no cover - best effort on Windows
-            pass
+        for attempt in range(2):
+            fresh = secrets.token_hex(32)
+            existed = target.exists()
+            if not existed and _publish_salt(target, fresh, replace=False):
+                return bytes.fromhex(fresh)
+            # It exists (or someone published it first): re-read briefly.
+            for _ in range(_SALT_READ_RETRIES):
+                salt = _read_salt(target)
+                if salt is not None:
+                    return salt
+                time.sleep(_SALT_RETRY_DELAY)
+            if attempt == 0:
+                # Still invalid (empty, truncated): replace it atomically,
+                # then read back whatever won.
+                _publish_salt(target, fresh, replace=True)
+                salt = _read_salt(target)
+                if salt is not None:
+                    return salt
     except OSError:
         pass
-    return bytes.fromhex(fresh)
+    _salt_warn("memory", "[llm] no se pudo leer ni escribir la sal de "
+               f"sesión en {target.parent}; uso una sal en memoria (los "
+               "ids de sesión cambian al reiniciar)")
+    return bytes.fromhex(secrets.token_hex(32))
 
 
 SESSION_HASH_CHARS = 32
@@ -284,7 +375,10 @@ def request_headers(server: LLMServer, *, key: str = "",
         headers[name] = value
     session_header = clean_session_header(
         getattr(server, "session_header", ""))
-    if session_header and conversation and salt:
+    if session_header and conversation:
+        if not isinstance(salt, (bytes, bytearray)) or len(
+                salt) < SALT_MIN_BYTES:
+            raise ValueError("sal de sesión inválida (menos de 16 bytes)")
         headers[session_header] = session_value(
             clean_session_prefix(getattr(server, "session_prefix", "")),
             salt, conversation)
@@ -378,10 +472,10 @@ def http_error_reason(status: int, raw: Any = b"", key: str = "") -> str:
         code = _scrub(code, key)
         hint = _CODE_HINTS.get(code.lower())
         reason += f" {code}" + (f" ({hint})" if hint else "")
+        if int(status) == 429 and not hint and "rate" not in code.lower():
+            reason += " (rate limit)"
     elif int(status) in (401, 402, 403, 429):
         reason += f" {_STATUS_LABELS[int(status)]}"
-    if int(status) == 429 and "rate limit" not in reason:
-        reason += " (rate limit)"
     if message:
         cleaned = _scrub(message, key)
         if cleaned and cleaned.lower() not in reason.lower():

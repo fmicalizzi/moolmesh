@@ -182,13 +182,15 @@ def test_no_failover_on_400_401_500(status):
         with pytest.raises(LocalLLMError) as exc:
             client.chat(_messages())
     assert exc.value.server == "primary"
-    assert exc.value.last_error == f"HTTP {status}"
-    assert f"primary: HTTP {status}" in str(exc.value)
+    # Readable reason: the JSON error code follows the status.
+    assert exc.value.last_error == f"HTTP {status} nope"
+    assert f"primary: HTTP {status} nope" in str(exc.value)
     assert len(primary.hits) == 1
     assert len(backup.hits) == 0
     assert client.last_server == ""
-    assert client.last_error == f"primary: HTTP {status}"
-    assert client.status()["servers"][0]["last_error"] == f"HTTP {status}"
+    assert client.last_error == f"primary: HTTP {status} nope"
+    assert (client.status()["servers"][0]["last_error"]
+            == f"HTTP {status} nope")
 
 
 def test_all_servers_fail_raises_error_without_external_fallback(monkeypatch):

@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 from hub import USER_AGENT
 from hub.llm_servers import (LLMServer, _host_is_local, _url_host,
+                             http_error_reason,
                              request_headers, resolve_key,
                              send_thinking_kwargs, server_from_dict,
                              server_is_local)
@@ -213,7 +214,9 @@ class LocalLLMClient:
                 slot.release()
 
             if status != 200:
-                reason = reason or f"HTTP {status}"
+                # Readable reason (JSON code/message), never the key or a
+                # plain-text body; ``HTTP <status>`` stays its prefix.
+                reason = reason or http_error_reason(status, raw, key)
                 if status not in self.FAILOVER_STATUSES:
                     self._finish(state, False, reason)
                     attempts.append({"server": server.name,
