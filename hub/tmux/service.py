@@ -1038,7 +1038,8 @@ class TmuxService:
                        f"motivos={', '.join(sig.reasons)} "
                        f"ubicación={sig.location}")
             phrase = llm_mod.phrase_for_pane(self.llm_client, ctx, summary,
-                                             category=category)
+                                             category=category,
+                                             conversation=f"pane:{raw.key}")
             # The hash of the screen the phrase was made from: an unchanged
             # pane is not asked again.
             phrase.content_hash = sig.content_hash
@@ -1169,7 +1170,8 @@ class TmuxService:
             with self._summary_semaphore:
                 summary = self._summarize(
                     group[0].window_name, [raw.key for raw in group],
-                    signals, phrases, raws, snapshot_at)
+                    signals, phrases, raws, snapshot_at,
+                    conversation=f"window:{win_key}")
             failed = bool(getattr(summary, "llm_failed", False))
             with self._lock:
                 previous = self._summaries.get(win_key)
@@ -1255,7 +1257,8 @@ class TmuxService:
 
     def _summarize(self, window_name: str, pane_keys: list[str],
                    signals: dict[str, Signals], phrases: dict[str, Phrase],
-                   raws: dict[str, PaneRaw], now: float) -> Phrase:
+                   raws: dict[str, PaneRaw], now: float, *,
+                   conversation: str | None = None) -> Phrase:
         hide = bool(getattr(self.config, "hide_project_names", False))
         names = self._summary_names(window_name, raws) if hide else []
 
@@ -1296,7 +1299,8 @@ class TmuxService:
             llm_mod = _llm_module()
             try:
                 result = llm_mod.summary_for_window(
-                    self.llm_client, window_for_llm, texts)
+                    self.llm_client, window_for_llm, texts,
+                    conversation=conversation)
                 if result is None:
                     error = "respuesta inválida del LLM"
                 elif not result.text:

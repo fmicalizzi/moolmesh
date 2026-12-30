@@ -13,7 +13,9 @@ from typing import Any, Callable
 
 from hub import USER_AGENT
 from hub.llm_servers import (LLMServer, _host_is_local, _url_host,
-                             resolve_key, server_from_dict, server_is_local)
+                             request_headers, resolve_key,
+                             send_thinking_kwargs, server_from_dict,
+                             server_is_local)
 from hub.log import get as get_logger
 
 _log = get_logger("LocalLLMClient")
@@ -158,7 +160,6 @@ class LocalLLMClient:
             "max_tokens": max_tokens,
             "temperature": self._temperature,
             "stream": False,
-            "chat_template_kwargs": {"enable_thinking": False},
         }
         failures: list[str] = []
         attempts: list[dict[str, Any]] = []
@@ -167,14 +168,14 @@ class LocalLLMClient:
         for server, state, slot in zip(self.servers, self._states, self._slots):
             body = dict(payload_template)
             body["model"] = server.model
+            # Servers here are always local: the vLLM kwargs go by default;
+            # ``thinking_kwargs = false`` suppresses them.
+            if send_thinking_kwargs(server):
+                body["chat_template_kwargs"] = {"enable_thinking": False}
             body_bytes = json.dumps(body).encode("utf-8")
             key = resolve_key(server)
-            headers = {
-                "Content-Type": "application/json",
-                "User-Agent": USER_AGENT,
-            }
-            if key:
-                headers["Authorization"] = f"Bearer {key}"
+            # Fixed ``headers`` apply; ``session_header`` is tmux-only.
+            headers = request_headers(server, key=key, user_agent=USER_AGENT)
             timeout = (server.timeout if server.timeout
                        and server.timeout > 0 else self._timeout)
             url = f"{server.url.rstrip('/')}/chat/completions"

@@ -68,14 +68,15 @@ class FakeLLM:
         self.fallback_text = fallback_text
 
     def phrase_for_pane(self, client, context_text, signals_summary,
-                        category="otro", kind=None):
+                        category="otro", kind=None, conversation=None):
         if kind is not None:
             category = kind
         self.phrase_calls.append((client, context_text, signals_summary,
                                   category))
         return self.phrase_fn(client, context_text, signals_summary)
 
-    def summary_for_window(self, client, window_name, pane_phrases):
+    def summary_for_window(self, client, window_name, pane_phrases,
+                           conversation=None):
         self.summary_calls.append((client, window_name, pane_phrases))
         if self.summary_fn is not None:
             return self.summary_fn(client, window_name, pane_phrases)

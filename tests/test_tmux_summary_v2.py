@@ -58,7 +58,7 @@ class FakeLLM:
         self.summary_fn = summary_fn
 
     def phrase_for_pane(self, client, context_text, signals_summary,
-                        category="otro", kind=None):
+                        category="otro", kind=None, conversation=None):
         self.phrase_calls.append((client, context_text, signals_summary,
                                   category))
         if self.phrase_fn is not None:
@@ -67,7 +67,8 @@ class FakeLLM:
         return Phrase(f"frase {text}", generated_at=self.clock.now,
                       detail=f"detalle {text}")
 
-    def summary_for_window(self, client, window_name, pane_phrases):
+    def summary_for_window(self, client, window_name, pane_phrases,
+                           conversation=None):
         self.summary_calls.append((client, window_name, list(pane_phrases)))
         if self.summary_fn is not None:
             return self.summary_fn(self.clock, client, window_name,

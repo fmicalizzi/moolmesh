@@ -16,8 +16,10 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from hub import USER_AGENT
-from hub.llm_servers import (LLMServer, read_key, resolve_key,
-                            server_is_local)
+from hub.llm_servers import (LLMServer, http_error_reason,
+                             load_or_create_salt, read_key, request_headers,
+                             resolve_key, retry_after_seconds,
+                             send_thinking_kwargs, server_is_local)
 from hub.log import get as get_logger
 from hub.tmux.category import categorize
 from hub.tmux.model import (CAT_AGENT, CAT_EDITOR, CAT_FLOW_MONITOR,
@@ -43,17 +45,22 @@ class LLMUnavailable(RuntimeError):
 
 
 def _default_transport(url: str, headers: dict[str, str], body: bytes,
-                       timeout: float) -> tuple[int, bytes]:
+                       timeout: float) -> tuple[int, bytes, dict[str, str]]:
+    """POST and return ``(status, body, response headers)``.
+
+    Injected transports may return just ``(status, body)``.
+    """
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read()
+            return resp.status, resp.read(), dict(resp.headers.items())
     except urllib.error.HTTPError as exc:
         try:
             payload = exc.read()
         except (OSError, ValueError):
             payload = b""
-        return exc.code, payload
+        resp_headers = dict(exc.headers.items()) if exc.headers else {}
+        return exc.code, payload, resp_headers
 
 
 @dataclass
@@ -62,6 +69,9 @@ class _ServerState:
     last_error: str = ""
     inflight: int = 0
     requests: list[float] = field(default_factory=list)
+    # A 429/503 with ``Retry-After``: the server is skipped (failover goes
+    # on to the next one) until this time; no retry loop.
+    cooldown_until: float = 0.0
 
 
 class QwenClient:
@@ -69,9 +79,14 @@ class QwenClient:
 
     def __init__(self, servers: list[LLMServer],
                  transport: Callable[[str, dict[str, str], bytes, float],
-                                     tuple[int, bytes]] | None = None,
-                 timeout: float = 120, max_per_server: int = 2):
+                                     tuple] | None = None,
+                 timeout: float = 120, max_per_server: int = 2,
+                 salt_path=None):
         self.servers = list(servers)
+        # Salt for the per-conversation session header: read (or created,
+        # 0600) only when some server configures ``session_header``.
+        self._salt_path = salt_path
+        self._salt: bytes | None = None
         # At most ``max_per_server`` (or the server's own ``max_concurrent``)
         # requests in flight to each server, also when failover sends a
         # request on to the next one.
@@ -94,9 +109,21 @@ class QwenClient:
             state.ok = ok
             state.last_error = "" if ok else error
 
+    def _session_salt(self) -> bytes:
+        with self._lock:
+            if self._salt is None:
+                self._salt = load_or_create_salt(self._salt_path)
+            return self._salt
+
     def complete(self, system: str, user: str,
-                 max_tokens: int = 200) -> tuple[str, str]:
-        """Ask the servers in order and return ``(text, server_name)``."""
+                 max_tokens: int = 200,
+                 conversation: str | None = None) -> tuple[str, str]:
+        """Ask the servers in order and return ``(text, server_name)``.
+
+        ``conversation`` is a stable internal key (a window or a pane) used
+        only for servers with ``session_header``: they receive a salted hash
+        of it, never the key itself.
+        """
         if not self.servers:
             raise LLMUnavailable("sin servidores configurados")
         payload_template: dict[str, Any] = {
@@ -107,20 +134,26 @@ class QwenClient:
             "max_tokens": max_tokens,
             "temperature": 0.2,
             "stream": False,
-            "chat_template_kwargs": {"enable_thinking": False},
         }
         failures: list[str] = []
         for server, state, slot in zip(self.servers, self._states, self._slots):
+            with self._lock:
+                cooling = state.cooldown_until > time.time()
+            if cooling:
+                reason = "en espera (Retry-After)"
+                failures.append(f"{server.name}: {reason}")
+                continue
             body = dict(payload_template)
             body["model"] = server.model
+            if send_thinking_kwargs(server):
+                body["chat_template_kwargs"] = {"enable_thinking": False}
             body_bytes = json.dumps(body).encode("utf-8")
             key = resolve_key(server)
-            headers = {
-                "Content-Type": "application/json",
-                "User-Agent": USER_AGENT,
-            }
-            if key:
-                headers["Authorization"] = f"Bearer {key}"
+            salt = (self._session_salt()
+                    if getattr(server, "session_header", "") and conversation
+                    else None)
+            headers = request_headers(server, key=key, user_agent=USER_AGENT,
+                                      conversation=conversation, salt=salt)
             timeout = (server.timeout if server.timeout
                        and server.timeout > 0 else self._timeout)
             url = f"{server.url.rstrip('/')}/chat/completions"
@@ -130,9 +163,12 @@ class QwenClient:
                 state.inflight += 1
                 self._record_attempt(state, now)
             reason = ""
+            resp_headers: Any = None
             try:
-                status, raw = self._transport(url, headers, body_bytes,
-                                              timeout)
+                result = self._transport(url, headers, body_bytes, timeout)
+                status, raw = result[0], result[1]
+                if len(result) > 2:
+                    resp_headers = result[2]
             except (TimeoutError, socket.timeout):
                 status, raw = 0, b""
                 reason = "timeout"
@@ -154,7 +190,14 @@ class QwenClient:
                 slot.release()
 
             if status != 200:
-                reason = reason or f"HTTP {status}"
+                # One attempt per server and request, then failover (no
+                # retry loop); a readable reason without key or raw body.
+                reason = reason or http_error_reason(status, raw, key)
+                wait = (retry_after_seconds(resp_headers)
+                        if status in (429, 503) else 0.0)
+                with self._lock:
+                    if wait:
+                        state.cooldown_until = time.time() + wait
                 self._finish(state, False, reason)
                 failures.append(f"{server.name}: {reason}")
                 continue
@@ -162,6 +205,9 @@ class QwenClient:
             try:
                 text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
                 data = json.loads(text)
+                # A reasoning model may answer only ``reasoning_content``
+                # with an empty ``content``: that is an invalid reply and
+                # the request fails over to the next server.
                 content = data["choices"][0]["message"]["content"]
             except (AttributeError, UnicodeDecodeError, json.JSONDecodeError,
                     KeyError, IndexError, TypeError, ValueError):
@@ -318,10 +364,25 @@ def _validated_phrase(raw: str, category: str = CAT_OTHER
             _llm_category(obj.get("categoria")))
 
 
+def _complete(client, system: str, user: str, *, max_tokens: int | None = None,
+              conversation: str | None = None) -> tuple[str, str]:
+    """``client.complete`` passing the conversation key to a QwenClient."""
+    kwargs: dict[str, Any] = {}
+    if max_tokens is not None:
+        kwargs["max_tokens"] = max_tokens
+    if conversation and isinstance(client, QwenClient):
+        kwargs["conversation"] = conversation
+    return client.complete(system, user, **kwargs)
+
+
 def phrase_for_pane(client: QwenClient, context_text: str,
                     signals_summary: str, category: str = CAT_OTHER,
-                    kind: str | None = None) -> Phrase:
-    """Ask the LLM for the phrase of one pane (one retry)."""
+                    kind: str | None = None, *,
+                    conversation: str | None = None) -> Phrase:
+    """Ask the LLM for the phrase of one pane (one retry).
+
+    ``conversation``: stable internal pane key for the session header.
+    """
     if kind is not None:
         category = kind
     cat = category if category in CATEGORIES else CAT_OTHER
@@ -330,7 +391,8 @@ def phrase_for_pane(client: QwenClient, context_text: str,
             f"Señales: {signals_summary}\n\nPantalla del pane:\n{context_text}")
     limit = CATEGORY_LIMITS.get(cat, 120)
     for _attempt in range(2):
-        raw, server = client.complete(SYSTEM_PANE, user)
+        raw, server = _complete(client, SYSTEM_PANE, user,
+                                conversation=conversation)
         parsed = _validated_phrase(raw, cat)
         if parsed is not None:
             text, motivo, detalle, llm_category = parsed
@@ -403,7 +465,8 @@ def _validated_summary(raw: str, pane_phrases: list[str]
 
 def summary_for_window(client: QwenClient, window_name: str,
                        pane_phrases: list[str], *,
-                       now: float | None = None) -> Phrase:
+                       now: float | None = None,
+                       conversation: str | None = None) -> Phrase:
     """Ask the LLM for the window summary: one line, bullets and a longer text.
 
     One JSON request (``resumen``, ``vinetas``, ``completo``) is validated as a
@@ -417,8 +480,9 @@ def summary_for_window(client: QwenClient, window_name: str,
     if not lines:
         return Phrase(text="", error="sin frases de pane")
     user = f"Ventana: {window_name}\n" + "\n".join(lines)
-    raw, server = client.complete(SYSTEM_SUMMARY, user,
-                                  max_tokens=SUMMARY_MAX_TOKENS)
+    raw, server = _complete(client, SYSTEM_SUMMARY, user,
+                            max_tokens=SUMMARY_MAX_TOKENS,
+                            conversation=conversation)
     parsed = _validated_summary(raw, pane_phrases)
     generated = time.time() if now is None else float(now)
     if parsed is None:

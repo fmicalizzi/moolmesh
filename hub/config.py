@@ -784,6 +784,18 @@ def _append_llm_servers(lines: list[str], table: str,
                 f'max_concurrent = {int(server["max_concurrent"])}')
         if server.get("local") is not None:
             lines.append(f'local = {str(bool(server["local"])).lower()}')
+        headers = server.get("headers") or {}
+        if isinstance(headers, dict) and headers:
+            pairs = ", ".join(
+                f'"{_toml_escape(str(name))}" = "{_toml_escape(str(value))}"'
+                for name, value in headers.items())
+            lines.append(f"headers = {{ {pairs} }}")
+        for key in ("session_header", "session_prefix"):
+            if server.get(key):
+                lines.append(f'{key} = "{_toml_escape(str(server[key]))}"')
+        if isinstance(server.get("thinking_kwargs"), bool):
+            lines.append("thinking_kwargs = "
+                         f'{str(server["thinking_kwargs"]).lower()}')
         lines.append("")
 
 
@@ -850,7 +862,14 @@ def _tmux_llm_servers(value) -> list[dict[str, Any]]:
 
 
 def _llm_servers(value) -> list[dict[str, Any]]:
-    return parse_llm_servers(value, _llm_warn)
+    servers = parse_llm_servers(value, _llm_warn)
+    for server in servers:
+        # The per-conversation session header is tmux-only for now.
+        if server.pop("session_header", None):
+            _llm_warn("servers.session_header (solo se usa en "
+                      "[[tmux.llm_servers]]; se ignora)")
+        server.pop("session_prefix", None)
+    return servers
 
 
 def load_config() -> HubConfig:

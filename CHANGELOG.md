@@ -8,6 +8,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions follow 
 
 ## [Unreleased]
 
+### Added
+- **Cloud-provider fields for `[[tmux.llm_servers]]`** — optional `headers = { … }` (fixed extra HTTP headers; auth-looking names such as `Authorization`, `Cookie` or anything with `key`/`token`/`secret`/`auth`, reserved names and values with CR/LF are dropped with a warning — the key still comes only from `key_env`/`key_file`/`key_var`), `session_header` + `session_prefix` (a stable per-conversation id for providers that route or cache by conversation: `prefix` + 32 hex characters of a salted SHA-256 of the window, for the window summary, or of the pane, for the per-pane phrase; the salt is created once in `~/.moolmesh/llm-session-salt` with permissions 0600 and never logged, and no host, session, window or pane name is ever sent) and `thinking_kwargs` (`true`/`false` forces or suppresses `chat_template_kwargs`). Example in `docs/TMUX.md` for a cloud server that requires `x-opencode-session`. `[[llm.servers]]` (digests, `qwen_local`) accepts `headers` and `thinking_kwargs` too; `session_header` there is ignored with a warning (tmux only).
+- **Readable LLM server errors** — a non-200 reply now sets `last_error` to `HTTP <code>` plus the code and message (cut at 100 characters) of a JSON error body, e.g. `HTTP 429 rate limit` or `HTTP 403 ip_not_allowed (IP no permitida)`; plain-text bodies are never echoed and the key/`Bearer` values are masked. A 429/503 with `Retry-After` puts that server on hold (capped at 900 s) and requests fail over to the next one; still one attempt per server and request, no retry loop.
+
+### Changed
+- **`chat_template_kwargs` only for local servers by default** — the tmux client used to send `chat_template_kwargs: {"enable_thinking": false}` (a vLLM field) to every server; cloud servers now do not receive it unless `thinking_kwargs = true`. Local/tailnet servers (and `local = true`) keep receiving it. A reasoning model that returns an empty `content` with only `reasoning_content` still counts as an invalid reply and fails over.
+
+### Upgrade notes
+- Cloud servers in `[[tmux.llm_servers]]` no longer receive `chat_template_kwargs` by default. If a cloud endpoint you use runs vLLM and needs it to disable thinking, add `thinking_kwargs = true` to that server. Local configurations are unchanged.
+
 ---
 
 ## [1.43.0] — 2026-12-29
