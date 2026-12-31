@@ -647,6 +647,19 @@ def test_password_and_segment_variants_still_dropped(name):
     assert header_looks_secret(name)
 
 
+def test_passcode_and_passphrase_dropped_passthrough_kept():
+    for name in ("X-Passcode", "X-Passphrase"):
+        assert header_looks_secret(name)
+        warnings = []
+        servers = parse_llm_servers([{
+            "name": "c", "url": "https://llm.example.com/v1", "model": "m",
+            "headers": {name: "value", "X-Ok": "1"}}], warnings.append)
+        assert servers[0]["headers"] == {"X-Ok": "1"}
+        assert any("secreto" in w for w in warnings)
+    for name in ("X-Passthrough", "X-Bypass-Cache"):
+        assert not header_looks_secret(name)
+
+
 def test_configured_session_header_still_allowed(fake, tmp_path):
     warnings = []
     servers = parse_llm_servers([{

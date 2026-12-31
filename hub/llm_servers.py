@@ -134,6 +134,7 @@ _SECRET_HEADER_EXACT = frozenset((
     "authorization", "proxy-authorization", "cookie", "set-cookie"))
 # Matched anywhere in the name (substring).
 _SECRET_HEADER_PARTS = ("key", "token", "secret", "auth", "passw", "passwd",
+                        "passcode", "passphrase",
                         "credential", "cookie", "bearer", "signature",
                         "csrf", "xsrf", "session")
 # Short parts matched only as a whole ``-``/``_``/``.`` segment, so that
